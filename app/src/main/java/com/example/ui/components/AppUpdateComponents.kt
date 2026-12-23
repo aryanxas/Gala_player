@@ -369,6 +369,8 @@ fun AppUpdateDialog(
     onStartDownload: (AppReleaseInfo) -> Unit,
     onCancelDownload: () -> Unit,
     onProceedInstall: () -> Unit,
+    onSaveApkToDownloads: () -> Unit = {},
+    onUninstallCurrent: () -> Unit = {},
     onSkipVersion: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -387,23 +389,25 @@ fun AppUpdateDialog(
         containerColor = atm.surfaceElevated,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val isSigMismatch = state is AppUpdateUiState.ReadyToInstall && state.signatureMismatch
                 Icon(
-                    imageVector = when (state) {
-                        is AppUpdateUiState.ReadyToInstall -> Icons.Rounded.VerifiedUser
-                        is AppUpdateUiState.Error -> Icons.Rounded.ErrorOutline
+                    imageVector = when {
+                        isSigMismatch || state is AppUpdateUiState.Error -> Icons.Rounded.ErrorOutline
+                        state is AppUpdateUiState.ReadyToInstall -> Icons.Rounded.VerifiedUser
                         else -> Icons.Rounded.SystemUpdate
                     },
                     contentDescription = null,
-                    tint = if (state is AppUpdateUiState.Error) atm.secondary else atm.primary,
+                    tint = if (isSigMismatch || state is AppUpdateUiState.Error) atm.secondary else atm.primary,
                     modifier = Modifier.size(22.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = when (state) {
-                        is AppUpdateUiState.Downloading -> "Downloading Update"
-                        is AppUpdateUiState.Verifying -> "Verifying APK"
-                        is AppUpdateUiState.ReadyToInstall -> "Ready to Install"
-                        is AppUpdateUiState.Error -> "Update Error"
+                    text = when {
+                        isSigMismatch -> "Different Signing Key"
+                        state is AppUpdateUiState.Downloading -> "Downloading Update"
+                        state is AppUpdateUiState.Verifying -> "Verifying APK"
+                        state is AppUpdateUiState.ReadyToInstall -> "Ready to Install"
+                        state is AppUpdateUiState.Error -> "Update Error"
                         else -> "Update Available"
                     },
                     color = atm.textPrimary,
@@ -535,15 +539,82 @@ fun AppUpdateDialog(
                     }
 
                     is AppUpdateUiState.ReadyToInstall -> {
-                        Text(
-                            text = if (state.needsInstallPermission) {
-                                "Allow Gala Player to install updates in Android settings, then confirm the installation."
-                            } else {
-                                "Download verified. Tap below to open Android's installer."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = atm.textSecondary
-                        )
+                        if (state.signatureMismatch) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "This APK was signed with a different key than your installed v${BuildConfig.VERSION_NAME}, so Android will block an in-place update (\"package conflicts\").",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = atm.secondary
+                                )
+                                if (!state.installedCertShort.isNullOrBlank() && !state.apkCertShort.isNullOrBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = atm.surfaceCard,
+                                        border = BorderStroke(0.7.dp, atm.hairline)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text("Installed: ${state.installedCertShort}", style = MaterialTheme.typography.labelSmall, color = atm.textTertiary)
+                                            Text("Update:    ${state.apkCertShort}", style = MaterialTheme.typography.labelSmall, color = atm.textSecondary)
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "1. Save ${state.release.apkName} to Downloads (keeps it after uninstall).\n2. Back up playlists in Settings if needed.\n3. Uninstall v${BuildConfig.VERSION_NAME}, then open ${state.release.apkName} from Files.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = atm.textSecondary
+                                )
+                                if (state.savedToDownloadsPath != null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = atm.primary, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = "Saved to ${state.savedToDownloadsPath}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = atm.primary
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = onSaveApkToDownloads,
+                                        enabled = !state.isSavingToDownloads,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(0.9.dp, atm.primary.copy(alpha = 0.55f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("update_save_downloads_button")
+                                    ) {
+                                        if (state.isSavingToDownloads) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = atm.primary)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Saving…", color = atm.primary)
+                                        } else {
+                                            Icon(Icons.Rounded.Download, contentDescription = null, tint = atm.primary, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Save APK to Downloads", color = atm.primary)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = if (state.needsInstallPermission) {
+                                    "Allow Gala Player to install updates in Android settings, then confirm the installation."
+                                } else {
+                                    "Download verified. Tap below to open Android's installer."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = atm.textSecondary
+                            )
+                        }
                     }
 
                     is AppUpdateUiState.Error -> {
@@ -568,14 +639,26 @@ fun AppUpdateDialog(
                     }
                 }
                 is AppUpdateUiState.ReadyToInstall -> {
-                    Button(
-                        onClick = onProceedInstall,
-                        colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = atm.onPrimary),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("update_install_button")
-                    ) {
-                        Text(if (state.needsInstallPermission) "Allow & Continue" else "Install APK")
+                    if (state.signatureMismatch) {
+                        Button(
+                            onClick = onUninstallCurrent,
+                            colors = ButtonDefaults.buttonColors(containerColor = atm.secondary, contentColor = atm.onPrimary),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("update_uninstall_current_button")
+                        ) {
+                            Text("Uninstall v${BuildConfig.VERSION_NAME}")
+                        }
+                    } else {
+                        Button(
+                            onClick = onProceedInstall,
+                            colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = atm.onPrimary),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("update_install_button")
+                        ) {
+                            Text(if (state.needsInstallPermission) "Allow & Continue" else "Install APK")
+                        }
                     }
                 }
                 is AppUpdateUiState.Error -> {
@@ -613,6 +696,18 @@ fun AppUpdateDialog(
                     }
                 }
                 is AppUpdateUiState.Verifying -> Unit
+                is AppUpdateUiState.ReadyToInstall -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (state.signatureMismatch) {
+                            TextButton(onClick = onProceedInstall) {
+                                Text("Try anyway", color = atm.textTertiary)
+                            }
+                        }
+                        TextButton(onClick = onDismiss) {
+                            Text("Close", color = atm.textSecondary)
+                        }
+                    }
+                }
                 else -> {
                     TextButton(onClick = onDismiss) {
                         Text("Close", color = atm.textSecondary)

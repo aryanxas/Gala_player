@@ -1624,6 +1624,16 @@ fun GalaApp(
                         coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                     }
                 },
+                onSaveApkToDownloads = {
+                    appUpdateViewModel.saveUpdateToDownloads { msg ->
+                        coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                    }
+                },
+                onUninstallCurrent = {
+                    appUpdateViewModel.uninstallCurrentVersion(context)?.let { msg ->
+                        coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                    }
+                },
                 onSkipVersion = appUpdateViewModel::skipVersion,
                 onDismiss = appUpdateViewModel::dismissDialog
             )

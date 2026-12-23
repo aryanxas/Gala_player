@@ -38,7 +38,12 @@ sealed interface AppUpdateUiState {
     data class ReadyToInstall(
         val release: AppReleaseInfo,
         val apkFile: File,
-        val needsInstallPermission: Boolean
+        val needsInstallPermission: Boolean,
+        val signatureMismatch: Boolean = false,
+        val installedCertShort: String? = null,
+        val apkCertShort: String? = null,
+        val isSavingToDownloads: Boolean = false,
+        val savedToDownloadsPath: String? = null
     ) : AppUpdateUiState
     data class Error(
         val message: String,
@@ -250,11 +255,15 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
                             failedRelease = release
                         )
                     } else {
+                        val sigCheck = updateManager.checkApkSignatureMatch(result.file)
                         val needsPerm = !updateManager.canRequestPackageInstalls()
                         _uiState.value = AppUpdateUiState.ReadyToInstall(
                             release = release,
                             apkFile = result.file,
-                            needsInstallPermission = needsPerm
+                            needsInstallPermission = needsPerm,
+                            signatureMismatch = !sigCheck.matches,
+                            installedCertShort = sigCheck.installedCertShort,
+                            apkCertShort = sigCheck.apkCertShort
                         )
                     }
                 }
@@ -303,6 +312,40 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
             }.exceptionOrNull()?.let {
                 "Could not open Android package installer."
             }
+        }
+    }
+
+    fun saveUpdateToDownloads(onDone: (String) -> Unit) {
+        val current = _uiState.value as? AppUpdateUiState.ReadyToInstall ?: return
+        if (current.isSavingToDownloads || !current.apkFile.exists()) return
+        _uiState.value = current.copy(isSavingToDownloads = true)
+        viewModelScope.launch {
+            updateManager.saveApkToDownloads(current.apkFile, current.release.apkName)
+                .onSuccess { savedPath ->
+                    val latest = _uiState.value as? AppUpdateUiState.ReadyToInstall
+                    if (latest != null && latest.apkFile == current.apkFile) {
+                        _uiState.value = latest.copy(
+                            isSavingToDownloads = false,
+                            savedToDownloadsPath = savedPath
+                        )
+                    }
+                    onDone("Saved to $savedPath")
+                }
+                .onFailure { err ->
+                    val latest = _uiState.value as? AppUpdateUiState.ReadyToInstall
+                    if (latest != null && latest.apkFile == current.apkFile) {
+                        _uiState.value = latest.copy(isSavingToDownloads = false)
+                    }
+                    onDone(err.message ?: "Could not save APK to Downloads.")
+                }
+        }
+    }
+
+    fun uninstallCurrentVersion(context: Context): String? {
+        return runCatching {
+            context.startActivity(updateManager.buildUninstallIntent())
+        }.exceptionOrNull()?.let {
+            "Could not open Android uninstall dialog."
         }
     }
 

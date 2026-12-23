@@ -1,9 +1,13 @@
 package com.example.update
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
@@ -52,6 +56,12 @@ sealed interface ApkDownloadResult {
     data object Cancelled : ApkDownloadResult
     data class Failure(val message: String) : ApkDownloadResult
 }
+
+data class ApkSignatureCheck(
+    val matches: Boolean,
+    val installedCertShort: String? = null,
+    val apkCertShort: String? = null
+)
 
 class AppUpdateManager(private val context: Context) {
 
@@ -507,6 +517,104 @@ class AppUpdateManager(private val context: Context) {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+    }
+
+    fun buildUninstallIntent(): Intent {
+        return Intent(Intent.ACTION_DELETE).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun checkApkSignatureMatch(apkFile: File): ApkSignatureCheck {
+        return runCatching {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val installedInfo = pm.getPackageInfo(context.packageName, flags)
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                ?: return@runCatching ApkSignatureCheck(matches = true)
+
+            val installedBytes = extractFirstCertBytes(installedInfo)
+            val apkBytes = extractFirstCertBytes(archiveInfo)
+            if (installedBytes == null || apkBytes == null) {
+                return@runCatching ApkSignatureCheck(matches = true)
+            }
+            val installedHash = sha256Hex(installedBytes)
+            val apkHash = sha256Hex(apkBytes)
+            ApkSignatureCheck(
+                matches = installedHash.equals(apkHash, ignoreCase = true),
+                installedCertShort = formatShortFingerprint(installedHash),
+                apkCertShort = formatShortFingerprint(apkHash)
+            )
+        }.getOrDefault(ApkSignatureCheck(matches = true))
+    }
+
+    suspend fun saveApkToDownloads(apkFile: File, displayName: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeName = sanitizeApkFileName(displayName)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Could not create file in Downloads.")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        apkFile.inputStream().use { input ->
+                            input.copyTo(out, bufferSize = 32 * 1024)
+                        }
+                        out.flush()
+                    } ?: throw IllegalStateException("Could not write to Downloads.")
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (t: Throwable) {
+                    resolver.delete(uri, null, null)
+                    throw t
+                }
+                "Downloads/$safeName"
+            } else {
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, safeName)
+                apkFile.copyTo(dest, overwrite = true)
+                "Downloads/$safeName"
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractFirstCertBytes(pkgInfo: android.content.pm.PackageInfo): ByteArray? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo ?: return null
+            val sigs = if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners
+            } else {
+                signingInfo.signingCertificateHistory
+            }
+            sigs?.firstOrNull()?.toByteArray()
+        } else {
+            pkgInfo.signatures?.firstOrNull()?.toByteArray()
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02X".format(it) }
+    }
+
+    private fun formatShortFingerprint(hex: String): String {
+        if (hex.length < 16) return hex
+        return "${hex.substring(0, 4)}:${hex.substring(4, 8)}…${hex.substring(hex.length - 8, hex.length - 4)}:${hex.takeLast(4)}"
     }
 
     companion object {
