@@ -62,7 +62,7 @@ object BrowserSecurityHelper {
     }
 
     private fun buildSearchUrl(query: String, template: String): String {
-        val base = if (isSafeHttpUrl(template)) template else "https://duckduckgo.com/?q="
+        val base = if (isSafeHttpUrl(template)) template else "https://www.google.com/search?q="
         val encoded = Uri.encode(query)
         return "$base$encoded"
     }
@@ -165,8 +165,8 @@ object BrowserSecurityHelper {
     )
 
     val SEARCH_ENGINES: List<Pair<String, String>> = listOf(
-        "DuckDuckGo" to "https://duckduckgo.com/?q=",
         "Google" to "https://www.google.com/search?q=",
+        "DuckDuckGo" to "https://duckduckgo.com/?q=",
         "Brave Search" to "https://search.brave.com/search?q="
     )
 }

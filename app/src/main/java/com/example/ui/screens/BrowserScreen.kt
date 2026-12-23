@@ -73,7 +73,6 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Add
@@ -139,6 +138,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -146,9 +146,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.res.painterResource
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.feedback.LocalUiFeedback
 import com.example.ui.components.BrowserOverflowMenu
+import com.example.ui.components.LocalCustomAppLogo
+import java.io.File
 import com.example.ui.easteregg.LocalSecretEggController
 import com.example.ui.easteregg.SecretEggMode
 import androidx.compose.ui.unit.toSize
@@ -593,7 +596,11 @@ fun BrowserScreen(
                     ) {
                         val feedback = LocalUiFeedback.current
 
-                        // Home icon moved from bottom bar to top-left corner (replacing Star)
+                        // Gala Player brand mark (tap to return Home, hold for browser start page)
+                        val customLogoPath = LocalCustomAppLogo.current
+                        val customLogoFile = remember(customLogoPath) {
+                            customLogoPath?.let { File(it) }?.takeIf { it.exists() }
+                        }
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
@@ -611,12 +618,29 @@ fun BrowserScreen(
                                 .testTag("browser_nav_home"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Home,
-                                contentDescription = "Gala Home (hold for browser start page)",
-                                tint = atm.textPrimary,
-                                modifier = Modifier.size(23.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (customLogoFile != null) {
+                                    AsyncImage(
+                                        model = customLogoFile,
+                                        contentDescription = "Gala Home (hold for browser start page)",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Image(
+                                        painter = painterResource(id = R.drawable.gala_app_logo),
+                                        contentDescription = "Gala Home (hold for browser start page)",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
                         }
 
                         // Brave-inspired Pill Omnibox with 2D colorful Gala Browser logo on the left

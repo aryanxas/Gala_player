@@ -372,11 +372,19 @@ fun GalaApp(
                 } catch (e: ApiException) {
                     val codeName = CommonStatusCodes.getStatusCodeString(e.statusCode)
                     val isCanceled = e.statusCode == CommonStatusCodes.CANCELED || e.statusCode == 12501
-                    val detail = "Google Auth error ${e.statusCode} ($codeName): ${e.message ?: codeName}" +
-                        if (e.statusCode == CommonStatusCodes.DEVELOPER_ERROR) {
-                            ". Check package name (${context.packageName}), SHA-1 fingerprint, and Android OAuth client in Google Cloud Console."
-                        } else ""
-                    Log.e("DriveBackupManager", detail, e)
+                    val detail = if (isCanceled) {
+                        "Google Drive sign-in canceled."
+                    } else {
+                        "Google Auth error ${e.statusCode} ($codeName): ${e.message ?: codeName}" +
+                            if (e.statusCode == CommonStatusCodes.DEVELOPER_ERROR) {
+                                ". Verify package ${viewModel.drivePackageName} and SHA-1 ${viewModel.driveSha1Fingerprint} in Google Cloud Console."
+                            } else ""
+                    }
+                    if (isCanceled) {
+                        Log.i("DriveBackupManager", detail)
+                    } else {
+                        Log.e("DriveBackupManager", detail, e)
+                    }
                     viewModel.onDriveAuthorizationError(detail, isUserCanceled = isCanceled)
                 } catch (t: Throwable) {
                     val detail = "Google Auth result error (${t.javaClass.simpleName}): ${t.localizedMessage ?: "Unknown error"}"
@@ -384,25 +392,41 @@ fun GalaApp(
                     viewModel.onDriveAuthorizationError(detail, isUserCanceled = false)
                 }
             } else {
-                // Inspect intent extras for any hidden Play Services error code before treating as user cancel
+                // Only surface an error if Play Services returned a real error/status code;
+                // otherwise treat RESULT_CANCELED (resultCode=0) as a calm user dismissal.
+                val extras = data?.extras
                 @Suppress("DEPRECATION")
-                val extrasSummary = data?.extras?.keySet()?.joinToString(", ") { key ->
-                    "$key=${runCatching { data.extras?.get(key) }.getOrNull()}"
-                }.orEmpty()
-                if (extrasSummary.isNotBlank()) {
-                    Log.w("DriveBackupManager", "Authorization returned resultCode=${activityResult.resultCode} with extras: $extrasSummary")
+                val knownError = extras?.keySet()?.firstOrNull { key ->
+                    val lk = key.lowercase()
+                    lk.contains("error") || lk.contains("status") || lk.contains("exception")
+                }?.let { key ->
+                    val value = runCatching { extras.get(key)?.toString() }.getOrNull().orEmpty()
+                    if (value.isNotBlank() && !value.equals("null", ignoreCase = true) && !value.contains("CANCEL", ignoreCase = true)) {
+                        "$key=$value"
+                    } else null
+                }
+                if (activityResult.resultCode == Activity.RESULT_CANCELED) {
+                    if (knownError != null) {
+                        Log.w("DriveBackupManager", "Authorization canceled with diagnostic extra: $knownError")
+                        viewModel.onDriveAuthorizationError(
+                            "Google Drive sign-in did not complete ($knownError). Verify package ${viewModel.drivePackageName} and SHA-1 ${viewModel.driveSha1Fingerprint} in Google Cloud Console.",
+                            isUserCanceled = false
+                        )
+                    } else {
+                        viewModel.onDriveAuthorizationError(
+                            "Google Drive sign-in canceled.",
+                            isUserCanceled = true
+                        )
+                    }
+                } else if (knownError != null) {
+                    Log.w("DriveBackupManager", "Authorization returned resultCode=${activityResult.resultCode}: $knownError")
                     viewModel.onDriveAuthorizationError(
-                        "Google authorization ended (resultCode=${activityResult.resultCode}): $extrasSummary",
+                        "Google authorization failed (code ${activityResult.resultCode}): $knownError",
                         isUserCanceled = false
-                    )
-                } else if (activityResult.resultCode == Activity.RESULT_CANCELED) {
-                    viewModel.onDriveAuthorizationError(
-                        "Google Drive permission was not granted.",
-                        isUserCanceled = true
                     )
                 } else {
                     viewModel.onDriveAuthorizationError(
-                        "Google authorization returned unexpected resultCode=${activityResult.resultCode} with no data.",
+                        "Google authorization returned unexpected resultCode=${activityResult.resultCode}. Verify package ${viewModel.drivePackageName} and SHA-1 ${viewModel.driveSha1Fingerprint} in Google Cloud Console.",
                         isUserCanceled = false
                     )
                 }
@@ -794,6 +818,12 @@ fun GalaApp(
                                 onAddYouTubeToQueue = { track ->
                                     uiFeedback?.buttonTap()
                                     youtubeViewModel.addToQueue(track)
+                                },
+                                onSaveYouTubeApiKey = { apiKey ->
+                                    viewModel.saveYouTubeApiKey(apiKey)
+                                    if (searchQuery.isNotBlank()) {
+                                        youtubeViewModel.triggerImmediateSearch(searchQuery)
+                                    }
                                 },
                                 contentPadding = PaddingValues(bottom = bottomReserved)
                             )
@@ -1189,6 +1219,8 @@ fun GalaApp(
                         onDriveBackup = viewModel::startDriveBackup,
                         onDriveRestorePreview = viewModel::startDriveRestorePreview,
                         onDisconnectDrive = viewModel::disconnectDrive,
+                        drivePackageName = viewModel.drivePackageName,
+                        driveSha1Fingerprint = viewModel.driveSha1Fingerprint,
                         onExportLocalJson = { exportJsonLauncher.launch("gala_player_backup.json") },
                         onImportLocalJson = { importJsonLauncher.launch(arrayOf("application/json", "*/*")) },
                         onConfirmRestore = viewModel::confirmPendingRestore,

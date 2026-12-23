@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
 class PlaybackControllerClient(private val context: Context) {
@@ -33,6 +34,8 @@ class PlaybackControllerClient(private val context: Context) {
     private var controller: MediaController? = null
     private var tickerJob: Job? = null
     private var sleepTimerJob: Job? = null
+    private var playQueueJob: Job? = null
+    private var cachedQueueFingerprints: List<String> = emptyList()
 
     private val _snapshot = MutableStateFlow(PlaybackSnapshot())
     val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
@@ -46,7 +49,7 @@ class PlaybackControllerClient(private val context: Context) {
                     runCatching { future.get() }.getOrNull()?.let { mediaController ->
                         controller = mediaController
                         attachListener(mediaController)
-                        syncState(mediaController)
+                        syncState(mediaController, forceQueueRebuild = true)
                         startTicker()
                     }
                 },
@@ -58,7 +61,8 @@ class PlaybackControllerClient(private val context: Context) {
     private fun attachListener(player: MediaController) {
         player.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
-                syncState(player as MediaController)
+                val timelineChanged = events.contains(Player.EVENT_TIMELINE_CHANGED)
+                syncState(player as MediaController, forceQueueRebuild = timelineChanged)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -72,28 +76,39 @@ class PlaybackControllerClient(private val context: Context) {
         })
     }
 
-    private fun syncState(player: MediaController) {
-        val queue = buildList {
-            for (i in 0 until player.mediaItemCount) {
-                add(player.getMediaItemAt(i).mediaId)
-            }
+    private fun syncState(player: MediaController, forceQueueRebuild: Boolean = false) {
+        val count = player.mediaItemCount
+        val queue = if (forceQueueRebuild || cachedQueueFingerprints.size != count) {
+            ArrayList<String>(count).also { list ->
+                for (i in 0 until count) {
+                    list.add(player.getMediaItemAt(i).mediaId)
+                }
+            }.also { cachedQueueFingerprints = it }
+        } else {
+            cachedQueueFingerprints
         }
         val repeat = when (player.repeatMode) {
             Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
             Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
             else -> RepeatModeState.OFF
         }
+        val currentFp = player.currentMediaItem?.mediaId
+        val isPlayingNow = player.isPlaying
+        val posMs = player.currentPosition.coerceAtLeast(0L)
+        val durMs = player.duration.coerceAtLeast(0L)
+        val shuffleNow = player.shuffleModeEnabled
+        val queueIdx = player.currentMediaItemIndex
         _snapshot.update { old ->
             old.copy(
-                currentTrackFingerprint = player.currentMediaItem?.mediaId,
-                isPlaying = player.isPlaying,
-                positionMs = player.currentPosition.coerceAtLeast(0L),
-                durationMs = player.duration.coerceAtLeast(0L),
-                shuffleEnabled = player.shuffleModeEnabled,
+                currentTrackFingerprint = currentFp,
+                isPlaying = isPlayingNow,
+                positionMs = posMs,
+                durationMs = durMs,
+                shuffleEnabled = shuffleNow,
                 repeatMode = repeat,
                 queueFingerprints = queue,
-                queueIndex = player.currentMediaItemIndex,
-                playbackError = if (player.isPlaying) null else old.playbackError
+                queueIndex = queueIdx,
+                playbackError = if (isPlayingNow) null else old.playbackError
             )
         }
     }
@@ -120,12 +135,25 @@ class PlaybackControllerClient(private val context: Context) {
     fun playQueue(tracks: List<TrackEntity>, startIndex: Int = 0) {
         val c = controller ?: return
         if (tracks.isEmpty()) return
-        val items = tracks.map { it.toMediaItem() }
-        val safeIndex = startIndex.coerceIn(0, items.lastIndex)
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
         _snapshot.update { it.copy(playbackError = null) }
-        c.setMediaItems(items, safeIndex, 0L)
-        c.prepare()
-        c.play()
+        playQueueJob?.cancel()
+        if (tracks.size <= 16) {
+            val items = tracks.map { it.toMediaItem() }
+            c.setMediaItems(items, safeIndex, 0L)
+            c.prepare()
+            c.play()
+        } else {
+            playQueueJob = scope.launch {
+                val items = withContext(Dispatchers.Default) {
+                    tracks.map { it.toMediaItem() }
+                }
+                val activeController = controller ?: return@launch
+                activeController.setMediaItems(items, safeIndex, 0L)
+                activeController.prepare()
+                activeController.play()
+            }
+        }
     }
 
     fun playSingle(track: TrackEntity) {
@@ -279,6 +307,7 @@ class PlaybackControllerClient(private val context: Context) {
     }
 
     fun release() {
+        playQueueJob?.cancel()
         tickerJob?.cancel()
         sleepTimerJob?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }

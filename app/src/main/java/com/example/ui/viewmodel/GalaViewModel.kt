@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
+import android.util.LruCache
 import androidx.annotation.OptIn
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -55,6 +56,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -216,14 +218,19 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     private var bassFullSoundPlayer: MediaPlayer? = null
     private var effect69SoundPlayer: MediaPlayer? = null
 
+    private val artColorsCache = object : LruCache<String, ExtractedArtColors>(32) {}
+    private var prewarmJob: Job? = null
+
     val currentTrack: StateFlow<TrackEntity?> = combine(
-        playbackSnapshot,
+        playbackSnapshot.map { it.currentTrackFingerprint }.distinctUntilChanged(),
         allTracks,
-        preferences
-    ) { snap, tracks, prefs ->
-        val fp = snap.currentTrackFingerprint ?: prefs.lastPlayedFingerprint
+        preferences.map { it.lastPlayedFingerprint }.distinctUntilChanged()
+    ) { currentFp, tracks, lastFp ->
+        val fp = currentFp ?: lastFp
         tracks.firstOrNull { it.fingerprint == fp } ?: tracks.firstOrNull()
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     @kotlin.OptIn(ExperimentalCoroutinesApi::class)
     val currentLyrics: StateFlow<LyricsEntity?> = currentTrack
@@ -263,11 +270,11 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val queueTracks: StateFlow<List<TrackEntity>> = combine(
-        playbackSnapshot,
+        playbackSnapshot.map { it.queueFingerprints }.distinctUntilChanged(),
         allTracks
-    ) { snap, tracks ->
+    ) { queueFps, tracks ->
         val byFp = tracks.associateBy { it.fingerprint }
-        snap.queueFingerprints.mapNotNull { byFp[it] }
+        queueFps.mapNotNull { byFp[it] }
     }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -285,32 +292,37 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         playerClient.connect()
-        // Sync dynamic artwork + Palette whenever active track or its custom cover changes
+        // Sync dynamic artwork + Palette off the main thread with caching and next-track pre-warming
         viewModelScope.launch {
             var lastKey: String? = null
             combine(currentTrack, customTrackArtPaths) { track, customArts ->
                 track to track?.let { customArts[it.fingerprint] }
-            }.collect { (track, customArtPath) ->
+            }.collectLatest { (track, customArtPath) ->
                 if (track == null) {
                     _currentArtBitmap.value = null
                     _extractedArtColors.value = ExtractedArtColors()
                     lastKey = null
-                    return@collect
+                    return@collectLatest
                 }
                 val key = "${track.fingerprint}|${customArtPath.orEmpty()}"
-                if (key == lastKey) return@collect
+                if (key == lastKey) return@collectLatest
                 lastKey = key
-                val bitmap = repo.loadTrackArtworkBitmap(track, customArtPath = customArtPath)
+                val bitmap = withContext(Dispatchers.IO) {
+                    repo.loadTrackArtworkBitmap(track, customArtPath = customArtPath)
+                }
                 _currentArtBitmap.value = bitmap
-                val colors = withContext(Dispatchers.Default) { extractArtColors(bitmap) }
+                val colors = artColorsCache.get(key) ?: withContext(Dispatchers.Default) {
+                    extractArtColors(bitmap)
+                }.also { artColorsCache.put(key, it) }
                 _extractedArtColors.value = colors
+                prewarmAdjacentTrackArtwork(track.fingerprint)
             }
         }
         // Keep EQ draft aligned with active preset on startup/change
         viewModelScope.launch {
             combine(eqPresets, preferences) { presets, prefs ->
                 presets.firstOrNull { it.id == prefs.activeEqPresetId } to prefs.eqEnabled
-            }.collect { (preset, enabled) ->
+            }.distinctUntilChanged().collect { (preset, enabled) ->
                 if (preset != null) {
                     _draftBandLevels.value = preset.parsedLevels()
                     _draftBassBoost.value = preset.bassBoostStrength
@@ -320,13 +332,44 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        // Keep visualizer DSP parameters & playback speed/pitch synced live
+        // Keep visualizer DSP parameters synced live without unnecessary Binder IPC
         viewModelScope.launch {
             preferences.collect { prefs ->
                 app.visualizerProcessor.sensitivity = prefs.visualizerSensitivity
                 app.visualizerProcessor.bounce = prefs.visualizerBounce
                 app.visualizerProcessor.damping = prefs.visualizerDamping
-                playerClient.setPlaybackSpeedAndPitch(prefs.playbackSpeed)
+            }
+        }
+        viewModelScope.launch {
+            preferences
+                .map { it.playbackSpeed }
+                .distinctUntilChanged()
+                .collect { speed ->
+                    playerClient.setPlaybackSpeedAndPitch(speed)
+                }
+        }
+    }
+
+    private fun prewarmAdjacentTrackArtwork(currentFingerprint: String) {
+        prewarmJob?.cancel()
+        prewarmJob = viewModelScope.launch(Dispatchers.IO) {
+            val queue = queueTracks.value
+            val list = if (queue.size > 1) queue else allTracks.value
+            if (list.size <= 1) return@launch
+            val idx = list.indexOfFirst { it.fingerprint == currentFingerprint }
+            if (idx < 0) return@launch
+            val customArts = customTrackArtPaths.value
+            val candidates = listOf(
+                list[(idx + 1) % list.size],
+                list[(idx - 1 + list.size) % list.size]
+            ).distinctBy { it.fingerprint }
+            candidates.forEach { candidate ->
+                val customPath = customArts[candidate.fingerprint]
+                val key = "${candidate.fingerprint}|${customPath.orEmpty()}"
+                if (artColorsCache.get(key) != null) return@forEach
+                val bmp = repo.loadTrackArtworkBitmap(candidate, customArtPath = customPath)
+                val colors = withContext(Dispatchers.Default) { extractArtColors(bmp) }
+                artColorsCache.put(key, colors)
             }
         }
     }
@@ -1131,6 +1174,15 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setAutoBackupEnabled(enabled) }
     }
 
+    fun saveYouTubeApiKey(apiKey: String) {
+        val cleaned = apiKey.trim()
+        com.example.data.youtube.YouTubeMusicRepository.setUserApiKeyOverride(cleaned)
+        viewModelScope.launch {
+            prefsRepo.setYoutubeApiKey(cleaned)
+            emitToast(if (cleaned.isNotEmpty()) "YouTube API key saved" else "YouTube API key cleared")
+        }
+    }
+
     // --- Google Drive Cloud Sync & Local JSON Backup ---
     private var driveReconsentAttempted = false
 
@@ -1249,16 +1301,31 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    val drivePackageName: String get() = app.packageName
+    val driveSha1Fingerprint: String by lazy { driveManager.getSigningSha1Fingerprint() ?: "Unavailable" }
+
     fun onDriveAuthorizationError(errorMessage: String, isUserCanceled: Boolean = false) {
-        Log.e("DriveBackupManager", "Drive authorization intent failed (canceled=$isUserCanceled): $errorMessage")
         driveReconsentAttempted = false
-        _driveSyncState.update {
-            it.copy(
-                isBusy = false,
-                statusMessage = null,
-                errorMessage = if (isUserCanceled) "Google Drive permission was not granted." else errorMessage,
-                pendingAction = PendingDriveAction.NONE
-            )
+        if (isUserCanceled) {
+            Log.i("DriveBackupManager", "Drive authorization canceled by user: $errorMessage")
+            _driveSyncState.update {
+                it.copy(
+                    isBusy = false,
+                    statusMessage = "Google Drive sign-in canceled. Tap Backup anytime to retry.",
+                    errorMessage = null,
+                    pendingAction = PendingDriveAction.NONE
+                )
+            }
+        } else {
+            Log.e("DriveBackupManager", "Drive authorization intent failed: $errorMessage")
+            _driveSyncState.update {
+                it.copy(
+                    isBusy = false,
+                    statusMessage = null,
+                    errorMessage = errorMessage,
+                    pendingAction = PendingDriveAction.NONE
+                )
+            }
         }
     }
 

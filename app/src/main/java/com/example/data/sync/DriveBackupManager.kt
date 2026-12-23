@@ -2,8 +2,11 @@ package com.example.data.sync
 
 import android.content.Context
 import android.content.IntentSender
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import com.example.data.local.GalaDao
 import com.example.data.preferences.AppPreferencesRepository
 import com.google.android.gms.auth.GoogleAuthUtil
@@ -138,8 +141,9 @@ class DriveBackupManager(
         Log.d(TAG, "AuthorizationResult received: hasToken=${!token.isNullOrBlank()}, reportedScopes=$reportedScopes, email=$accountEmail")
 
         if (token.isNullOrBlank()) {
+            val sha1 = getSigningSha1Fingerprint() ?: "unavailable"
             return@withContext DriveAuthOutcome.Failed(
-                "No access token returned by Google AuthorizationClient (grantedScopes=$reportedScopes). Verify your Android OAuth client ID and SHA-1 in Google Cloud Console."
+                "No access token returned by Google AuthorizationClient (grantedScopes=$reportedScopes). Verify Android OAuth client for ${context.packageName} (SHA-1: $sha1) in Google Cloud Console."
             )
         }
 
@@ -261,17 +265,45 @@ class DriveBackupManager(
         }
     }
 
+    @Suppress("DEPRECATION")
+    fun getSigningSha1Fingerprint(): String? {
+        return runCatching {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+            } else {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNATURES
+                )
+            }
+            val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pkgInfo.signingInfo
+                if (info == null) return@runCatching null
+                val sigs = if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+                sigs?.firstOrNull()?.toByteArray()
+            } else {
+                pkgInfo.signatures?.firstOrNull()?.toByteArray()
+            } ?: return@runCatching null
+            val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+            digest.joinToString(":") { "%02X".format(it) }
+        }.getOrNull()
+    }
+
     fun formatGoogleAuthThrowable(t: Throwable): String {
         return when (t) {
             is ApiException -> {
                 val codeName = CommonStatusCodes.getStatusCodeString(t.statusCode)
+                val sha1 = getSigningSha1Fingerprint() ?: "unavailable"
                 val hint = when (t.statusCode) {
                     CommonStatusCodes.DEVELOPER_ERROR ->
-                        " Check package name (${context.packageName}), debug/release SHA-1 fingerprint, and Android OAuth client in Google Cloud Console."
+                        " Verify package ${context.packageName} and SHA-1 $sha1 in your Google Cloud Console Android OAuth client."
                     CommonStatusCodes.NETWORK_ERROR ->
                         " Check your internet connection."
                     12500 ->
-                        " Google Sign-In/OAuth configuration error (check OAuth consent screen & test users)."
+                        " Check OAuth consent screen, test users, package ${context.packageName}, and SHA-1 $sha1."
                     12501 ->
                         " Authorization canceled by user."
                     else -> ""

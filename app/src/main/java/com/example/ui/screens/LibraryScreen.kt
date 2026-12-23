@@ -47,6 +47,9 @@ import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,6 +80,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -137,12 +142,16 @@ fun LibraryScreen(
     onPlayYouTubeTrack: (YouTubeTrack, List<YouTubeTrack>) -> Unit = { _, _ -> },
     onPlayYouTubeNext: (YouTubeTrack) -> Unit = {},
     onAddYouTubeToQueue: (YouTubeTrack) -> Unit = {},
+    onSaveYouTubeApiKey: (String) -> Unit = {},
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
     var activeTab by remember { mutableStateOf(LibraryTab.SONGS) }
     var showSortSheet by remember { mutableStateOf(false) }
+    var showYouTubeKeyDialog by remember { mutableStateOf(false) }
+    var youtubeKeyInput by remember { mutableStateOf("") }
+    var showKeyText by remember { mutableStateOf(false) }
 
     val pendingCount = remember(allTracks) { allTracks.count { it.bpm == null } }
     val bpmGroups = remember(filteredTracks) {
@@ -309,7 +318,12 @@ fun LibraryScreen(
                     onLoadMore = onYouTubeLoadMore,
                     onPlayNow = onPlayYouTubeTrack,
                     onPlayNext = onPlayYouTubeNext,
-                    onAddToQueue = onAddYouTubeToQueue
+                    onAddToQueue = onAddYouTubeToQueue,
+                    onConfigureApiKey = {
+                        youtubeKeyInput = ""
+                        showKeyText = false
+                        showYouTubeKeyDialog = true
+                    }
                 )
             }
             return@Column
@@ -561,12 +575,81 @@ fun LibraryScreen(
                             onLoadMore = onYouTubeLoadMore,
                             onPlayNow = onPlayYouTubeTrack,
                             onPlayNext = onPlayYouTubeNext,
-                            onAddToQueue = onAddYouTubeToQueue
+                            onAddToQueue = onAddYouTubeToQueue,
+                            onConfigureApiKey = {
+                                youtubeKeyInput = ""
+                                showKeyText = false
+                                showYouTubeKeyDialog = true
+                            }
                         )
                     }
                 }
             }
         }
+    }
+
+    if (showYouTubeKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { showYouTubeKeyDialog = false },
+            containerColor = atm.surfaceElevated,
+            title = {
+                Text(
+                    "Set YouTube API Key",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = atm.textPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Enter a YouTube Data API v3 key to enable live song search on this device. For build-time setup, add YOUTUBE_API_KEY in the Secrets panel in AI Studio.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = atm.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = youtubeKeyInput,
+                        onValueChange = { youtubeKeyInput = it },
+                        singleLine = true,
+                        label = { Text("API Key") },
+                        visualTransformation = if (showKeyText) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showKeyText = !showKeyText }) {
+                                Icon(
+                                    imageVector = if (showKeyText) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showKeyText) "Hide API key" else "Show API key",
+                                    tint = atm.textSecondary
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("yt_api_key_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveYouTubeApiKey(youtubeKeyInput.trim())
+                        showYouTubeKeyDialog = false
+                    },
+                    enabled = youtubeKeyInput.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = atm.primary,
+                        contentColor = atm.onPrimary
+                    ),
+                    modifier = Modifier.testTag("yt_api_key_save_button")
+                ) {
+                    Text("Save & Search")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showYouTubeKeyDialog = false }) {
+                    Text("Cancel", color = atm.textSecondary)
+                }
+            }
+        )
     }
 
     if (showSortSheet) {
@@ -667,7 +750,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.youTubeResultsSection
     onLoadMore: () -> Unit,
     onPlayNow: (YouTubeTrack, List<YouTubeTrack>) -> Unit,
     onPlayNext: (YouTubeTrack) -> Unit,
-    onAddToQueue: (YouTubeTrack) -> Unit
+    onAddToQueue: (YouTubeTrack) -> Unit,
+    onConfigureApiKey: () -> Unit = {}
 ) {
     if (showHeader) {
         item(key = "yt_section_header") {
@@ -757,10 +841,24 @@ private fun androidx.compose.foundation.lazy.LazyListScope.youTubeResultsSection
                             Text("YouTube API Key Needed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = atm.textPrimary)
                         }
                         Text(
-                            "Add YOUTUBE_API_KEY in the Secrets panel in AI Studio to enable live YouTube Data API v3 song search, metadata, and related songs.",
+                            "Add YOUTUBE_API_KEY in the Secrets panel in AI Studio, or enter your YouTube Data API v3 key below to enable live song search, metadata, and related songs.",
                             style = MaterialTheme.typography.bodySmall,
                             color = atm.textSecondary
                         )
+                        Button(
+                            onClick = onConfigureApiKey,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = atm.primary,
+                                contentColor = atm.onPrimary
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("yt_set_api_key_button")
+                        ) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Set API Key")
+                        }
                     }
                 }
             }
@@ -785,14 +883,24 @@ private fun androidx.compose.foundation.lazy.LazyListScope.youTubeResultsSection
                             Text("YouTube Search Unavailable", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = atm.textPrimary)
                         }
                         Text(youtubeSearchState.message, style = MaterialTheme.typography.bodySmall, color = atm.textSecondary)
-                        Button(
-                            onClick = onRetry,
-                            colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = atm.onPrimary),
-                            modifier = Modifier.height(48.dp).testTag("yt_search_retry_button")
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Retry")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onRetry,
+                                colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = atm.onPrimary),
+                                modifier = Modifier.height(48.dp).testTag("yt_search_retry_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry")
+                            }
+                            if (youtubeSearchState.message.contains("API key", ignoreCase = true)) {
+                                OutlinedButton(
+                                    onClick = onConfigureApiKey,
+                                    modifier = Modifier.height(48.dp).testTag("yt_update_api_key_button")
+                                ) {
+                                    Text("Update Key", color = atm.textPrimary)
+                                }
+                            }
                         }
                     }
                 }

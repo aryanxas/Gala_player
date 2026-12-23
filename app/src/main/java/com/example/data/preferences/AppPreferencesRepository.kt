@@ -48,8 +48,9 @@ data class GalaPreferences(
     val browserKeepAwake: Boolean = false,
     val browserRotationLocked: Boolean = false,
     val browserBrightness: Float = 1.0f,
-    val browserSearchEngine: String = "https://duckduckgo.com/?q=",
+    val browserSearchEngine: String = "https://www.google.com/search?q=",
     val browserDownloadThreads: Int = 8,
+    val youtubeApiKey: String = "",
     val updateRepoSlug: String = AppPreferencesRepository.DEFAULT_UPDATE_REPO_SLUG,
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
@@ -109,6 +110,7 @@ class AppPreferencesRepository(private val context: Context) {
         val BROWSER_BRIGHTNESS = floatPreferencesKey("browser_brightness")
         val BROWSER_SEARCH_ENGINE = stringPreferencesKey("browser_search_engine")
         val BROWSER_DOWNLOAD_THREADS = intPreferencesKey("browser_download_threads")
+        val YOUTUBE_API_KEY = stringPreferencesKey("youtube_api_key")
         val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check_ms")
@@ -169,8 +171,9 @@ class AppPreferencesRepository(private val context: Context) {
             browserKeepAwake = prefs[Keys.BROWSER_KEEP_AWAKE] ?: false,
             browserRotationLocked = prefs[Keys.BROWSER_ROTATION_LOCKED] ?: false,
             browserBrightness = (prefs[Keys.BROWSER_BRIGHTNESS] ?: 1.0f).coerceIn(0.20f, 1.0f),
-            browserSearchEngine = prefs[Keys.BROWSER_SEARCH_ENGINE] ?: "https://duckduckgo.com/?q=",
+            browserSearchEngine = prefs[Keys.BROWSER_SEARCH_ENGINE] ?: "https://www.google.com/search?q=",
             browserDownloadThreads = (prefs[Keys.BROWSER_DOWNLOAD_THREADS] ?: 8).coerceIn(1, 16),
+            youtubeApiKey = prefs[Keys.YOUTUBE_API_KEY] ?: "",
             updateRepoSlug = DEFAULT_UPDATE_REPO_SLUG,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK] ?: 0L,
@@ -349,6 +352,10 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setBrowserDownloadThreads(threads: Int) {
         context.galaDataStore.edit { it[Keys.BROWSER_DOWNLOAD_THREADS] = threads.coerceIn(1, 16) }
+    }
+
+    suspend fun setYoutubeApiKey(apiKey: String) {
+        context.galaDataStore.edit { it[Keys.YOUTUBE_API_KEY] = apiKey.trim() }
     }
 
     suspend fun setUpdateRepoSlug(slug: String) {

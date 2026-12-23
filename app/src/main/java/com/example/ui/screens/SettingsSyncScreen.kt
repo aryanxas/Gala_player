@@ -146,6 +146,8 @@ fun SettingsSyncScreen(
     onRemoveProtocol69Photo: (String) -> Unit = {},
     onClearProtocol69Photos: () -> Unit = {},
     onShuffleNextProtocol69: () -> Unit = {},
+    drivePackageName: String = "",
+    driveSha1Fingerprint: String = "",
     onBack: (() -> Unit)? = null,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -671,8 +673,11 @@ fun SettingsSyncScreen(
                             contentDescription = "About Google Drive Sync",
                             testTag = "help_drive_sync",
                             onClick = {
+                                val diag = if (drivePackageName.isNotBlank()) {
+                                    "\n\nOAuth setup:\nPackage: $drivePackageName\nSHA-1: $driveSha1Fingerprint"
+                                } else ""
                                 activeHelpTopic = "Google Drive Sync" to
-                                    "Backs up playlists, custom EQ presets, synchronized .lrc lyrics, and BPM/energy tags to your Google Drive (gala_player_backup.json) using the drive.file permission. Audio files stay strictly on your device."
+                                    ("Backs up playlists, custom EQ presets, synchronized .lrc lyrics, and BPM/energy tags to your Google Drive (gala_player_backup.json) using the drive.file permission. Audio files stay strictly on your device." + diag)
                             }
                         )
                     }
@@ -693,7 +698,16 @@ fun SettingsSyncScreen(
                             Text(msg, style = MaterialTheme.typography.bodyMedium, color = atm.primary)
                         }
                         syncState.errorMessage?.let { err ->
-                            Text(err, style = MaterialTheme.typography.bodyMedium, color = atm.secondary)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(err, style = MaterialTheme.typography.bodyMedium, color = atm.secondary)
+                                if (drivePackageName.isNotBlank() && !err.contains(driveSha1Fingerprint)) {
+                                    Text(
+                                        "Package: $drivePackageName · SHA-1: $driveSha1Fingerprint",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = atm.textTertiary
+                                    )
+                                }
+                            }
                         }
                     }
 

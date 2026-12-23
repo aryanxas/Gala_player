@@ -50,14 +50,31 @@ object YouTubeMusicRepository {
         RegexOption.IGNORE_CASE
     )
 
+    @Volatile
+    private var userApiKeyOverride: String = ""
+
+    fun setUserApiKeyOverride(rawKey: String?) {
+        val cleaned = rawKey.orEmpty().trim()
+        val normalized = if (cleaned.isBlank() || cleaned == "MY_YOUTUBE_API_KEY" || cleaned.contains("DEFAULT_VALUE")) {
+            ""
+        } else {
+            cleaned
+        }
+        if (normalized != userApiKeyOverride) {
+            userApiKeyOverride = normalized
+            synchronized(searchCache) { searchCache.clear() }
+            synchronized(relatedCache) { relatedCache.clear() }
+        }
+    }
+
     fun isValidVideoId(id: String): Boolean = videoIdRegex.matches(id)
 
     fun resolveApiKey(): String {
-        val raw = runCatching { BuildConfig.YOUTUBE_API_KEY }.getOrDefault("").trim()
-        if (raw.isBlank() || raw == "MY_YOUTUBE_API_KEY" || raw.contains("DEFAULT_VALUE")) {
-            return ""
+        val buildKey = runCatching { BuildConfig.YOUTUBE_API_KEY }.getOrDefault("").trim()
+        if (buildKey.isNotBlank() && buildKey != "MY_YOUTUBE_API_KEY" && !buildKey.contains("DEFAULT_VALUE")) {
+            return buildKey
         }
-        return raw
+        return userApiKeyOverride
     }
 
     fun hasApiKey(): Boolean = resolveApiKey().isNotEmpty()
@@ -406,7 +423,7 @@ object YouTubeMusicRepository {
                     isQuotaExceeded = true
                 )
             reason.equals("keyInvalid", ignoreCase = true) || code == 400 && parsedMsg?.second?.contains("API key", true) == true ->
-                YouTubeApiResult.Error("Invalid YOUTUBE_API_KEY. Verify your key in the Secrets panel.")
+                YouTubeApiResult.Error("Invalid YouTube API key. Verify YOUTUBE_API_KEY in the Secrets panel or your saved key.")
             code == 403 ->
                 YouTubeApiResult.Error(
                     parsedMsg?.second?.ifBlank { "YouTube API request denied (HTTP 403)." }

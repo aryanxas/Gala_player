@@ -18,9 +18,12 @@ import com.example.feedback.UiFeedbackManager
 import com.example.playback.AudioEffectsController
 import com.example.playback.PcmVisualizerProcessor
 import com.example.playback.PlaybackControllerClient
+import com.example.data.youtube.YouTubeMusicRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
@@ -72,6 +75,14 @@ class GalaApplication : Application() {
                 uiFeedback.updatePreferences(prefs)
                 bassHapticsEngine.updatePreferences(prefs)
             }
+        }
+        appScope.launch {
+            preferences.preferences
+                .map { it.youtubeApiKey }
+                .distinctUntilChanged()
+                .collect { key ->
+                    YouTubeMusicRepository.setUserApiKeyOverride(key)
+                }
         }
     }
 
