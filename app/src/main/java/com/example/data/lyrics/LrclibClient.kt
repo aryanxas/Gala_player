@@ -47,7 +47,7 @@ object LrclibClient {
     }
 
     private val userAgent: String
-        get() = "GalaPlayer v${BuildConfig.VERSION_NAME} (https://github.com/aryanxas/Gala-player)"
+        get() = "GalaPlayer v${BuildConfig.VERSION_NAME} (https://github.com/aryanxas/Gala_player)"
 
     private val noiseTagRegex = Regex(
         """[\(\[\{]\s*(official\s*(music\s*)?(video|audio|lyric(s)?(\s*video)?|visualizer|mv)|lyric(s)?(\s*video)?|audio|hd|4k|hq|320\s*kbps|128\s*kbps|explicit|clean|remaster(ed)?(\s*\d{4})?|feat\.?[^\)\]\}]*|ft\.?[^\)\]\}]*|prod\.?[^\)\]\}]*)[\)\]\}]""",

@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 
 data class OtaConfig(
     val configVersion: Int = 1,
-    val updateRepoSlug: String = "aryanxas/Gala-player",
+    val updateRepoSlug: String = "aryanxas/Gala_player",
     val includePrereleases: Boolean = false,
     val minSupportedVersion: String = "1.0",
     val recommendedVersion: String = "",
@@ -112,11 +112,11 @@ object OtaConfigManager {
     private fun parseConfig(rawJson: String, syncedMs: Long): OtaConfig? {
         return runCatching {
             val obj = JSONObject(rawJson)
-            val rawSlug = obj.optString("updateRepoSlug", "aryanxas/Gala-player").trim()
+            val rawSlug = obj.optString("updateRepoSlug", "aryanxas/Gala_player").trim()
             val safeSlug = if (AppUpdateManager.isValidRepoSlug(rawSlug)) {
                 AppUpdateManager.normalizeRepoSlug(rawSlug)
             } else {
-                "aryanxas/Gala-player"
+                "aryanxas/Gala_player"
             }
             val rawRegion = obj.optString("youtubeRegionCode", "IN").trim().uppercase()
             val safeRegion = if (regionRegex.matches(rawRegion)) rawRegion else "IN"

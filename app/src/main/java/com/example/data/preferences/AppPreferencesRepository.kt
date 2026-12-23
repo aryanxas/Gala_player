@@ -78,7 +78,7 @@ data class GalaPreferences(
 
 class AppPreferencesRepository(private val context: Context) {
     companion object {
-        const val DEFAULT_UPDATE_REPO_SLUG = "aryanxas/Gala-player"
+        const val DEFAULT_UPDATE_REPO_SLUG = "aryanxas/Gala_player"
     }
     private object Keys {
         val ATMOSPHERE = stringPreferencesKey("atmosphere_mode")

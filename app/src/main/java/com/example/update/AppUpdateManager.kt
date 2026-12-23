@@ -83,7 +83,7 @@ class AppUpdateManager(private val context: Context) {
         if (!REPO_SLUG_REGEX.matches(slug)) {
             return@withContext UpdateCheckResult.NoReleaseYet(
                 message = "Up to date · OTA config active",
-                releasesPageUrl = "https://github.com/aryanxas/Gala-player/releases"
+                releasesPageUrl = "https://github.com/aryanxas/Gala_player/releases"
             )
         }
         val releasesPage = "https://github.com/$slug/releases"

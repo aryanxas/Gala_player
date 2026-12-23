@@ -22,7 +22,11 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     ndk {
-      abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
+      if (project.hasProperty("ciArm64Only")) {
+        abiFilters.add("arm64-v8a")
+      } else {
+        abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
+      }
     }
   }
 
