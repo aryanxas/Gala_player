@@ -1,0 +1,6 @@
+{
+  "name": "Gala Player",
+  "description": "Cozy dark offline music player with BPM sorting, smart mood playlists, synchronized .lrc lyrics, built-in equalizer, live PCM beat visualizers, Wear OS browse support, dynamic album-art theming across Velvet, OLED Neon, and Matte Charcoal atmospheres, and Google Drive metadata backup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

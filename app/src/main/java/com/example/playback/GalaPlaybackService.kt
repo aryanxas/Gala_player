@@ -1,0 +1,381 @@
+package com.example.playback
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.CommandButton
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.example.GalaApplication
+import com.example.MainActivity
+import com.example.data.local.TrackEntity
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.guava.future
+import kotlinx.coroutines.launch
+
+/**
+ * Full Media3 MediaLibraryService providing:
+ * - Background foreground-service playback with audio focus and noisy-audio unplug handling
+ * - Live PCM AudioProcessor injection for zero-permission beat-reactive visualizers
+ * - Hardware Equalizer / BassBoost / Virtualizer session binding
+ * - Hierarchical Wear OS / Android Auto browse tree (All Songs, Smart Moods, BPM Groups, Playlists)
+ */
+@UnstableApi
+class GalaPlaybackService : MediaLibraryService() {
+
+    companion object {
+        const val ROOT_ID = "gala_root"
+        const val NODE_ALL_TRACKS = "gala_all_tracks"
+        const val NODE_SMART_MIXES = "gala_smart_mixes"
+        const val NODE_BPM_GROUPS = "gala_bpm_groups"
+        const val NODE_PLAYLISTS = "gala_playlists"
+
+        const val BPM_CHILL = "bpm_chill"
+        const val BPM_GROOVE = "bpm_groove"
+        const val BPM_ENERGY = "bpm_energy"
+        const val BPM_PEAK = "bpm_peak"
+
+        const val CMD_TOGGLE_FAVORITE = "com.example.gala.TOGGLE_FAVORITE"
+        const val CMD_CYCLE_REPEAT = "com.example.gala.CYCLE_REPEAT"
+        const val EXTRA_FINGERPRINT = "fingerprint"
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var mediaLibrarySession: MediaLibrarySession? = null
+    private lateinit var player: ExoPlayer
+
+    private val app: GalaApplication get() = application as GalaApplication
+
+    override fun onCreate() {
+        super.onCreate()
+        val pcmProcessor = app.visualizerProcessor
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(pcmProcessor))
+                    .build()
+            }
+        }
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        player = ExoPlayer.Builder(this, renderersFactory)
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (player.isPlaying) {
+                    app.effectsController.attachToSession(audioSessionId)
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val fp = mediaItem?.mediaId ?: return
+                serviceScope.launch(Dispatchers.IO) {
+                    app.repository.recordPlay(fp)
+                    app.preferences.setLastPlayedFingerprint(fp)
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                app.bassHapticsEngine.setPlaying(isPlaying)
+                if (isPlaying) {
+                    if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                        app.effectsController.attachToSession(player.audioSessionId)
+                    }
+                } else {
+                    app.visualizerProcessor.decayToSilence()
+                }
+            }
+        })
+
+        // Restore persisted EQ preset once attached
+        serviceScope.launch(Dispatchers.IO) {
+            val prefs = app.preferences.getOnce()
+            app.visualizerProcessor.sensitivity = prefs.visualizerSensitivity
+            app.visualizerProcessor.bounce = prefs.visualizerBounce
+            app.visualizerProcessor.damping = prefs.visualizerDamping
+            val safeSpeed = prefs.playbackSpeed.coerceIn(0.60f, 1.40f)
+            serviceScope.launch(Dispatchers.Main.immediate) {
+                player.playbackParameters = PlaybackParameters(safeSpeed, safeSpeed)
+            }
+            val presets = app.repository.allEqPresets.first()
+            val active = presets.firstOrNull { it.id == prefs.activeEqPresetId } ?: presets.firstOrNull()
+            if (active != null) {
+                app.effectsController.applyPreset(active, prefs.eqEnabled)
+            }
+        }
+
+        val sessionActivityIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val customButtons = ImmutableList.of(
+            CommandButton.Builder(CommandButton.ICON_HEART_UNFILLED)
+                .setDisplayName("Favorite")
+                .setSessionCommand(SessionCommand(CMD_TOGGLE_FAVORITE, Bundle.EMPTY))
+                .build(),
+            CommandButton.Builder(CommandButton.ICON_REPEAT_ALL)
+                .setDisplayName("Repeat")
+                .setSessionCommand(SessionCommand(CMD_CYCLE_REPEAT, Bundle.EMPTY))
+                .build()
+        )
+
+        mediaLibrarySession = MediaLibrarySession.Builder(this, player, libraryCallback)
+            .setSessionActivity(sessionActivityIntent)
+            .setCustomLayout(customButtons)
+            .build()
+    }
+
+    private val libraryCallback = object : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                .buildUpon()
+                .add(SessionCommand(CMD_TOGGLE_FAVORITE, Bundle.EMPTY))
+                .add(SessionCommand(CMD_CYCLE_REPEAT, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            when (customCommand.customAction) {
+                CMD_TOGGLE_FAVORITE -> {
+                    val fp = args.getString(EXTRA_FINGERPRINT) ?: player.currentMediaItem?.mediaId
+                    if (!fp.isNullOrBlank()) {
+                        serviceScope.launch(Dispatchers.IO) {
+                            val tracks = app.repository.allTracks.first()
+                            val target = tracks.firstOrNull { it.fingerprint == fp }
+                            if (target != null) {
+                                app.repository.setFavorite(fp, !target.isFavorite)
+                            }
+                        }
+                    }
+                }
+                CMD_CYCLE_REPEAT -> {
+                    player.repeatMode = when (player.repeatMode) {
+                        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                        else -> Player.REPEAT_MODE_OFF
+                    }
+                }
+            }
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val root = browsableItem(ROOT_ID, "Gala Player", "Your offline music library", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)
+            return Futures.immediateFuture(LibraryResult.ofItem(root, params))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = serviceScope.future(Dispatchers.IO) {
+            val items = when (parentId) {
+                ROOT_ID -> listOf(
+                    browsableItem(NODE_ALL_TRACKS, "All Songs", "Play your local library", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
+                    browsableItem(NODE_SMART_MIXES, "Smart Moods", "On-device BPM & energy mixes", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
+                    browsableItem(NODE_BPM_GROUPS, "BPM Groups", "Tempo-sorted collections", MediaMetadata.MEDIA_TYPE_FOLDER_GENRES),
+                    browsableItem(NODE_PLAYLISTS, "Playlists", "Your custom playlists", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS)
+                )
+                NODE_ALL_TRACKS -> visibleTracks().map { it.toMediaItem() }
+                NODE_SMART_MIXES -> app.repository.builtInSmartMixes.map { mix ->
+                    browsableItem("smart:${mix.id}", mix.title, mix.subtitle, MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                }
+                NODE_BPM_GROUPS -> listOf(
+                    browsableItem(BPM_CHILL, "Slow & Chill (< 95 BPM)", "Calm listening", MediaMetadata.MEDIA_TYPE_GENRE),
+                    browsableItem(BPM_GROOVE, "Groove (95–120 BPM)", "Steady flow", MediaMetadata.MEDIA_TYPE_GENRE),
+                    browsableItem(BPM_ENERGY, "Energy (120–145 BPM)", "Upbeat motion", MediaMetadata.MEDIA_TYPE_GENRE),
+                    browsableItem(BPM_PEAK, "Peak (145+ BPM)", "High tempo", MediaMetadata.MEDIA_TYPE_GENRE)
+                )
+                NODE_PLAYLISTS -> app.repository.allPlaylists.first().map { pl ->
+                    browsableItem("pl:${pl.id}", pl.name, pl.description.ifBlank { if (pl.isSmart) "Smart Mix" else "Playlist" }, MediaMetadata.MEDIA_TYPE_PLAYLIST)
+                }
+                BPM_CHILL -> visibleTracks().filter { (it.bpm ?: 0) in 1..94 }.map { it.toMediaItem() }
+                BPM_GROOVE -> visibleTracks().filter { (it.bpm ?: 0) in 95..120 }.map { it.toMediaItem() }
+                BPM_ENERGY -> visibleTracks().filter { (it.bpm ?: 0) in 121..145 }.map { it.toMediaItem() }
+                BPM_PEAK -> visibleTracks().filter { (it.bpm ?: 0) >= 146 }.map { it.toMediaItem() }
+                else -> resolveCollectionChildren(parentId)
+            }
+            LibraryResult.ofItemList(ImmutableList.copyOf(items), params)
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String
+        ): ListenableFuture<LibraryResult<MediaItem>> = serviceScope.future(Dispatchers.IO) {
+            val track = visibleTracks().firstOrNull { it.fingerprint == mediaId }
+            if (track != null) LibraryResult.ofItem(track.toMediaItem(), null)
+            else LibraryResult.ofError(SessionResult.RESULT_ERROR_BAD_VALUE)
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>
+        ): ListenableFuture<MutableList<MediaItem>> = serviceScope.future(Dispatchers.IO) {
+            val byFp = visibleTracks().associateBy { it.fingerprint }
+            mediaItems.map { item ->
+                byFp[item.mediaId]?.toMediaItem() ?: item
+            }.toMutableList()
+        }
+    }
+
+    private suspend fun visibleTracks(): List<TrackEntity> {
+        val hidden = app.preferences.getOnce().hiddenTrackFingerprints
+        val tracks = app.repository.allTracks.first()
+        return if (hidden.isEmpty()) tracks else tracks.filterNot { it.fingerprint in hidden }
+    }
+
+    private suspend fun resolveCollectionChildren(parentId: String): List<MediaItem> {
+        val tracks = visibleTracks()
+        return when {
+            parentId.startsWith("smart:") -> {
+                val mixId = parentId.removePrefix("smart:")
+                val mix = app.repository.builtInSmartMixes.firstOrNull { it.id == mixId } ?: return emptyList()
+                val matched = when {
+                    mix.isSpecialFavorites -> tracks.filter { it.isFavorite }
+                    mix.isSpecialMostPlayed -> tracks.filter { it.playCount > 0 }.sortedByDescending { it.playCount }
+                    mix.isSpecialRecent -> tracks.sortedByDescending { it.dateAddedMs }.take(40)
+                    else -> app.repository.filterSmartTracks(tracks, mix.rule)
+                }
+                matched.map { it.toMediaItem() }
+            }
+            parentId.startsWith("pl:") -> {
+                val plId = parentId.removePrefix("pl:")
+                val playlist = app.repository.allPlaylists.first().firstOrNull { it.id == plId } ?: return emptyList()
+                if (playlist.isSmart) {
+                    app.repository.filterSmartTracks(tracks, playlist.toRule()).map { it.toMediaItem() }
+                } else {
+                    val refs = app.repository.allPlaylistCrossRefs.first()
+                        .filter { it.playlistId == plId }
+                        .sortedBy { it.position }
+                    val byFp = tracks.associateBy { it.fingerprint }
+                    refs.mapNotNull { byFp[it.trackFingerprint]?.toMediaItem() }
+                }
+            }
+            else -> emptyList()
+        }
+    }
+
+    private fun browsableItem(id: String, title: String, subtitle: String, mediaType: Int): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setIsBrowsable(true)
+            .setIsPlayable(false)
+            .setMediaType(mediaType)
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        return mediaLibrarySession
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val p = mediaLibrarySession?.player
+        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) {
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        app.bassHapticsEngine.setPlaying(false)
+        app.effectsController.release()
+        app.visualizerProcessor.decayToSilence()
+        mediaLibrarySession?.run {
+            player.release()
+            release()
+            mediaLibrarySession = null
+        }
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+}
+
+fun TrackEntity.toMediaItem(): MediaItem {
+    val artUri = if (albumId > 0L) {
+        Uri.parse("content://media/external/audio/albumart/$albumId")
+    } else null
+    val extras = Bundle().apply {
+        putString("format", formatBadge)
+        bpm?.let { putInt("bpm", it) }
+        energy?.let { putFloat("energy", it) }
+    }
+    val metadata = MediaMetadata.Builder()
+        .setTitle(title)
+        .setArtist(artist)
+        .setAlbumTitle(album)
+        .setArtworkUri(artUri)
+        .setIsPlayable(true)
+        .setIsBrowsable(false)
+        .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+        .setExtras(extras)
+        .build()
+    return MediaItem.Builder()
+        .setMediaId(fingerprint)
+        .setUri(Uri.parse(contentUri))
+        .setMediaMetadata(metadata)
+        .build()
+}

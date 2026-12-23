@@ -1,0 +1,1851 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.example.data.analysis.LrcParser
+import com.example.data.local.LyricsEntity
+import com.example.data.local.TrackEntity
+import com.example.data.lyrics.LyricsFetchState
+import com.example.model.AtmosphereMode
+import com.example.model.LyricsSource
+import com.example.model.MoodTag
+import com.example.model.PlaybackSnapshot
+import com.example.model.RepeatModeState
+import com.example.model.TrackUtils
+import com.example.model.VisualizerFrame
+import com.example.model.VisualizerSettings
+import com.example.model.VisualizerStyle
+import com.example.ui.components.BeatVisualizer
+import com.example.ui.components.EnergyDiscOutlineOverlay
+import com.example.ui.components.EnergyOriginMode
+import com.example.ui.components.FormatBadgePill
+import com.example.ui.components.GalaMotion
+import com.example.ui.components.GalaSlider
+import com.example.ui.components.LandscapeFullscreenVisualizerOverlay
+import com.example.ui.components.LocalThemeRippleController
+import com.example.ui.components.MinimalCutFrameIcon
+import com.example.ui.components.ThemeEnergyBackdropCanvas
+import com.example.ui.components.ThemeEnergyWaveOverlay
+import com.example.ui.components.TrackArtwork
+import com.example.ui.theme.LocalGalaAtmosphere
+import com.example.ui.theme.OutfitFontFamily
+import com.example.ui.theme.isBorderless
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private enum class NowPlayingTab(val label: String) {
+    PLAYER("Player"),
+    LYRICS("Lyrics"),
+    QUEUE("Queue")
+}
+
+private data class QueueRowItem(
+    val uid: String,
+    val track: TrackEntity
+)
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun NowPlayingOverlay(
+    track: TrackEntity,
+    snapshot: PlaybackSnapshot,
+    lyricsEntity: LyricsEntity?,
+    queueTracks: List<TrackEntity>,
+    allTracksByBpm: List<TrackEntity>,
+    visualizerFrame: VisualizerFrame,
+    visualizerStyle: VisualizerStyle,
+    visualizerSettings: VisualizerSettings,
+    onCollapse: () -> Unit,
+    onPlayPause: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onSelectVisualizerStyle: (VisualizerStyle) -> Unit,
+    onUpdateSensitivity: (Float) -> Unit,
+    onUpdateBounce: (Float) -> Unit,
+    onUpdateDamping: (Float) -> Unit,
+    onUpdateGlow: (Float) -> Unit,
+    onApplyVisualizerPreset: (Float, Float, Float, Float) -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onImportLrc: () -> Unit,
+    onSaveLyrics: (String) -> Unit,
+    onNudgeLyricsOffset: (Long) -> Unit,
+    lyricsFetchState: LyricsFetchState = LyricsFetchState.Idle,
+    onFetchOnlineLyrics: (Boolean) -> Unit = {},
+    onPlayFromQueueList: (TrackEntity, List<TrackEntity>) -> Unit,
+    onRemoveFromQueue: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onSetSleepTimer: (Int?) -> Unit,
+    onSaveManualAnalysis: (Int, Float, MoodTag) -> Unit,
+    swipeToChangeEnabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    var isLandscapeFullscreen by remember { mutableStateOf(false) }
+
+    BackHandler {
+        if (isLandscapeFullscreen) isLandscapeFullscreen = false
+        else onCollapse()
+    }
+
+    val atm = LocalGalaAtmosphere.current
+    var activeTab by remember { mutableStateOf(NowPlayingTab.PLAYER) }
+    var showVisualizerList by remember { mutableStateOf(false) }
+    var showVisualizerSettings by remember { mutableStateOf(false) }
+    var showAudioInfoDialog by remember { mutableStateOf(false) }
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
+    var showLyricsEditor by remember { mutableStateOf(false) }
+    var isDraggingSeek by remember { mutableStateOf(false) }
+    var dragSeekFraction by remember { mutableFloatStateOf(0f) }
+
+    // Smooth vinyl rotation preserving pause angle
+    var discRotation by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(snapshot.isPlaying, track.fingerprint) {
+        if (!snapshot.isPlaying) return@LaunchedEffect
+        var lastNs = 0L
+        while (true) {
+            withFrameNanos { ns ->
+                if (lastNs != 0L) {
+                    val deltaSec = (ns - lastNs) / 1_000_000_000f
+                    discRotation = (discRotation + deltaSec * 16f) % 360f
+                }
+                lastNs = ns
+            }
+        }
+    }
+
+    val duration = snapshot.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
+    val displayPos = if (isDraggingSeek) (dragSeekFraction * duration).toLong() else snapshot.positionMs
+    val seekFraction = if (isDraggingSeek) dragSeekFraction else (snapshot.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+
+    val themeRipple = LocalThemeRippleController.current
+    val discSurge = if (themeRipple?.activeOriginMode == EnergyOriginMode.NOW_PLAYING_DISC) {
+        themeRipple.originEnergySurge.value
+    } else 0f
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(atm.backgroundBase)
+    ) {
+        val isLandscape = maxWidth > maxHeight
+        LaunchedEffect(isLandscape) {
+            isLandscapeFullscreen = isLandscape
+        }
+
+        // Full-bleed theme emergence radiating straight out from the circular thumbnail disc
+        if (themeRipple != null) {
+            ThemeEnergyBackdropCanvas(
+                controller = themeRipple,
+                atm = atm,
+                originFilter = EnergyOriginMode.NOW_PLAYING_DISC
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(atm.backgroundTop, atm.backgroundBase, atm.backgroundBase)
+                        )
+                    )
+            )
+        }
+
+        if (isLandscape && isLandscapeFullscreen) {
+            LandscapeFullscreenVisualizerOverlay(
+                track = track,
+                isPlaying = snapshot.isPlaying,
+                discRotation = discRotation,
+                visualizerFrame = visualizerFrame,
+                visualizerStyle = visualizerStyle,
+                visualizerSettings = visualizerSettings,
+                swipeToChangeEnabled = swipeToChangeEnabled,
+                onPlayPause = onPlayPause,
+                onSkipNext = onSkipNext,
+                onSkipPrevious = onSkipPrevious,
+                onExitFullscreen = { isLandscapeFullscreen = false }
+            )
+        } else {
+
+        // Focused radial beat aura (skipped in OLED Neon for true #000000 black background)
+        if (atm.mode != AtmosphereMode.OLED_NEON) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                atm.glowPrimary.copy(
+                                    alpha = ((0.18f + visualizerFrame.beatPulse * 0.16f) * visualizerSettings.glow)
+                                        .coerceIn(0.05f, 0.42f)
+                                ),
+                                atm.glowSecondary.copy(alpha = 0.05f),
+                                Color.Transparent
+                            ),
+                            radius = 900f
+                        )
+                    )
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+        ) {
+            // Minimal Drag Header: Collapse | Player / Lyrics Pill | EQ | Info
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        var totalDrag = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { totalDrag = 0f },
+                            onVerticalDrag = { _, dragAmount ->
+                                totalDrag += dragAmount
+                                if (totalDrag > 120f) {
+                                    totalDrag = -9999f
+                                    onCollapse()
+                                }
+                            }
+                        )
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onCollapse,
+                    modifier = Modifier.testTag("now_playing_collapse_button")
+                ) {
+                    Icon(
+                        Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Minimize player",
+                        tint = atm.textPrimary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                // Clean top pill switcher (Player | Lyrics) with critically damped gliding capsule
+                val topTabs = remember { listOf(NowPlayingTab.PLAYER, NowPlayingTab.LYRICS) }
+                val selectedTopIdx = topTabs.indexOf(activeTab).coerceAtLeast(0)
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(atm.surfaceCard)
+                        .border(0.7.dp, atm.hairline, RoundedCornerShape(50))
+                        .padding(3.dp)
+                ) {
+                    val segWidth = maxWidth / topTabs.size
+                    val indicatorOffset by animateDpAsState(
+                        targetValue = segWidth * selectedTopIdx,
+                        animationSpec = GalaMotion.dpSpring(),
+                        label = "npTopTabOffset"
+                    )
+                    if (activeTab != NowPlayingTab.QUEUE) {
+                        Box(
+                            modifier = Modifier
+                                .width(segWidth)
+                                .height(34.dp)
+                                .graphicsLayer { translationX = indicatorOffset.toPx() }
+                                .clip(RoundedCornerShape(50))
+                                .background(atm.primary)
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        topTabs.forEach { tab ->
+                            val selected = activeTab == tab
+                            val pillText by animateColorAsState(
+                                if (selected) Color(0xFF04080C) else atm.textSecondary,
+                                animationSpec = tween(200),
+                                label = "topTabText"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        showVisualizerList = false
+                                        activeTab = tab
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = pillText
+                                )
+                            }
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = onOpenEqualizer,
+                    modifier = Modifier.testTag("now_playing_eq_button")
+                ) {
+                    Icon(
+                        Icons.Rounded.Equalizer,
+                        contentDescription = "Open Equalizer",
+                        tint = atm.primary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        showVisualizerList = false
+                        showSleepTimerDialog = true
+                    },
+                    modifier = Modifier.testTag("np_sleep_button")
+                ) {
+                    Icon(
+                        Icons.Rounded.NightlightRound,
+                        contentDescription = "Sleep timer",
+                        tint = if (snapshot.sleepTimerEndMs != null) atm.primary else atm.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { showAudioInfoDialog = true },
+                    modifier = Modifier.testTag("now_playing_info_button")
+                ) {
+                    Icon(
+                        Icons.Rounded.Info,
+                        contentDescription = "Track audio info",
+                        tint = atm.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            // Fluid Tab Body (Player / Lyrics / Queue) with directional slide + fade
+            AnimatedContent(
+                targetState = activeTab,
+                transitionSpec = {
+                    GalaMotion.directionalTabTransition(
+                        forward = targetState.ordinal >= initialState.ordinal
+                    )
+                },
+                modifier = Modifier.weight(1f),
+                label = "nowPlayingTab"
+            ) { tab ->
+                when (tab) {
+                    NowPlayingTab.PLAYER -> {
+                        val artScale by animateFloatAsState(
+                            targetValue = if (snapshot.isPlaying) {
+                                1f + visualizerFrame.beatPulse * 0.032f * visualizerSettings.bounce
+                            } else 0.93f,
+                            animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
+                            label = "artScale"
+                        )
+                        val discSwipeTilt = com.example.ui.components.rememberSwipeToChangeModifier(
+                            enabled = swipeToChangeEnabled,
+                            onSwipeNext = onSkipNext,
+                            onSwipePrevious = onSkipPrevious,
+                            travelDistanceDp = 280.dp,
+                            thresholdDp = 72.dp,
+                            maxTiltDegrees = 16f
+                        )
+                        val discModifier = if (isLandscape) {
+                            Modifier
+                                .fillMaxHeight(0.92f)
+                                .aspectRatio(1f)
+                        } else {
+                            Modifier
+                                .fillMaxWidth(0.84f)
+                                .aspectRatio(1f)
+                        }
+
+                        val discBlock: @Composable () -> Unit = {
+                            Box(
+                                modifier = discModifier
+                                    .onGloballyPositioned { coords ->
+                                        val pos = coords.positionInRoot()
+                                        val sz = coords.size
+                                        themeRipple?.nowPlayingDiscCenter = androidx.compose.ui.geometry.Offset(
+                                            x = pos.x + sz.width / 2f,
+                                            y = pos.y + sz.height / 2f
+                                        )
+                                    }
+                                    .then(discSwipeTilt)
+                                    .clickable {
+                                        showVisualizerList = false
+                                        val styles = VisualizerStyle.entries
+                                        val next = styles[(styles.indexOf(visualizerStyle) + 1) % styles.size]
+                                        onSelectVisualizerStyle(next)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (visualizerStyle == VisualizerStyle.HALO) {
+                                    BeatVisualizer(
+                                        frame = visualizerFrame,
+                                        style = VisualizerStyle.HALO,
+                                        isPlaying = snapshot.isPlaying,
+                                        bounce = visualizerSettings.bounce,
+                                        glowIntensity = visualizerSettings.glow,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize(0.86f)
+                                            .graphicsLayer {
+                                                scaleX = artScale
+                                                scaleY = artScale
+                                            }
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.radialGradient(
+                                                    listOf(
+                                                        atm.primary.copy(alpha = 0.16f + visualizerFrame.beatPulse * 0.22f),
+                                                        Color.Transparent
+                                                    )
+                                                )
+                                            )
+                                    )
+                                }
+
+                                Crossfade(
+                                    targetState = track,
+                                    animationSpec = tween(300),
+                                    label = "discArtwork",
+                                    modifier = Modifier
+                                        .fillMaxSize(if (visualizerStyle == VisualizerStyle.HALO) 0.68f else 0.80f)
+                                        .graphicsLayer {
+                                            scaleX = artScale
+                                            scaleY = artScale
+                                            rotationZ = discRotation
+                                        }
+                                ) { current ->
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                        TrackArtwork(
+                                            albumId = current.albumId,
+                                            title = current.title,
+                                            isCircle = true,
+                                            ringColor = atm.primary.copy(
+                                                alpha = (0.45f + visualizerFrame.beatPulse * 0.45f).coerceAtMost(0.95f)
+                                            ),
+                                            fingerprint = current.fingerprint,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+
+                                EnergyDiscOutlineOverlay(
+                                    primary = atm.primary,
+                                    secondary = atm.secondary,
+                                    surge = discSurge,
+                                    isPlaying = snapshot.isPlaying,
+                                    modifier = Modifier
+                                        .fillMaxSize(if (visualizerStyle == VisualizerStyle.HALO) 0.70f else 0.82f)
+                                        .graphicsLayer {
+                                            scaleX = artScale
+                                            scaleY = artScale
+                                        }
+                                )
+                            }
+                        }
+
+                        val metaBlock: @Composable () -> Unit = {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = track.title,
+                                            fontFamily = OutfitFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = if (isLandscape) 20.sp else 24.sp,
+                                            color = atm.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "${track.artist} · ${track.album}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = atm.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    // Morph Heart -> minimalist cut-edge fullscreen box icon when tilted horizontal
+                                    AnimatedContent(
+                                        targetState = isLandscape,
+                                        transitionSpec = {
+                                            (fadeIn(tween(240)) + scaleIn(
+                                                initialScale = 0.55f,
+                                                animationSpec = spring(dampingRatio = 0.58f, stiffness = Spring.StiffnessMedium)
+                                            )) togetherWith (fadeOut(tween(180)) + scaleOut(targetScale = 0.55f))
+                                        },
+                                        label = "heartToFullscreenMorph"
+                                    ) { tilted ->
+                                        if (tilted) {
+                                            IconButton(
+                                                onClick = { isLandscapeFullscreen = true },
+                                                modifier = Modifier.testTag("np_fullscreen_visualizer_button")
+                                            ) {
+                                                MinimalCutFrameIcon(
+                                                    color = atm.primary,
+                                                    isExit = false,
+                                                    modifier = Modifier.size(23.dp)
+                                                )
+                                            }
+                                        } else {
+                                            IconButton(
+                                                onClick = onToggleFavorite,
+                                                modifier = Modifier.testTag("np_favorite_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                    contentDescription = "Toggle favorite",
+                                                    tint = if (track.isFavorite) atm.primary else atm.textSecondary,
+                                                    modifier = Modifier.size(25.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    FormatBadgePill(track.formatBadge, highlight = true)
+                                    if (track.bpm != null) FormatBadgePill("${track.bpm} BPM", highlight = true)
+                                    if (track.mood != "UNANALYZED") FormatBadgePill(track.moodTag.displayName)
+                                    if (track.energy != null) FormatBadgePill("${(track.energy * 100).roundToInt()}% energy")
+                                }
+                            }
+                        }
+
+                        if (isLandscape) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(24.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    discBlock()
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    metaBlock()
+                                    AnimatedVisibility(
+                                        visible = visualizerStyle != VisualizerStyle.HALO,
+                                        enter = expandVertically() + fadeIn(),
+                                        exit = shrinkVertically() + fadeOut()
+                                    ) {
+                                        BeatVisualizer(
+                                            frame = visualizerFrame,
+                                            style = visualizerStyle,
+                                            isPlaying = snapshot.isPlaying,
+                                            bounce = visualizerSettings.bounce,
+                                            glowIntensity = visualizerSettings.glow,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(52.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                discBlock()
+                                AnimatedVisibility(
+                                    visible = visualizerStyle != VisualizerStyle.HALO,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut()
+                                ) {
+                                    BeatVisualizer(
+                                        frame = visualizerFrame,
+                                        style = visualizerStyle,
+                                        isPlaying = snapshot.isPlaying,
+                                        bounce = visualizerSettings.bounce,
+                                        glowIntensity = visualizerSettings.glow,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(68.dp)
+                                    )
+                                }
+                                metaBlock()
+                            }
+                        }
+                    }
+
+                    NowPlayingTab.LYRICS -> {
+                        SynchronizedLyricsPanel(
+                            track = track,
+                            lyricsEntity = lyricsEntity,
+                            lyricsFetchState = lyricsFetchState,
+                            positionMs = snapshot.positionMs,
+                            onSeek = onSeek,
+                            onImportLrc = onImportLrc,
+                            onEditClick = { showLyricsEditor = true },
+                            onNudgeOffset = onNudgeLyricsOffset,
+                            onFetchOnlineLyrics = onFetchOnlineLyrics
+                        )
+                    }
+
+                    NowPlayingTab.QUEUE -> {
+                        QueuePanel(
+                            allTracks = allTracksByBpm,
+                            currentTrackFingerprint = track.fingerprint,
+                            onPlayTrack = onPlayFromQueueList,
+                            onRemove = onRemoveFromQueue,
+                            onMove = onMoveQueueItem
+                        )
+                    }
+                }
+            }
+
+            // Playback Footer with Seek, Transport, and Bottom Dock (White Gear Icon | Visualizer Pill | Queue Pill)
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 8.dp)
+                ) {
+                    GalaSlider(
+                        value = seekFraction,
+                        onValueChange = {
+                            isDraggingSeek = true
+                            dragSeekFraction = it
+                        },
+                        onValueChangeFinished = {
+                            onSeek((dragSeekFraction * duration).toLong())
+                            isDraggingSeek = false
+                        },
+                        activeColor = atm.primary,
+                        inactiveColor = atm.surfaceElevated,
+                        modifier = Modifier.testTag("np_seek_slider")
+                    )
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            TrackUtils.formatDuration(displayPos),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = atm.textSecondary
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            TrackUtils.formatDuration(duration),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = atm.textSecondary
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Transport Controls
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onToggleShuffle, modifier = Modifier.testTag("np_shuffle_button")) {
+                            Icon(
+                                Icons.Rounded.Shuffle,
+                                contentDescription = "Shuffle",
+                                tint = if (snapshot.shuffleEnabled) atm.primary else atm.textSecondary,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                        IconButton(onClick = onSkipPrevious, modifier = Modifier.testTag("np_prev_button")) {
+                            Icon(
+                                Icons.Rounded.SkipPrevious,
+                                contentDescription = "Previous",
+                                tint = atm.textPrimary,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                        val playScale by animateFloatAsState(
+                            targetValue = if (snapshot.isPlaying) 1f + visualizerFrame.beatPulse * 0.04f else 1f,
+                            animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
+                            label = "playBtnScale"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .graphicsLayer {
+                                    scaleX = playScale
+                                    scaleY = playScale
+                                }
+                                .clip(CircleShape)
+                                .background(atm.primary)
+                                .clickable(onClick = onPlayPause)
+                                .testTag("np_play_pause_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (snapshot.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
+                                tint = Color(0xFF04080C),
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+                        IconButton(onClick = onSkipNext, modifier = Modifier.testTag("np_next_button")) {
+                            Icon(
+                                Icons.Rounded.SkipNext,
+                                contentDescription = "Next",
+                                tint = atm.textPrimary,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                        IconButton(onClick = onCycleRepeat, modifier = Modifier.testTag("np_repeat_button")) {
+                            Icon(
+                                imageVector = if (snapshot.repeatMode == RepeatModeState.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                contentDescription = "Repeat mode",
+                                tint = if (snapshot.repeatMode != RepeatModeState.OFF) atm.primary else atm.textSecondary,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Bottom Dock: [White Gear Icon Only] | [Visualizer Pill] (weight 1f) | [Queue Pill] (weight 1f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Left: Gear icon ONLY in solid white (no white circle background behind it)
+                        IconButton(
+                            onClick = {
+                                showVisualizerList = false
+                                showVisualizerSettings = true
+                            },
+                            modifier = Modifier.testTag("np_visualizer_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Customize visualizer",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        // Visualizer selector pill (equal width with Queue button)
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (showVisualizerList) atm.primary.copy(alpha = 0.20f) else atm.surfaceCard,
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (showVisualizerList) atm.primary else atm.hairline
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .clickable { showVisualizerList = !showVisualizerList }
+                                .testTag("np_visualizer_picker_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = atm.primary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = visualizerStyle.displayName.substringBefore(' '),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = atm.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Icon(
+                                    imageVector = if (showVisualizerList) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                                    contentDescription = "Toggle visualizer list",
+                                    tint = atm.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        // Bottom Queue Toggle Button (equal width with Visualizer button)
+                        val isQueueOpen = activeTab == NowPlayingTab.QUEUE
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (isQueueOpen) atm.primary else atm.surfaceCard,
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (isQueueOpen) atm.primary else atm.hairline
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    showVisualizerList = false
+                                    activeTab = if (isQueueOpen) NowPlayingTab.PLAYER else NowPlayingTab.QUEUE
+                                }
+                                .testTag("np_queue_bottom_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.QueueMusic,
+                                    contentDescription = "Toggle Queue",
+                                    tint = if (isQueueOpen) Color(0xFF04080C) else atm.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (allTracksByBpm.isNotEmpty()) "Queue · ${allTracksByBpm.size}" else "Queue",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isQueueOpen) Color(0xFF04080C) else atm.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Floating Visualizer List Popover anchored directly ABOVE the bottom dock arrow!
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showVisualizerList,
+                    enter = fadeIn(tween(150)) + scaleIn(
+                        initialScale = 0.90f,
+                        transformOrigin = TransformOrigin(0.45f, 1f),
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                    ) + slideInVertically(initialOffsetY = { it / 3 }),
+                    exit = fadeOut(tween(120)) + scaleOut(
+                        targetScale = 0.92f,
+                        transformOrigin = TransformOrigin(0.45f, 1f)
+                    ) + slideOutVertically(targetOffsetY = { it / 3 }),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 62.dp)
+                        .zIndex(20f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = atm.surfaceElevated,
+                        border = BorderStroke(1.dp, atm.primary.copy(alpha = 0.48f)),
+                        shadowElevation = 16.dp,
+                        modifier = Modifier.widthIn(min = 210.dp, max = 260.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(vertical = 6.dp, horizontal = 6.dp)) {
+                            Text(
+                                text = "VISUALIZER",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    letterSpacing = 1.2.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = atm.primary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                            VisualizerStyle.entries.forEach { style ->
+                                val selected = style == visualizerStyle
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (selected) atm.primary.copy(alpha = 0.16f) else Color.Transparent
+                                        )
+                                        .clickable {
+                                            onSelectVisualizerStyle(style)
+                                            showVisualizerList = false
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .testTag("visualizer_option_${style.name.lowercase()}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.GraphicEq,
+                                        contentDescription = null,
+                                        tint = if (selected) atm.primary else atm.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = style.displayName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) atm.primary else atm.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Rounded.Check,
+                                            contentDescription = "Selected",
+                                            tint = atm.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        } // end else (non-fullscreen Now Playing layout)
+
+        // Translucent flowing energy wave bursting out from the thumbnail disc
+        if (themeRipple != null) {
+            ThemeEnergyWaveOverlay(
+                controller = themeRipple,
+                originFilter = EnergyOriginMode.NOW_PLAYING_DISC
+            )
+        }
+    }
+
+    // Visualizer Customization Bottom Sheet (opened by the solid white Gear button)
+    if (showVisualizerSettings) {
+        ModalBottomSheet(
+            onDismissRequest = { showVisualizerSettings = false },
+            containerColor = atm.surfaceElevated,
+            contentColor = atm.textPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = null,
+                            tint = Color(0xFF05070A),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Visualizer Physics",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = atm.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { onApplyVisualizerPreset(1.25f, 1.15f, 0.62f, 1.0f) }
+                    ) {
+                        Text("Reset", color = atm.primary)
+                    }
+                }
+
+                // Quick Reactivity Presets
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        Triple("Subtle", floatArrayOf(0.85f, 0.65f, 0.78f, 0.65f), Unit),
+                        Triple("Balanced", floatArrayOf(1.25f, 1.15f, 0.62f, 1.0f), Unit),
+                        Triple("Punchy", floatArrayOf(1.65f, 1.55f, 0.48f, 1.3f), Unit),
+                        Triple("Club Live", floatArrayOf(2.15f, 1.85f, 0.34f, 1.65f), Unit)
+                    ).forEach { (label, vals, _) ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { onApplyVisualizerPreset(vals[0], vals[1], vals[2], vals[3]) },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = atm.surfaceCard,
+                                labelColor = atm.textPrimary
+                            ),
+                            border = BorderStroke(0.8.dp, atm.hairline)
+                        )
+                    }
+                }
+
+                VisualizerParamSlider(
+                    label = "Sensitivity",
+                    valueText = String.format(Locale.US, "%.2fx", visualizerSettings.sensitivity),
+                    value = visualizerSettings.sensitivity,
+                    range = 0.4f..2.5f,
+                    onChange = onUpdateSensitivity
+                )
+                VisualizerParamSlider(
+                    label = "Bounce",
+                    valueText = String.format(Locale.US, "%.2fx", visualizerSettings.bounce),
+                    value = visualizerSettings.bounce,
+                    range = 0.2f..2.0f,
+                    onChange = onUpdateBounce
+                )
+                VisualizerParamSlider(
+                    label = "Damping",
+                    valueText = "${(visualizerSettings.damping * 100).roundToInt()}%",
+                    value = visualizerSettings.damping,
+                    range = 0.15f..0.90f,
+                    onChange = onUpdateDamping
+                )
+                VisualizerParamSlider(
+                    label = "Glow Intensity",
+                    valueText = String.format(Locale.US, "%.2fx", visualizerSettings.glow),
+                    value = visualizerSettings.glow,
+                    range = 0.2f..1.8f,
+                    onChange = onUpdateGlow
+                )
+            }
+        }
+    }
+
+    // Audio Info + Manual BPM/Mood Override Dialog
+    if (showAudioInfoDialog) {
+        var manualBpm by remember { mutableStateOf((track.bpm ?: 120).toString()) }
+        var manualEnergy by remember { mutableFloatStateOf(track.energy ?: 0.5f) }
+        var manualMood by remember { mutableStateOf(track.moodTag.takeIf { it != MoodTag.UNANALYZED } ?: MoodTag.WARM) }
+
+        AlertDialog(
+            onDismissRequest = { showAudioInfoDialog = false },
+            containerColor = atm.surfaceElevated,
+            title = { Text("Audio Details & BPM", color = atm.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Format: ${track.formatBadge} (${track.mimeType})", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
+                    Text("Sample Rate: ${TrackUtils.formatSampleRate(track.sampleRateHz)} · Bitrate: ${TrackUtils.formatBitrate(track.bitrateBps)}", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
+                    Text("File Size: ${TrackUtils.formatFileSize(track.sizeBytes)} · Plays: ${track.playCount}", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = manualBpm,
+                        onValueChange = { manualBpm = it.filter { ch -> ch.isDigit() }.take(3) },
+                        label = { Text("Manual BPM override") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Energy: ${(manualEnergy * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = atm.primary)
+                    Slider(value = manualEnergy, onValueChange = { manualEnergy = it }, valueRange = 0.05f..1f)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MoodTag.entries.filter { it != MoodTag.UNANALYZED }.forEach { m ->
+                            FilterChip(
+                                selected = manualMood == m,
+                                onClick = { manualMood = m },
+                                label = { Text(m.displayName, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = atm.primary.copy(alpha = 0.25f))
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val bpmVal = manualBpm.toIntOrNull()?.coerceIn(40, 240) ?: 120
+                        onSaveManualAnalysis(bpmVal, manualEnergy, manualMood)
+                        showAudioInfoDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = Color(0xFF04080C))
+                ) { Text("Save Tag") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAudioInfoDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showSleepTimerDialog) {
+        AlertDialog(
+            onDismissRequest = { showSleepTimerDialog = false },
+            containerColor = atm.surfaceElevated,
+            title = { Text("Sleep Timer", color = atm.textPrimary) },
+            text = {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(10, 20, 30, 45, 60).forEach { mins ->
+                        OutlinedButton(onClick = {
+                            onSetSleepTimer(mins)
+                            showSleepTimerDialog = false
+                        }) { Text("$mins min") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onSetSleepTimer(null)
+                    showSleepTimerDialog = false
+                }) { Text("Turn Off", color = atm.primary) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSleepTimerDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showLyricsEditor) {
+        var editorText by remember { mutableStateOf(lyricsEntity?.rawLrc.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { showLyricsEditor = false },
+            containerColor = atm.surfaceElevated,
+            title = { Text("Edit / Paste .lrc Lyrics", color = atm.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = editorText,
+                    onValueChange = { editorText = it },
+                    placeholder = { Text("[00:12.50] Paste timestamped .lrc lines or plain lyrics…") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveLyrics(editorText)
+                        showLyricsEditor = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = Color(0xFF04080C))
+                ) { Text("Save Lyrics") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLyricsEditor = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun VisualizerParamSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit
+) {
+    val atm = LocalGalaAtmosphere.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = atm.textPrimary, modifier = Modifier.weight(1f))
+            Text(valueText, style = MaterialTheme.typography.labelMedium, color = atm.primary)
+        }
+        GalaSlider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            activeColor = atm.primary,
+            inactiveColor = atm.surfaceCard
+        )
+    }
+}
+
+@Composable
+private fun SynchronizedLyricsPanel(
+    track: TrackEntity,
+    lyricsEntity: LyricsEntity?,
+    lyricsFetchState: LyricsFetchState,
+    positionMs: Long,
+    onSeek: (Long) -> Unit,
+    onImportLrc: () -> Unit,
+    onEditClick: () -> Unit,
+    onNudgeOffset: (Long) -> Unit,
+    onFetchOnlineLyrics: (Boolean) -> Unit
+) {
+    val atm = LocalGalaAtmosphere.current
+    val scope = rememberCoroutineScope()
+    val parsed = remember(lyricsEntity?.rawLrc) {
+        LrcParser.parse(lyricsEntity?.rawLrc.orEmpty())
+    }
+    val lines = parsed.first
+    val totalOffset = (lyricsEntity?.offsetMs ?: 0L) + parsed.second
+    val isSynced = remember(lines) { LrcParser.isSynced(lines) }
+    val activeIdx = remember(lines, positionMs, totalOffset) {
+        LrcParser.findActiveIndex(lines, positionMs, totalOffset)
+    }
+    val listState = rememberLazyListState()
+    var autoFollow by remember(track.fingerprint) { mutableStateOf(true) }
+    var lastProgrammaticScroll by remember(track.fingerprint) { mutableStateOf(false) }
+
+    // Auto-fetch online lyrics once per track when no local lyrics are saved
+    LaunchedEffect(track.fingerprint) {
+        if (lyricsEntity == null) {
+            onFetchOnlineLyrics(true)
+        }
+    }
+
+    // Pause auto-scroll when the user manually scrolls through lyrics
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && !lastProgrammaticScroll && isSynced) {
+            autoFollow = false
+        }
+        if (!listState.isScrollInProgress) {
+            lastProgrammaticScroll = false
+        }
+    }
+
+    LaunchedEffect(activeIdx, autoFollow) {
+        if (activeIdx >= 0 && autoFollow && isSynced) {
+            lastProgrammaticScroll = true
+            listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+        }
+    }
+
+    val isSearching = lyricsFetchState is LyricsFetchState.Searching
+    val sourceBadge = when (lyricsEntity?.source) {
+        LyricsSource.ONLINE.name -> "LRCLIB"
+        LyricsSource.SIDECAR.name -> ".lrc"
+        LyricsSource.IMPORTED.name -> "Imported"
+        LyricsSource.MANUAL.name -> "Manual"
+        LyricsSource.EMBEDDED.name -> "Embedded"
+        else -> null
+    }
+    val headerLabel = when {
+        isSearching -> "Searching LRCLIB…"
+        isSynced && sourceBadge != null -> "Synced · $sourceBadge · ${TrackUtils.formatOffset(totalOffset)}"
+        isSynced -> "Synced · ${TrackUtils.formatOffset(totalOffset)}"
+        lines.isNotEmpty() && sourceBadge != null -> "Plain · $sourceBadge"
+        lines.isNotEmpty() -> "Plain lyrics"
+        else -> "No lyrics yet"
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = headerLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = atm.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (isSynced) {
+                TextButton(
+                    onClick = { onNudgeOffset(-500L) },
+                    modifier = Modifier.testTag("lyrics_offset_minus")
+                ) { Text("-0.5s", style = MaterialTheme.typography.labelSmall) }
+                TextButton(
+                    onClick = { onNudgeOffset(500L) },
+                    modifier = Modifier.testTag("lyrics_offset_plus")
+                ) { Text("+0.5s", style = MaterialTheme.typography.labelSmall) }
+            }
+            IconButton(
+                onClick = { onFetchOnlineLyrics(false) },
+                enabled = !isSearching,
+                modifier = Modifier.testTag("lyrics_auto_fetch_icon")
+            ) {
+                if (isSearching) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = atm.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudDownload,
+                        contentDescription = "Auto-fetch lyrics online",
+                        tint = atm.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onImportLrc,
+                modifier = Modifier.testTag("lyrics_import_icon")
+            ) {
+                Icon(Icons.Rounded.FileOpen, contentDescription = "Import .lrc file", tint = atm.textSecondary, modifier = Modifier.size(20.dp))
+            }
+            IconButton(
+                onClick = onEditClick,
+                modifier = Modifier.testTag("lyrics_edit_icon")
+            ) {
+                Icon(Icons.Rounded.Edit, contentDescription = "Edit lyrics", tint = atm.textSecondary, modifier = Modifier.size(20.dp))
+            }
+        }
+
+        if (lines.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 28.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                if (isSearching) {
+                    CircularProgressIndicator(
+                        color = atm.primary,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(38.dp)
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = "Looking up synced lyrics…",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = atm.textPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Checking LRCLIB for \"${track.title}\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = atm.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Lyrics,
+                        contentDescription = null,
+                        tint = atm.primary.copy(alpha = 0.72f),
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    val emptyTitle = when (lyricsFetchState) {
+                        is LyricsFetchState.NotFound -> "No online match for \"${track.title}\""
+                        is LyricsFetchState.Error -> "Couldn't load lyrics online"
+                        else -> "No lyrics saved for \"${track.title}\""
+                    }
+                    val emptySubtitle = when (lyricsFetchState) {
+                        is LyricsFetchState.Error -> lyricsFetchState.message
+                        is LyricsFetchState.NotFound -> "Try again, import a companion .lrc file, or paste lyrics manually. Saved lyrics back up to Google Drive."
+                        else -> "Fetch synced lyrics automatically from LRCLIB, import a .lrc file, or paste lyrics manually."
+                    }
+                    Text(
+                        text = emptyTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = atm.textPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = emptySubtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = atm.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Button(
+                        onClick = { onFetchOnlineLyrics(false) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = atm.primary,
+                            contentColor = atm.onPrimary
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("lyrics_auto_fetch_button")
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Auto-fetch Lyrics")
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = onImportLrc,
+                            border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (atm.isBorderless) atm.surfaceCard else Color.Transparent,
+                                contentColor = atm.textPrimary
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("lyrics_import_button")
+                        ) { Text("Import .lrc") }
+                        OutlinedButton(
+                            onClick = onEditClick,
+                            border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (atm.isBorderless) atm.surfaceCard else Color.Transparent,
+                                contentColor = atm.textPrimary
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("lyrics_edit_button")
+                        ) { Text("Paste / Edit") }
+                    }
+                }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.09f to Color.Black,
+                                    0.90f to Color.Black,
+                                    1.0f to Color.Transparent
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        },
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 48.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    itemsIndexed(lines) { idx, line ->
+                        val isActive = isSynced && idx == activeIdx
+                        val distance = if (activeIdx >= 0 && isSynced) abs(idx - activeIdx) else 1
+                        val targetAlpha = when {
+                            !isSynced -> 0.88f
+                            isActive -> 1f
+                            distance == 1 -> 0.56f
+                            distance == 2 -> 0.36f
+                            else -> 0.24f
+                        }
+                        val targetColor = if (isActive) {
+                            atm.primary
+                        } else {
+                            atm.textPrimary.copy(alpha = targetAlpha)
+                        }
+                        val textColor by animateColorAsState(
+                            targetValue = targetColor,
+                            animationSpec = tween(240),
+                            label = "lyricColor"
+                        )
+                        val scale by animateFloatAsState(
+                            targetValue = if (isActive) 1.0f else 0.93f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "lyricScale"
+                        )
+                        Text(
+                            text = line.text,
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = if (isSynced) 24.sp else 19.sp,
+                            lineHeight = if (isSynced) 32.sp else 26.sp,
+                            color = textColor,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = line.timeMs >= 0L) {
+                                    autoFollow = true
+                                    onSeek((line.timeMs + totalOffset).coerceAtLeast(0L))
+                                }
+                                .padding(vertical = 4.dp, horizontal = 4.dp)
+                        )
+                    }
+                }
+
+                // Floating Sync pill when user manually browses away from the active singing line
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isSynced && !autoFollow && activeIdx >= 0,
+                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.9f),
+                    exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.9f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 20.dp, bottom = 14.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = atm.primary,
+                        contentColor = atm.onPrimary,
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                autoFollow = true
+                                scope.launch {
+                                    lastProgrammaticScroll = true
+                                    listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+                                }
+                            }
+                            .testTag("lyrics_resync_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        ) {
+                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Sync", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact, thin, hold-and-draggable Queue list matching the obsidian-cyan theme.
+ * Long-press any track row to lift and drag it directly to a new position.
+ */
+@Composable
+private fun QueuePanel(
+    allTracks: List<TrackEntity>,
+    currentTrackFingerprint: String,
+    onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
+    onRemove: (Int) -> Unit,
+    onMove: (Int, Int) -> Unit
+) {
+    val atm = LocalGalaAtmosphere.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val rowStepPx = with(density) { 52.dp.toPx() }
+
+    val localItems = remember { mutableStateListOf<QueueRowItem>() }
+    var draggingIndex by remember { mutableIntStateOf(-1) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(allTracks) {
+        if (draggingIndex == -1) {
+            localItems.clear()
+            allTracks.forEachIndexed { i, t ->
+                localItems.add(QueueRowItem(uid = "${t.fingerprint}_$i", track = t))
+            }
+        }
+    }
+
+    if (localItems.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Queue is empty", style = MaterialTheme.typography.titleMedium, color = atm.textSecondary)
+        }
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "QUEUE · ${localItems.size}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    letterSpacing = 1.1.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = atm.primary,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "Hold & drag to reorder",
+                style = MaterialTheme.typography.labelSmall,
+                color = atm.textTertiary
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            itemsIndexed(localItems, key = { _, item -> item.uid }) { idx, rowItem ->
+                val item = rowItem.track
+                val isCurrent = item.fingerprint == currentTrackFingerprint
+                val isDragging = idx == draggingIndex
+                val elevationScale by animateFloatAsState(
+                    targetValue = if (isDragging) 1.03f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                    label = "queueDragScale"
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = when {
+                        isDragging -> atm.primary
+                        isCurrent -> atm.primary.copy(alpha = 0.65f)
+                        else -> atm.hairline
+                    },
+                    label = "queueBorder"
+                )
+                val rowBg by animateColorAsState(
+                    targetValue = when {
+                        isDragging -> atm.surfaceElevated
+                        isCurrent -> atm.primary.copy(alpha = 0.14f)
+                        else -> atm.surfaceCard
+                    },
+                    label = "queueBg"
+                )
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(if (isDragging) 12f else 0f)
+                        .graphicsLayer {
+                            translationY = if (isDragging) dragOffsetY else 0f
+                            scaleX = elevationScale
+                            scaleY = elevationScale
+                            shadowElevation = if (isDragging) 18f else 0f
+                        }
+                        .pointerInput(rowItem.uid) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val found = localItems.indexOfFirst { it.uid == rowItem.uid }
+                                    draggingIndex = found
+                                    dragOffsetY = 0f
+                                },
+                                onDragEnd = {
+                                    draggingIndex = -1
+                                    dragOffsetY = 0f
+                                },
+                                onDragCancel = {
+                                    draggingIndex = -1
+                                    dragOffsetY = 0f
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    if (draggingIndex < 0) return@detectDragGesturesAfterLongPress
+                                    dragOffsetY += dragAmount.y
+                                    val steps = (dragOffsetY / rowStepPx).toInt()
+                                    if (steps != 0) {
+                                        val targetIdx = (draggingIndex + steps).coerceIn(0, localItems.lastIndex)
+                                        if (targetIdx != draggingIndex) {
+                                            val fromIdx = draggingIndex
+                                            val moved = localItems.removeAt(fromIdx)
+                                            localItems.add(targetIdx, moved)
+                                            onMove(fromIdx, targetIdx)
+                                            dragOffsetY -= (targetIdx - fromIdx) * rowStepPx
+                                            draggingIndex = targetIdx
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onPlayTrack(item, localItems.map { it.track }) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = rowBg,
+                    border = BorderStroke(if (isDragging) 1.2.dp else 0.6.dp, borderColor)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .padding(start = 8.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TrackArtwork(
+                            albumId = item.albumId,
+                            title = item.title,
+                            cornerRadius = 7.dp,
+                            fingerprint = item.fingerprint,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                ),
+                                color = if (isCurrent) atm.primary else atm.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = item.artist,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = atm.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.DragHandle,
+                            contentDescription = "Hold to drag",
+                            tint = if (isDragging) atm.primary else atm.textTertiary,
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .size(18.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (idx in localItems.indices) {
+                                        localItems.removeAt(idx)
+                                        onRemove(idx)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove from queue",
+                                tint = atm.textTertiary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

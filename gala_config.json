@@ -1,0 +1,10 @@
+{
+  "configVersion": 1,
+  "updateRepoSlug": "aryanxas/Gala-player",
+  "includePrereleases": false,
+  "minSupportedVersion": "1.0",
+  "recommendedVersion": "1.1",
+  "youtubeRegionCode": "IN",
+  "lrclibEnabled": true,
+  "announcement": ""
+}

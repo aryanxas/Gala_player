@@ -1,0 +1,313 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+@Database(
+    entities = [
+        TrackEntity::class,
+        LyricsEntity::class,
+        PlaylistEntity::class,
+        PlaylistTrackCrossRef::class,
+        EqPresetEntity::class,
+        BrowserShortcutEntity::class,
+        BrowserHistoryEntity::class,
+        BrowserDownloadEntity::class
+    ],
+    version = 3,
+    exportSchema = false
+)
+abstract class GalaDatabase : RoomDatabase() {
+    abstract fun galaDao(): GalaDao
+    abstract fun browserDao(): BrowserDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: GalaDatabase? = null
+
+        val builtInEqPresets: List<EqPresetEntity> = listOf(
+            EqPresetEntity(
+                id = "builtin_flat",
+                name = "Flat Studio",
+                isBuiltIn = true,
+                bandLevelsCsv = "0,0,0,0,0",
+                bassBoostStrength = 0,
+                virtualizerStrength = 0,
+                reverbPreset = 0
+            ),
+            EqPresetEntity(
+                id = "builtin_cozy",
+                name = "Late Night Cozy",
+                isBuiltIn = true,
+                bandLevelsCsv = "320,180,0,120,-120",
+                bassBoostStrength = 260,
+                virtualizerStrength = 280,
+                reverbPreset = 1
+            ),
+            EqPresetEntity(
+                id = "builtin_bass",
+                name = "Deep Velvet Bass",
+                isBuiltIn = true,
+                bandLevelsCsv = "620,400,60,120,180",
+                bassBoostStrength = 650,
+                virtualizerStrength = 220,
+                reverbPreset = 0
+            ),
+            EqPresetEntity(
+                id = "builtin_vocal",
+                name = "Vocal Clarity",
+                isBuiltIn = true,
+                bandLevelsCsv = "-140,80,460,340,160",
+                bassBoostStrength = 80,
+                virtualizerStrength = 340,
+                reverbPreset = 0
+            ),
+            EqPresetEntity(
+                id = "builtin_electronic",
+                name = "Neon Electronic",
+                isBuiltIn = true,
+                bandLevelsCsv = "540,260,-100,320,520",
+                bassBoostStrength = 520,
+                virtualizerStrength = 480,
+                reverbPreset = 2
+            ),
+            EqPresetEntity(
+                id = "builtin_acoustic",
+                name = "Warm Acoustic",
+                isBuiltIn = true,
+                bandLevelsCsv = "220,140,180,280,260",
+                bassBoostStrength = 140,
+                virtualizerStrength = 360,
+                reverbPreset = 1
+            ),
+            EqPresetEntity(
+                id = "builtin_obsidian_sub",
+                name = "Obsidian Sub",
+                isBuiltIn = true,
+                bandLevelsCsv = "780,520,-60,120,260",
+                bassBoostStrength = 820,
+                virtualizerStrength = 260,
+                reverbPreset = 0
+            ),
+            EqPresetEntity(
+                id = "builtin_phonk",
+                name = "Phonk / Trap",
+                isBuiltIn = true,
+                bandLevelsCsv = "720,440,-120,380,480",
+                bassBoostStrength = 760,
+                virtualizerStrength = 420,
+                reverbPreset = 1
+            ),
+            EqPresetEntity(
+                id = "builtin_club",
+                name = "Club Punch",
+                isBuiltIn = true,
+                bandLevelsCsv = "580,320,80,360,420",
+                bassBoostStrength = 600,
+                virtualizerStrength = 520,
+                reverbPreset = 2
+            ),
+            EqPresetEntity(
+                id = "builtin_rock",
+                name = "Rock & Guitars",
+                isBuiltIn = true,
+                bandLevelsCsv = "420,180,-120,340,460",
+                bassBoostStrength = 300,
+                virtualizerStrength = 320,
+                reverbPreset = 1
+            ),
+            EqPresetEntity(
+                id = "builtin_lofi",
+                name = "Lo-Fi Chill",
+                isBuiltIn = true,
+                bandLevelsCsv = "360,240,120,-180,-340",
+                bassBoostStrength = 340,
+                virtualizerStrength = 440,
+                reverbPreset = 3
+            ),
+            EqPresetEntity(
+                id = "builtin_classical",
+                name = "Classical Air",
+                isBuiltIn = true,
+                bandLevelsCsv = "160,80,-60,240,420",
+                bassBoostStrength = 60,
+                virtualizerStrength = 560,
+                reverbPreset = 4
+            ),
+            EqPresetEntity(
+                id = "builtin_podcast",
+                name = "Podcast / Voice",
+                isBuiltIn = true,
+                bandLevelsCsv = "-320,-80,520,420,120",
+                bassBoostStrength = 0,
+                virtualizerStrength = 120,
+                reverbPreset = 0
+            ),
+            EqPresetEntity(
+                id = "builtin_treble_spark",
+                name = "Treble Spark",
+                isBuiltIn = true,
+                bandLevelsCsv = "-60,0,180,480,680",
+                bassBoostStrength = 100,
+                virtualizerStrength = 400,
+                reverbPreset = 1
+            )
+        )
+
+        private val legacySeedShortcutIds: Set<String> = setOf(
+            "seed_bandcamp", "seed_soundcloud", "seed_fma", "seed_jamendo"
+        )
+
+        val defaultBrowserShortcuts: List<BrowserShortcutEntity> = listOf(
+            BrowserShortcutEntity(
+                id = "seed_manga",
+                title = "manga",
+                url = "https://mangadex.org",
+                accentHex = 0xFFFF6740,
+                sortOrder = 0,
+                isSpeedDial = true
+            ),
+            BrowserShortcutEntity(
+                id = "seed_downloader",
+                title = "downloader",
+                url = "https://www.snapyt.app/v2/",
+                accentHex = 0xFF00E5FF,
+                sortOrder = 1,
+                isSpeedDial = true
+            ),
+            BrowserShortcutEntity(
+                id = "seed_movie",
+                title = "MOVIE",
+                url = "https://search.brave.com/search?q=bollyflix&source=android",
+                accentHex = 0xFFFFB74D,
+                sortOrder = 2,
+                isSpeedDial = true
+            ),
+            BrowserShortcutEntity(
+                id = "seed_youtube",
+                title = "YouTube",
+                url = "https://www.youtube.com",
+                accentHex = 0xFFFF2D20,
+                sortOrder = 3,
+                isSpeedDial = true
+            ),
+            BrowserShortcutEntity(
+                id = "seed_instagram",
+                title = "Instagram",
+                url = "https://www.instagram.com",
+                accentHex = 0xFFE1306C,
+                sortOrder = 4,
+                isSpeedDial = true
+            )
+        )
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `browser_shortcuts` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `accentHex` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `isSpeedDial` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `browser_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `visitedAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `browser_downloads` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `downloadManagerId` INTEGER NOT NULL,
+                        `fileName` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `subfolder` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `bytesDownloaded` INTEGER NOT NULL,
+                        `totalBytes` INTEGER NOT NULL,
+                        `localUri` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "DELETE FROM `browser_shortcuts` WHERE `id` IN ('seed_bandcamp','seed_soundcloud','seed_fma','seed_jamendo')"
+                )
+                defaultBrowserShortcuts.forEach { sc ->
+                    val escapedTitle = sc.title.replace("'", "''")
+                    val escapedUrl = sc.url.replace("'", "''")
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO `browser_shortcuts` (`id`, `title`, `url`, `accentHex`, `sortOrder`, `isSpeedDial`) " +
+                            "VALUES ('${sc.id}', '$escapedTitle', '$escapedUrl', ${sc.accentHex}, ${sc.sortOrder}, 1)"
+                    )
+                }
+            }
+        }
+
+        fun getInstance(context: Context): GalaDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    GalaDatabase::class.java,
+                    "gala_player.db"
+                )
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addCallback(object : Callback() {
+                        override fun onCreate(db: SupportSQLiteDatabase) {
+                            super.onCreate(db)
+                            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                                INSTANCE?.galaDao()?.upsertEqPresets(builtInEqPresets)
+                                INSTANCE?.browserDao()?.upsertShortcuts(defaultBrowserShortcuts)
+                            }
+                        }
+                    })
+                    .build()
+                    .also { database ->
+                        INSTANCE = database
+                        // Ensure built-in presets & new default browser shortcuts exist cleanly
+                        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                            val existingIds = database.galaDao().getAllEqPresetsOnce().map { it.id }.toSet()
+                            val missing = builtInEqPresets.filter { it.id !in existingIds }
+                            if (missing.isNotEmpty()) {
+                                database.galaDao().upsertEqPresets(missing)
+                            }
+                            val currentShortcuts = database.browserDao().getAllShortcutsOnce()
+                            val hasLegacy = currentShortcuts.any { it.id in legacySeedShortcutIds }
+                            if (hasLegacy) {
+                                legacySeedShortcutIds.forEach { database.browserDao().deleteShortcutById(it) }
+                            }
+                            if (currentShortcuts.isEmpty() || hasLegacy) {
+                                database.browserDao().upsertShortcuts(defaultBrowserShortcuts)
+                            }
+                        }
+                    }
+            }
+        }
+    }
+}

@@ -1,0 +1,202 @@
+name: Build & Release Gala Player APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+    paths-ignore:
+      - '**.md'
+      - 'APK_DOWNLOAD/**'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag override (leave blank to auto-bump minor version: 1.1 -> 1.2 -> 1.3)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gala-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute minor release version and Gala1_x filename
+        id: ver
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          git fetch --tags --force || true
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          def parse_ver(tag):
+              m = re.match(r'^v?(\d+)[._](\d+)(?:[._](\d+))?$', tag.strip())
+              if not m:
+                  return None
+              return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+          ref_type = os.environ.get("REF_TYPE", "")
+          ref_name = os.environ.get("REF_NAME", "")
+          run_number = int(os.environ.get("RUN_NUMBER", "1"))
+
+          if ref_type == "tag" and ref_name.startswith("v"):
+              tag = ref_name
+              parsed = parse_ver(ref_name)
+              if parsed:
+                  ver_name = f"{parsed[0]}.{parsed[1]}" if parsed[2] == 0 else f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
+                  apk_ver = f"{parsed[0]}_{parsed[1]}" if parsed[2] == 0 else f"{parsed[0]}_{parsed[1]}_{parsed[2]}"
+              else:
+                  ver_name = ref_name.lstrip("vV")
+                  apk_ver = ver_name.replace(".", "_")
+          elif input_tag:
+              tag = input_tag if input_tag.startswith("v") else f"v{input_tag}"
+              parsed = parse_ver(tag)
+              if parsed:
+                  ver_name = f"{parsed[0]}.{parsed[1]}" if parsed[2] == 0 else f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
+                  apk_ver = f"{parsed[0]}_{parsed[1]}" if parsed[2] == 0 else f"{parsed[0]}_{parsed[1]}_{parsed[2]}"
+              else:
+                  ver_name = tag.lstrip("vV")
+                  apk_ver = ver_name.replace(".", "_")
+          else:
+              tags_out = subprocess.check_output(["git", "tag", "--list", "v*"], text=True)
+              versions = [v for t in tags_out.splitlines() if (v := parse_ver(t)) is not None]
+              if os.path.isdir("APK_DOWNLOAD"):
+                  for fname in os.listdir("APK_DOWNLOAD"):
+                      m = re.match(r'^Gala(\d+)_(\d+)(?:_(\d+))?\.apk$', fname, re.IGNORECASE)
+                      if m:
+                          versions.append((int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)))
+              base = (1, 1, 0)
+              if versions:
+                  highest = max(versions)
+                  if highest >= base:
+                      tag_ver = (highest[0], highest[1] + 1, 0)
+                  else:
+                      tag_ver = (1, 2, 0)
+              else:
+                  tag_ver = (1, 2, 0)
+              ver_name = f"{tag_ver[0]}.{tag_ver[1]}"
+              apk_ver = f"{tag_ver[0]}_{tag_ver[1]}"
+              tag = f"v{ver_name}"
+
+          ver_code = max(2, 2 + run_number)
+          apk_name = f"Gala{apk_ver}.apk"
+          print(f"Resolved tag={tag}, versionName={ver_name}, versionCode={ver_code}, apkName={apk_name}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"tag={tag}\n")
+              f.write(f"version_name={ver_name}\n")
+              f.write(f"version_code={ver_code}\n")
+              f.write(f"apk_name={apk_name}\n")
+          PY
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode matching debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "::error::Missing DEBUG_KEYSTORE_BASE64 repository secret. Add the base64 contents of debug.keystore to keep APK updates signed with the same key."
+            exit 1
+          fi
+          echo "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
+
+      - name: Build real signed debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug \
+            -PoverrideVersionCode=${{ steps.ver.outputs.version_code }} \
+            -PoverrideVersionName=${{ steps.ver.outputs.version_name }} \
+            --no-daemon --stacktrace
+
+      - name: Verify APK (>1 MB) and prepare all output copies
+        id: prep
+        run: |
+          APK_NAME="${{ steps.ver.outputs.apk_name }}"
+          APK_SRC=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "$APK_SRC" ] || [ ! -f "$APK_SRC" ]; then
+            echo "::error::Built APK not found in app/build/outputs/apk/debug"
+            exit 1
+          fi
+          SIZE_BYTES=$(stat -c%s "$APK_SRC")
+          echo "Built APK size: ${SIZE_BYTES} bytes"
+          if [ "$SIZE_BYTES" -le 1048576 ]; then
+            echo "::error::Built APK is <= 1 MB (${SIZE_BYTES} bytes)"
+            exit 1
+          fi
+          mkdir -p dist ".build-outputs" "APK_DOWNLOAD"
+          cp -f "$APK_SRC" "dist/${APK_NAME}"
+          cp -f "$APK_SRC" ".build-outputs/ASxOFFICIAL.apk"
+          cp -f "$APK_SRC" "APK_DOWNLOAD/Gala Player.apk"
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+          echo "apk_path=dist/${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha_path=dist/${APK_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: GalaPlayer-${{ steps.ver.outputs.tag }}-APKs
+          path: |
+            .build-outputs/ASxOFFICIAL.apk
+            APK_DOWNLOAD/Gala Player.apk
+            ${{ steps.prep.outputs.apk_path }}
+
+      - name: Publish GitHub Release (Latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Gala Player ${{ steps.ver.outputs.tag }}
+          generate_release_notes: true
+          make_latest: 'true'
+          files: |
+            ${{ steps.prep.outputs.apk_path }}
+            ${{ steps.prep.outputs.sha_path }}
+
+      - name: Commit versioned APK into APK_DOWNLOAD/ (if under 95 MB)
+        if: github.ref_type == 'branch'
+        run: |
+          APK_NAME="${{ steps.ver.outputs.apk_name }}"
+          SIZE_BYTES="${{ steps.prep.outputs.size_bytes }}"
+          MAX_REPO_BYTES=99614720
+          if [ "$SIZE_BYTES" -ge "$MAX_REPO_BYTES" ]; then
+            echo "::warning::${APK_NAME} is ${SIZE_BYTES} bytes (>= 95 MB). Skipping git commit to respect GitHub's 100 MB file limit; APK is published on GitHub Releases."
+            exit 0
+          fi
+          cp -f "dist/${APK_NAME}" "APK_DOWNLOAD/${APK_NAME}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f "APK_DOWNLOAD/${APK_NAME}"
+          if git diff --cached --quiet; then
+            echo "No APK changes to commit."
+            exit 0
+          fi
+          git commit -m "chore: publish APK_DOWNLOAD/${APK_NAME} [skip ci]"
+          git push origin "HEAD:${{ github.ref_name }}"
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f debug.keystore
