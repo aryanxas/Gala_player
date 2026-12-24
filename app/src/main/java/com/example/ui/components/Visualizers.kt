@@ -77,6 +77,35 @@ fun BeatVisualizer(
                 glowBoost = glowBoost,
                 bounceMul = bounceMul
             )
+            VisualizerStyle.WALL_ECG_3D -> drawMirrorWave(
+                bands = frame.bands64,
+                primary = atm.primary,
+                secondary = atm.secondary,
+                beatPulse = frame.beatPulse,
+                glow = atm.glowPrimary,
+                glowBoost = glowBoost,
+                bounceMul = bounceMul,
+                rms = frame.rmsEnergy
+            )
+            VisualizerStyle.NEON_MATRIX -> drawBeatHorizon(
+                bands = frame.bands64,
+                primary = atm.primary,
+                secondary = atm.secondary,
+                beatPulse = frame.beatPulse,
+                glow = atm.glowPrimary,
+                glowBoost = glowBoost,
+                bounceMul = bounceMul
+            )
+            VisualizerStyle.IRIS_PULSE -> drawRadialHalo(
+                bands = frame.bands64,
+                primary = atm.primary,
+                secondary = atm.secondary,
+                beatPulse = frame.beatPulse,
+                bassEnergy = frame.bassEnergy,
+                glow = atm.glowPrimary,
+                glowBoost = glowBoost,
+                bounceMul = bounceMul
+            )
         }
     }
 }

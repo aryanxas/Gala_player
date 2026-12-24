@@ -1,16 +1,40 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
+import android.os.Handler
+import androidx.annotation.OptIn
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import com.example.GalaApplication
 import com.example.data.youtube.LibrarySearchFilter
+import com.example.data.youtube.NewPipeOkHttpDownloader
+import com.example.data.youtube.NewPipeYouTubeClient
 import com.example.data.youtube.YouTubeApiResult
 import com.example.data.youtube.YouTubeMusicRepository
 import com.example.data.youtube.YouTubeRelatedContent
 import com.example.data.youtube.YouTubeRepeatMode
+import com.example.data.youtube.YouTubeSessionStore
 import com.example.data.youtube.YouTubeTrack
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -19,13 +43,13 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 sealed interface YouTubeSearchState {
     data object Idle : YouTubeSearchState
     data object Loading : YouTubeSearchState
-    data object MissingKey : YouTubeSearchState
     data class Error(val message: String, val isQuotaExceeded: Boolean = false) : YouTubeSearchState
     data class Success(
         val query: String,
@@ -42,17 +66,22 @@ sealed interface YouTubeRelatedState {
     data class Error(val message: String) : YouTubeRelatedState
 }
 
-sealed interface YouTubePlayerCommand {
-    data class LoadVideo(val videoId: String, val autoPlay: Boolean = true) : YouTubePlayerCommand
-    data object Play : YouTubePlayerCommand
-    data object Pause : YouTubePlayerCommand
-    data class SeekTo(val seconds: Float) : YouTubePlayerCommand
-    data class SetVolume(val volume: Int) : YouTubePlayerCommand
-    data object StopAndClear : YouTubePlayerCommand
+sealed interface YouTubePreviewState {
+    data object Idle : YouTubePreviewState
+    data class Loading(val videoId: String) : YouTubePreviewState
+    data class Playing(
+        val videoId: String,
+        val progress: Float,
+        val elapsedMs: Long,
+        val durationMs: Long
+    ) : YouTubePreviewState
 }
 
-@OptIn(FlowPreview::class)
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(FlowPreview::class)
 class YouTubeMusicViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val galaApp = application as GalaApplication
 
     private val _searchFilter = MutableStateFlow(LibrarySearchFilter.ALL)
     val searchFilter: StateFlow<LibrarySearchFilter> = _searchFilter.asStateFlow()
@@ -100,20 +129,80 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
     private val _embedError = MutableStateFlow<String?>(null)
     val embedError: StateFlow<String?> = _embedError.asStateFlow()
 
-    private val _playerCommands = MutableSharedFlow<YouTubePlayerCommand>(extraBufferCapacity = 16)
-    val playerCommands: SharedFlow<YouTubePlayerCommand> = _playerCommands.asSharedFlow()
+    private val _isLoginRequiredError = MutableStateFlow(false)
+    val isLoginRequiredError: StateFlow<Boolean> = _isLoginRequiredError.asStateFlow()
+
+    private val _showSignInDialog = MutableStateFlow(false)
+    val showSignInDialog: StateFlow<Boolean> = _showSignInDialog.asStateFlow()
+
+    val isYouTubeSignedIn: StateFlow<Boolean> = YouTubeSessionStore.isSignedIn
+
+    private val _audioSessionId = MutableStateFlow(0)
+    val audioSessionId: StateFlow<Int> = _audioSessionId.asStateFlow()
+
+    private val _isVideoMode = MutableStateFlow(false)
+    val isVideoMode: StateFlow<Boolean> = _isVideoMode.asStateFlow()
+
+    private val _hasVideoStream = MutableStateFlow(false)
+    val hasVideoStream: StateFlow<Boolean> = _hasVideoStream.asStateFlow()
+
+    private val _activeQualityLabel = MutableStateFlow("Extracting…")
+    val activeQualityLabel: StateFlow<String> = _activeQualityLabel.asStateFlow()
+
+    private val _nativePlayerFlow = MutableStateFlow<ExoPlayer?>(null)
+    val nativePlayer: StateFlow<ExoPlayer?> = _nativePlayerFlow.asStateFlow()
 
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+
+    private val _previewState = MutableStateFlow<YouTubePreviewState>(YouTubePreviewState.Idle)
+    val previewState: StateFlow<YouTubePreviewState> = _previewState.asStateFlow()
 
     var onRequestPauseLocalAudio: (() -> Unit)? = null
 
     private var searchJob: Job? = null
     private var loadMoreJob: Job? = null
     private var relatedJob: Job? = null
+    private var extractJob: Job? = null
+    private var progressTickerJob: Job? = null
+
+    private var mainPlayer: ExoPlayer? = null
+    private var activeMediaBundle: NewPipeYouTubeClient.ExtractedPlayableMedia? = null
+    private var activeCandidateList: List<NewPipeYouTubeClient.PlayableStreamCandidate> = emptyList()
+    private var activeCandidateIndex: Int = 0
+    private var didRetryFreshExtract: Boolean = false
+    private var pendingResumePositionMs: Long = 0L
+
+    private var previewJob: Job? = null
+    private var previewTickerJob: Job? = null
+    private var previewPlayer: ExoPlayer? = null
+    private var previewActiveTrack: YouTubeTrack? = null
+    private var previewCandidateUrls: List<String> = emptyList()
+    private var previewCandidateIndex: Int = 0
+    private var previewDidRetryFresh: Boolean = false
     private var activeQuery: String = ""
 
+    private val httpDataSourceFactory: DefaultHttpDataSource.Factory by lazy {
+        DefaultHttpDataSource.Factory()
+            .setUserAgent(NewPipeOkHttpDownloader.DEFAULT_USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(25_000)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Referer" to "https://www.youtube.com/",
+                    "Origin" to "https://www.youtube.com"
+                )
+            )
+    }
+
+    private companion object {
+        const val MAX_PREVIEW_DURATION_MS = 30_000L
+    }
+
     init {
+        NewPipeYouTubeClient.initialize(galaApp)
+        syncHttpDataSourceHeaders()
         viewModelScope.launch {
             queryInput
                 .debounce(450L)
@@ -129,6 +218,220 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
                         executeSearch(trimmed)
                     }
                 }
+        }
+    }
+
+    private fun getOrCreateMainPlayer(): ExoPlayer {
+        mainPlayer?.let { return it }
+
+        // Attach PcmVisualizerProcessor into ExoPlayer's AudioSink so Live Beat Visualizer
+        // reacts to the real decoded PCM audio stream with zero RECORD_AUDIO permission.
+        val renderersFactory = object : DefaultRenderersFactory(galaApp) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(galaApp.visualizerProcessor))
+                    .build()
+            }
+        }
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 45_000,
+                /* bufferForPlaybackMs = */ 400,
+                /* bufferForPlaybackAfterRebufferMs = */ 900
+            )
+            .setBackBuffer(
+                /* backBufferDurationMs = */ 10_000,
+                /* retainBackBufferFromKeyframe = */ true
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
+        val created = ExoPlayer.Builder(galaApp, renderersFactory)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpDataSourceFactory))
+            .setAudioAttributes(audioAttributes, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+
+        created.volume = (_volume.value / 100f).coerceIn(0f, 1f)
+        created.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                    _audioSessionId.value = audioSessionId
+                    if (created.isPlaying || created.playWhenReady) {
+                        galaApp.effectsController.attachToSession(audioSessionId)
+                    }
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        _isBuffering.value = true
+                    }
+                    Player.STATE_READY -> {
+                        _isBuffering.value = false
+                        _embedError.value = null
+                        val durMs = created.duration
+                        if (durMs > 0L) {
+                            _durationSec.value = durMs / 1000f
+                        }
+                        if (created.audioSessionId != C.AUDIO_SESSION_ID_UNSET && created.audioSessionId > 0) {
+                            _audioSessionId.value = created.audioSessionId
+                            if (created.playWhenReady) {
+                                galaApp.effectsController.attachToSession(created.audioSessionId)
+                            }
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        _isPlaying.value = false
+                        _isBuffering.value = false
+                        galaApp.bassHapticsEngine.setPlaying(false)
+                        galaApp.visualizerProcessor.decayToSilence()
+                        skipNext(autoEnded = true)
+                    }
+                    Player.STATE_IDLE -> {
+                        _isBuffering.value = false
+                    }
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _isPlaying.value = isPlaying
+                galaApp.bassHapticsEngine.setPlaying(isPlaying)
+                if (isPlaying) {
+                    stopPreview()
+                    onRequestPauseLocalAudio?.invoke()
+                    val session = created.audioSessionId
+                    if (session != C.AUDIO_SESSION_ID_UNSET && session > 0) {
+                        _audioSessionId.value = session
+                        galaApp.effectsController.attachToSession(session)
+                    }
+                    startMainProgressTicker(created)
+                } else {
+                    galaApp.visualizerProcessor.decayToSilence()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                handleMainPlaybackError(error)
+            }
+        })
+
+        mainPlayer = created
+        _nativePlayerFlow.value = created
+        return created
+    }
+
+    private fun buildMediaSource(candidate: NewPipeYouTubeClient.PlayableStreamCandidate): MediaSource {
+        val progressiveFactory = ProgressiveMediaSource.Factory(httpDataSourceFactory)
+        return when (candidate) {
+            is NewPipeYouTubeClient.PlayableStreamCandidate.AudioOnly -> {
+                progressiveFactory.createMediaSource(MediaItem.fromUri(candidate.url))
+            }
+            is NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo -> {
+                progressiveFactory.createMediaSource(MediaItem.fromUri(candidate.url))
+            }
+            is NewPipeYouTubeClient.PlayableStreamCandidate.AdaptiveMerged -> {
+                val videoSource = progressiveFactory.createMediaSource(MediaItem.fromUri(candidate.videoUrl))
+                val audioSource = progressiveFactory.createMediaSource(MediaItem.fromUri(candidate.audioUrl))
+                MergingMediaSource(true, true, videoSource, audioSource)
+            }
+        }
+    }
+
+    private fun playCandidate(
+        candidate: NewPipeYouTubeClient.PlayableStreamCandidate,
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true
+    ) {
+        val player = getOrCreateMainPlayer()
+        _isBuffering.value = true
+        _embedError.value = null
+        _activeQualityLabel.value = candidate.label
+
+        val source = buildMediaSource(candidate)
+        player.stop()
+        player.setMediaSource(source, startPositionMs.coerceAtLeast(0L))
+        player.playWhenReady = autoPlay
+        player.prepare()
+    }
+
+    private fun handleMainPlaybackError(error: PlaybackException) {
+        val track = _currentTrack.value ?: return
+        val resumeMs = mainPlayer?.currentPosition?.coerceAtLeast(0L) ?: pendingResumePositionMs
+        pendingResumePositionMs = resumeMs
+
+        val nextIdx = activeCandidateIndex + 1
+        if (nextIdx < activeCandidateList.size) {
+            activeCandidateIndex = nextIdx
+            playCandidate(activeCandidateList[nextIdx], startPositionMs = resumeMs, autoPlay = true)
+            return
+        }
+
+        // If we failed in Video Mode, automatically fall back to Audio-Only candidates
+        val bundle = activeMediaBundle
+        if (_isVideoMode.value && bundle != null && bundle.audioCandidates.isNotEmpty()) {
+            _isVideoMode.value = false
+            activeCandidateList = bundle.audioCandidates
+            activeCandidateIndex = 0
+            _toastEvents.tryEmit("Switched to audio stream for smooth playback")
+            playCandidate(activeCandidateList.first(), startPositionMs = resumeMs, autoPlay = true)
+            return
+        }
+
+        // One fresh re-extract in case the signed CDN URL expired (HTTP 403/410)
+        val errText = "${error.errorCodeName} ${error.message.orEmpty()}"
+        val looksAuthOrForbidden = errText.contains("403") ||
+            NewPipeYouTubeClient.isLoginRequiredMessage(errText)
+        if (looksAuthOrForbidden) {
+            NewPipeYouTubeClient.invalidatePoTokenCache()
+        }
+        if (!didRetryFreshExtract) {
+            didRetryFreshExtract = true
+            YouTubeMusicRepository.evictPreviewUrls(track.videoId)
+            extractAndPlayTrack(track, forceRefresh = true, resumePositionMs = resumeMs)
+            return
+        }
+
+        _isPlaying.value = false
+        _isBuffering.value = false
+        _isLoginRequiredError.value = looksAuthOrForbidden
+        galaApp.bassHapticsEngine.setPlaying(false)
+        galaApp.visualizerProcessor.decayToSilence()
+        _embedError.value = if (looksAuthOrForbidden) {
+            "Stream unavailable / Sign in required (${error.errorCodeName}). Sign in to YouTube or tap Retry."
+        } else {
+            "Couldn't stream this track natively (${error.errorCodeName}). Tap Retry or open it on YouTube."
+        }
+    }
+
+    private fun startMainProgressTicker(player: ExoPlayer) {
+        if (progressTickerJob?.isActive == true) return
+        progressTickerJob = viewModelScope.launch {
+            while (isActive && _currentTrack.value != null) {
+                val posMs = player.currentPosition.coerceAtLeast(0L)
+                val durMs = player.duration
+                _positionSec.value = posMs / 1000f
+                if (durMs > 0L) {
+                    _durationSec.value = durMs / 1000f
+                }
+                delay(250L)
+            }
         }
     }
 
@@ -161,10 +464,6 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         searchJob?.cancel()
         loadMoreJob?.cancel()
         activeQuery = query
-        if (!YouTubeMusicRepository.hasApiKey()) {
-            _searchState.value = YouTubeSearchState.MissingKey
-            return
-        }
         _searchState.value = YouTubeSearchState.Loading
         searchJob = viewModelScope.launch {
             when (val res = YouTubeMusicRepository.searchMusic(query, pageToken = null)) {
@@ -175,9 +474,6 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
                         nextPageToken = res.data.nextPageToken,
                         isLoadingMore = false
                     )
-                }
-                is YouTubeApiResult.MissingApiKey -> {
-                    _searchState.value = YouTubeSearchState.MissingKey
                 }
                 is YouTubeApiResult.Error -> {
                     _searchState.value = YouTubeSearchState.Error(res.message, res.isQuotaExceeded)
@@ -203,9 +499,6 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
                         isLoadingMore = false
                     )
                 }
-                is YouTubeApiResult.MissingApiKey -> {
-                    _searchState.value = YouTubeSearchState.MissingKey
-                }
                 is YouTubeApiResult.Error -> {
                     _searchState.value = current.copy(isLoadingMore = false)
                     _toastEvents.tryEmit(res.message)
@@ -219,6 +512,7 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
             _toastEvents.tryEmit("Invalid YouTube video ID")
             return
         }
+        stopPreview()
         onRequestPauseLocalAudio?.invoke()
         val nextQueue = when {
             contextList.isNotEmpty() -> {
@@ -294,18 +588,32 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun clearQueue() {
+        stopPreview()
+        extractJob?.cancel()
         relatedJob?.cancel()
+        progressTickerJob?.cancel()
+        progressTickerJob = null
+        mainPlayer?.run {
+            stop()
+            clearMediaItems()
+        }
+        activeMediaBundle = null
+        activeCandidateList = emptyList()
+        activeCandidateIndex = 0
+        didRetryFreshExtract = false
         _queue.value = emptyList()
         _currentIndex.value = -1
         _currentTrack.value = null
         _isPlayerExpanded.value = false
         _isPlaying.value = false
         _isBuffering.value = false
+        _hasVideoStream.value = false
         _positionSec.value = 0f
         _durationSec.value = 0f
         _embedError.value = null
         _relatedState.value = YouTubeRelatedState.Idle
-        _playerCommands.tryEmit(YouTubePlayerCommand.StopAndClear)
+        galaApp.bassHapticsEngine.setPlaying(false)
+        galaApp.visualizerProcessor.decayToSilence()
     }
 
     fun jumpToQueueIndex(index: Int) {
@@ -322,8 +630,11 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         val cur = _currentIndex.value.coerceIn(0, list.lastIndex)
 
         if (autoEnded && _repeatMode.value == YouTubeRepeatMode.ONE) {
-            _playerCommands.tryEmit(YouTubePlayerCommand.SeekTo(0f))
-            _playerCommands.tryEmit(YouTubePlayerCommand.Play)
+            mainPlayer?.let { p ->
+                p.seekTo(0L)
+                p.playWhenReady = true
+                p.play()
+            }
             return
         }
 
@@ -351,7 +662,7 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         val list = _queue.value
         if (list.isEmpty()) return
         if (_positionSec.value > 4f) {
-            _playerCommands.tryEmit(YouTubePlayerCommand.SeekTo(0f))
+            seekTo(0f)
             return
         }
         val cur = _currentIndex.value.coerceIn(0, list.lastIndex)
@@ -378,30 +689,247 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun togglePlayPause() {
-        if (_currentTrack.value == null) return
-        if (_isPlaying.value) {
-            _playerCommands.tryEmit(YouTubePlayerCommand.Pause)
-        } else {
+        val track = _currentTrack.value ?: return
+        val player = mainPlayer
+        if (player == null || player.playbackState == Player.STATE_IDLE) {
             onRequestPauseLocalAudio?.invoke()
-            _playerCommands.tryEmit(YouTubePlayerCommand.Play)
+            extractAndPlayTrack(track, forceRefresh = false, resumePositionMs = (_positionSec.value * 1000f).toLong())
+            return
+        }
+        if (_isPlaying.value || player.isPlaying) {
+            player.pause()
+        } else {
+            stopPreview()
+            onRequestPauseLocalAudio?.invoke()
+            if (player.playbackState == Player.STATE_ENDED) {
+                player.seekTo(0L)
+            }
+            if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET && player.audioSessionId > 0) {
+                galaApp.effectsController.attachToSession(player.audioSessionId)
+            }
+            player.play()
         }
     }
 
     fun pauseFromLocalPlayback() {
+        stopPreview()
+        mainPlayer?.let { p ->
+            if (p.isPlaying || p.playWhenReady) {
+                p.pause()
+            }
+        }
+    }
+
+    fun toggleVideoMode() {
+        val bundle = activeMediaBundle ?: return
+        val nextVideo = !_isVideoMode.value
+        val candidates = if (nextVideo) bundle.videoCandidates else bundle.audioCandidates
+        if (candidates.isEmpty()) {
+            _toastEvents.tryEmit(if (nextVideo) "Video stream unavailable for this track" else "Audio stream unavailable")
+            return
+        }
+        val resumeMs = mainPlayer?.currentPosition?.coerceAtLeast(0L) ?: (_positionSec.value * 1000f).toLong()
+        val wasPlaying = mainPlayer?.isPlaying == true || _isPlaying.value
+        _isVideoMode.value = nextVideo
+        activeCandidateList = candidates
+        activeCandidateIndex = 0
+        didRetryFreshExtract = false
+        playCandidate(candidates.first(), startPositionMs = resumeMs, autoPlay = wasPlaying)
+    }
+
+    fun togglePreview(track: YouTubeTrack) {
+        val current = _previewState.value
+        val activeId = when (current) {
+            is YouTubePreviewState.Loading -> current.videoId
+            is YouTubePreviewState.Playing -> current.videoId
+            YouTubePreviewState.Idle -> null
+        }
+        if (activeId == track.videoId) {
+            stopPreview()
+            return
+        }
+
+        stopPreview()
+        onRequestPauseLocalAudio?.invoke()
         if (_isPlaying.value) {
-            _playerCommands.tryEmit(YouTubePlayerCommand.Pause)
+            mainPlayer?.pause()
+        }
+
+        _previewState.value = YouTubePreviewState.Loading(track.videoId)
+        previewActiveTrack = track
+        previewCandidateUrls = emptyList()
+        previewCandidateIndex = 0
+        previewDidRetryFresh = false
+
+        previewJob = viewModelScope.launch {
+            when (val res = YouTubeMusicRepository.extractAudioStreamUrls(track, forceRefresh = false)) {
+                is YouTubeApiResult.Success -> {
+                    if (previewActiveTrack?.videoId != track.videoId) return@launch
+                    previewCandidateUrls = res.data
+                    previewCandidateIndex = 0
+                    startExoPreview(track, res.data.first())
+                }
+                is YouTubeApiResult.Error -> {
+                    if (previewActiveTrack?.videoId == track.videoId) {
+                        stopPreview()
+                        _toastEvents.tryEmit(res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopPreview() {
+        previewJob?.cancel()
+        previewJob = null
+        previewTickerJob?.cancel()
+        previewTickerJob = null
+        previewActiveTrack = null
+        previewCandidateUrls = emptyList()
+        previewCandidateIndex = 0
+        previewDidRetryFresh = false
+        previewPlayer?.run {
+            stop()
+            clearMediaItems()
+        }
+        if (_previewState.value != YouTubePreviewState.Idle) {
+            _previewState.value = YouTubePreviewState.Idle
+        }
+    }
+
+    private fun getOrCreatePreviewPlayer(): ExoPlayer {
+        previewPlayer?.let { return it }
+        return ExoPlayer.Builder(galaApp)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpDataSourceFactory))
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .setUsage(C.USAGE_MEDIA)
+                    .build(),
+                true
+            )
+            .build()
+            .also { created ->
+                created.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        when (playbackState) {
+                            Player.STATE_READY -> {
+                                val active = previewActiveTrack ?: return
+                                if (created.playWhenReady) {
+                                    startPreviewTickerIfNeeded(created, active)
+                                }
+                            }
+                            Player.STATE_ENDED -> stopPreview()
+                        }
+                    }
+
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        val active = previewActiveTrack ?: return
+                        if (isPlaying) {
+                            startPreviewTickerIfNeeded(created, active)
+                        }
+                    }
+
+                    override fun onPlayerError(error: PlaybackException) {
+                        handlePreviewPlaybackError(error)
+                    }
+                })
+                previewPlayer = created
+            }
+    }
+
+    private fun startExoPreview(track: YouTubeTrack, streamUrl: String) {
+        val player = getOrCreatePreviewPlayer()
+        previewTickerJob?.cancel()
+        previewTickerJob = null
+        _previewState.value = YouTubePreviewState.Loading(track.videoId)
+        player.stop()
+        player.setMediaItem(MediaItem.fromUri(streamUrl))
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    private fun handlePreviewPlaybackError(error: PlaybackException) {
+        val track = previewActiveTrack ?: run {
+            stopPreview()
+            return
+        }
+        val nextIndex = previewCandidateIndex + 1
+        if (nextIndex < previewCandidateUrls.size) {
+            previewCandidateIndex = nextIndex
+            startExoPreview(track, previewCandidateUrls[nextIndex])
+            return
+        }
+        if (!previewDidRetryFresh) {
+            previewDidRetryFresh = true
+            previewTickerJob?.cancel()
+            previewTickerJob = null
+            _previewState.value = YouTubePreviewState.Loading(track.videoId)
+            YouTubeMusicRepository.evictPreviewUrls(track.videoId)
+            previewJob?.cancel()
+            previewJob = viewModelScope.launch {
+                when (val res = YouTubeMusicRepository.extractAudioStreamUrls(track, forceRefresh = true)) {
+                    is YouTubeApiResult.Success -> {
+                        if (previewActiveTrack?.videoId != track.videoId) return@launch
+                        previewCandidateUrls = res.data
+                        previewCandidateIndex = 0
+                        startExoPreview(track, res.data.first())
+                    }
+                    is YouTubeApiResult.Error -> {
+                        if (previewActiveTrack?.videoId == track.videoId) {
+                            stopPreview()
+                            _toastEvents.tryEmit("Preview failed to stream. Tap the song to play in full.")
+                        }
+                    }
+                }
+            }
+            return
+        }
+        stopPreview()
+        _toastEvents.tryEmit("Preview couldn't stream (${error.errorCodeName}). Tap the song to play in full.")
+    }
+
+    private fun startPreviewTickerIfNeeded(player: ExoPlayer, track: YouTubeTrack) {
+        if (previewTickerJob?.isActive == true) return
+        val baseCapMs = if (track.durationMs > 0L) minOf(track.durationMs, MAX_PREVIEW_DURATION_MS) else MAX_PREVIEW_DURATION_MS
+        val initialPos = player.currentPosition.coerceAtLeast(0L)
+        _previewState.value = YouTubePreviewState.Playing(
+            videoId = track.videoId,
+            progress = (initialPos.toFloat() / baseCapMs.coerceAtLeast(1L)).coerceIn(0f, 1f),
+            elapsedMs = initialPos,
+            durationMs = baseCapMs
+        )
+        previewTickerJob = viewModelScope.launch {
+            while (isActive && previewActiveTrack?.videoId == track.videoId) {
+                delay(200L)
+                if (!player.isPlaying) continue
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                val durRaw = player.duration
+                val effectiveCap = if (durRaw > 0L) minOf(durRaw, MAX_PREVIEW_DURATION_MS) else baseCapMs
+                if (pos >= effectiveCap) {
+                    stopPreview()
+                    break
+                }
+                _previewState.value = YouTubePreviewState.Playing(
+                    videoId = track.videoId,
+                    progress = (pos.toFloat() / effectiveCap.coerceAtLeast(1L)).coerceIn(0f, 1f),
+                    elapsedMs = pos,
+                    durationMs = effectiveCap
+                )
+            }
         }
     }
 
     fun seekTo(seconds: Float) {
-        _positionSec.value = seconds.coerceAtLeast(0f)
-        _playerCommands.tryEmit(YouTubePlayerCommand.SeekTo(seconds.coerceAtLeast(0f)))
+        val safeSec = seconds.coerceAtLeast(0f)
+        _positionSec.value = safeSec
+        mainPlayer?.seekTo((safeSec * 1000f).toLong())
     }
 
     fun setVolume(vol: Int) {
         val clamped = vol.coerceIn(0, 100)
         _volume.value = clamped
-        _playerCommands.tryEmit(YouTubePlayerCommand.SetVolume(clamped))
+        mainPlayer?.volume = clamped / 100f
     }
 
     fun expandPlayer() {
@@ -412,96 +940,160 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         _isPlayerExpanded.value = false
     }
 
-    fun retryEmbed() {
+    fun retryPlayback() {
         val t = _currentTrack.value ?: return
         _embedError.value = null
-        _playerCommands.tryEmit(YouTubePlayerCommand.LoadVideo(t.videoId, autoPlay = true))
+        _isLoginRequiredError.value = false
+        didRetryFreshExtract = false
+        syncHttpDataSourceHeaders()
+        YouTubeMusicRepository.evictPreviewUrls(t.videoId)
+        extractAndPlayTrack(t, forceRefresh = true, resumePositionMs = (_positionSec.value * 1000f).toLong())
     }
 
-    // --- Callbacks from YouTube IFrame JS bridge ---
-    fun onBridgeReady() {
-        val t = _currentTrack.value ?: return
-        _playerCommands.tryEmit(YouTubePlayerCommand.SetVolume(_volume.value))
-        _playerCommands.tryEmit(YouTubePlayerCommand.LoadVideo(t.videoId, autoPlay = true))
+    fun openSignInDialog() {
+        _showSignInDialog.value = true
     }
 
-    fun onBridgeStateChanged(stateCode: Int) {
-        when (stateCode) {
-            1 -> { // PLAYING
-                onRequestPauseLocalAudio?.invoke()
-                _isPlaying.value = true
-                _isBuffering.value = false
-                _embedError.value = null
-            }
-            2 -> { // PAUSED
-                _isPlaying.value = false
-                _isBuffering.value = false
-            }
-            3 -> { // BUFFERING
-                _isBuffering.value = true
-            }
-            0 -> { // ENDED
-                _isPlaying.value = false
-                _isBuffering.value = false
-                skipNext(autoEnded = true)
-            }
-            -1, 5 -> { // UNSTARTED / CUED
-                _isBuffering.value = false
-            }
+    fun dismissSignInDialog() {
+        _showSignInDialog.value = false
+    }
+
+    fun onYouTubeSignInCompleted(rawCookieHeader: String) {
+        YouTubeSessionStore.saveCookies(rawCookieHeader)
+        NewPipeYouTubeClient.invalidatePoTokenCache()
+        YouTubeMusicRepository.clearAllCaches()
+        syncHttpDataSourceHeaders()
+        _showSignInDialog.value = false
+        _isLoginRequiredError.value = false
+        _toastEvents.tryEmit("Signed in to YouTube. Retrying stream…")
+        val current = _currentTrack.value
+        if (current != null) {
+            NewPipeYouTubeClient.warmPoTokenInBackground(current.videoId)
+            didRetryFreshExtract = false
+            extractAndPlayTrack(
+                current,
+                forceRefresh = true,
+                resumePositionMs = (_positionSec.value * 1000f).toLong()
+            )
+        } else {
+            NewPipeYouTubeClient.warmPoTokenInBackground()
         }
     }
 
-    fun onBridgeProgress(posSec: Float, durSec: Float) {
-        if (!posSec.isNaN() && posSec >= 0f) _positionSec.value = posSec
-        if (!durSec.isNaN() && durSec > 0f) _durationSec.value = durSec
+    fun signOutYouTube() {
+        YouTubeSessionStore.clearCookiesAndSession()
+        NewPipeYouTubeClient.invalidatePoTokenCache()
+        YouTubeMusicRepository.clearAllCaches()
+        syncHttpDataSourceHeaders()
+        _toastEvents.tryEmit("Signed out and cleared YouTube cookies.")
     }
 
-    fun onBridgeError(errorCode: Int) {
-        _isPlaying.value = false
-        _isBuffering.value = false
-        _embedError.value = when (errorCode) {
-            101, 150 -> "This video can't be played inside an embedded player. Open it on YouTube or try another result."
-            152, 153 -> "YouTube restricted embedding for this video (code $errorCode). Tap Retry, pick an Official Audio result, or open on YouTube."
-            100 -> "This video was removed or marked private on YouTube."
-            2 -> "Invalid YouTube video ID."
-            5 -> "HTML5 player error for this video. Try another result."
-            else -> "Playback error (code $errorCode). You can still open this video on YouTube."
+    private fun syncHttpDataSourceHeaders() {
+        val headers = LinkedHashMap<String, String>()
+        headers["Referer"] = "https://www.youtube.com/"
+        headers["Origin"] = "https://www.youtube.com"
+        YouTubeSessionStore.getCookieHeader()?.takeIf { it.isNotBlank() }?.let { cookies ->
+            headers["Cookie"] = cookies
         }
+        httpDataSourceFactory.setDefaultRequestProperties(headers)
     }
 
     private fun startTrack(track: YouTubeTrack, expand: Boolean) {
+        stopPreview()
+        extractJob?.cancel()
         _currentTrack.value = track
         _positionSec.value = 0f
         _durationSec.value = (track.durationMs / 1000f).coerceAtLeast(0f)
         _isBuffering.value = true
         _isPlaying.value = false
-        _embedError.value = if (!track.embeddable) {
-            "The uploader disabled embedded playback for this video. Open it on YouTube or try an official audio version."
-        } else null
+        _hasVideoStream.value = false
+        _embedError.value = null
+        _activeQualityLabel.value = "Extracting…"
+        activeMediaBundle = null
+        activeCandidateList = emptyList()
+        activeCandidateIndex = 0
+        didRetryFreshExtract = false
+        pendingResumePositionMs = 0L
+
         if (expand) _isPlayerExpanded.value = true
-        _playerCommands.tryEmit(YouTubePlayerCommand.LoadVideo(track.videoId, autoPlay = track.embeddable))
+        extractAndPlayTrack(track, forceRefresh = false, resumePositionMs = 0L)
         loadRelatedFor(track)
+    }
+
+    private fun extractAndPlayTrack(
+        track: YouTubeTrack,
+        forceRefresh: Boolean,
+        resumePositionMs: Long
+    ) {
+        extractJob?.cancel()
+        _isBuffering.value = true
+        _embedError.value = null
+        _isLoginRequiredError.value = false
+        _activeQualityLabel.value = "Extracting stream…"
+        extractJob = viewModelScope.launch {
+            when (val res = YouTubeMusicRepository.extractPlayableStreams(track, forceRefresh = forceRefresh)) {
+                is YouTubeApiResult.Success -> {
+                    if (_currentTrack.value?.videoId != track.videoId) return@launch
+                    val bundle = res.data
+                    activeMediaBundle = bundle
+                    if (bundle.durationSec > 0f && _durationSec.value <= 0f) {
+                        _durationSec.value = bundle.durationSec
+                    }
+                    _hasVideoStream.value = bundle.videoCandidates.any {
+                        it is NewPipeYouTubeClient.PlayableStreamCandidate.AdaptiveMerged ||
+                            it is NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo
+                    }
+                    val list = if (_isVideoMode.value && bundle.videoCandidates.isNotEmpty()) {
+                        bundle.videoCandidates
+                    } else {
+                        bundle.audioCandidates.ifEmpty { bundle.videoCandidates }
+                    }
+                    if (list.isEmpty()) {
+                        _isBuffering.value = false
+                        _embedError.value = "No playable stream available for this track."
+                        return@launch
+                    }
+                    activeCandidateList = list
+                    activeCandidateIndex = 0
+                    playCandidate(list.first(), startPositionMs = resumePositionMs, autoPlay = true)
+                }
+                is YouTubeApiResult.Error -> {
+                    if (_currentTrack.value?.videoId != track.videoId) return@launch
+                    _isPlaying.value = false
+                    _isBuffering.value = false
+                    _isLoginRequiredError.value = res.isLoginRequired
+                    _activeQualityLabel.value = if (res.isLoginRequired) "Sign in required" else "Unavailable"
+                    _embedError.value = res.message
+                }
+            }
+        }
     }
 
     private fun loadRelatedFor(track: YouTubeTrack) {
         relatedJob?.cancel()
-        if (!YouTubeMusicRepository.hasApiKey()) {
-            _relatedState.value = YouTubeRelatedState.Idle
-            return
-        }
         _relatedState.value = YouTubeRelatedState.Loading
         relatedJob = viewModelScope.launch {
             when (val res = YouTubeMusicRepository.fetchRelated(track)) {
                 is YouTubeApiResult.Success -> {
                     _relatedState.value = YouTubeRelatedState.Loaded(res.data)
                 }
-                is YouTubeApiResult.MissingApiKey -> {
-                    _relatedState.value = YouTubeRelatedState.Idle
-                }
                 is YouTubeApiResult.Error -> {
                     _relatedState.value = YouTubeRelatedState.Error(res.message)
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        stopPreview()
+        extractJob?.cancel()
+        progressTickerJob?.cancel()
+        relatedJob?.cancel()
+        mainPlayer?.release()
+        mainPlayer = null
+        _nativePlayerFlow.value = null
+        previewPlayer?.release()
+        previewPlayer = null
+        super.onCleared()
     }
 }

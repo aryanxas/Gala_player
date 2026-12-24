@@ -73,6 +73,11 @@ class MultiThreadDownloader(private val context: Context) {
         cancelFlags[taskId]?.set(true)
     }
 
+    suspend fun probeContentLength(url: String, headers: Map<String, String>): Long = withContext(Dispatchers.IO) {
+        if (!BrowserSecurityHelper.isSafeHttpUrl(url)) return@withContext -1L
+        probeServer(url, headers).contentLength
+    }
+
     suspend fun download(
         taskId: String,
         url: String,

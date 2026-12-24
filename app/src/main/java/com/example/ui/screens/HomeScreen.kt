@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -65,16 +67,23 @@ import com.example.data.local.TrackEntity
 import com.example.data.preferences.GalaPreferences
 import com.example.data.repository.AnalysisProgress
 import com.example.data.repository.SmartMixDescriptor
+import com.example.data.youtube.LibrarySearchFilter
+import com.example.data.youtube.YouTubeTrack
 import com.example.model.MoodTag
 import com.example.model.TrackUtils
 import com.example.ui.components.EmptyLibraryHero
 import com.example.ui.components.EnergyCapsuleBorderOverlay
 import com.example.ui.components.EnergyOriginMode
+import com.example.ui.components.GalaMusicSearchField
 import com.example.ui.components.LocalThemeRippleController
+import com.example.ui.components.SearchScopeFilterRow
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.VinylPullToRefreshContainer
+import com.example.ui.components.youTubeResultsSection
 import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.activeOutline
+import com.example.ui.viewmodel.YouTubePreviewState
+import com.example.ui.viewmodel.YouTubeSearchState
 import kotlin.math.absoluteValue
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,11 +109,39 @@ fun HomeScreen(
     onToggleOffline: () -> Unit,
     onOpenNowPlaying: () -> Unit,
     onOpenStudio: () -> Unit = {},
+    searchQuery: String = "",
+    searchFilter: LibrarySearchFilter = LibrarySearchFilter.ALL,
+    youtubeSearchState: YouTubeSearchState = YouTubeSearchState.Idle,
+    currentYouTubeVideoId: String? = null,
+    isYouTubePlaying: Boolean = false,
+    onSearchChange: (String) -> Unit = {},
+    onSearchFilterChange: (LibrarySearchFilter) -> Unit = {},
+    onYouTubeSearchSubmit: () -> Unit = {},
+    onYouTubeLoadMore: () -> Unit = {},
+    onPlayYouTubeTrack: (YouTubeTrack, List<YouTubeTrack>) -> Unit = { _, _ -> },
+    onPlayYouTubeNext: (YouTubeTrack) -> Unit = {},
+    onAddYouTubeToQueue: (YouTubeTrack) -> Unit = {},
+    previewState: YouTubePreviewState = YouTubePreviewState.Idle,
+    onTogglePreview: (YouTubeTrack) -> Unit = {},
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
     val feedback = com.example.feedback.LocalUiFeedback.current
+    val isSearching = searchQuery.isNotBlank()
+    BackHandler(enabled = isSearching) {
+        onSearchChange("")
+    }
+    val localSearchMatches = remember(tracks, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) emptyList()
+        else tracks.filter {
+            it.title.lowercase().contains(q) ||
+                it.artist.lowercase().contains(q) ||
+                it.album.lowercase().contains(q) ||
+                it.folderName.lowercase().contains(q)
+        }
+    }
     val filteredTracks = remember(tracks, selectedMood) {
         if (selectedMood == null) tracks
         else tracks.filter { it.moodTag == selectedMood }
@@ -245,6 +282,26 @@ fun HomeScreen(
             }
         }
 
+        // Unified Search Bar on Home (Local Library + Keyless YouTube Search)
+        GalaMusicSearchField(
+            query = searchQuery,
+            onQueryChange = onSearchChange,
+            onSearchSubmit = onYouTubeSearchSubmit,
+            placeholder = "Search songs, artists or YouTube…",
+            tagPrefix = "home",
+            modifier = Modifier
+                .background(atm.backgroundTop.copy(alpha = 0.22f))
+                .padding(horizontal = 20.dp, vertical = 4.dp)
+        )
+
+        AnimatedVisibility(visible = isSearching) {
+            SearchScopeFilterRow(
+                selectedFilter = searchFilter,
+                onSelectFilter = onSearchFilterChange,
+                tagPrefix = "home"
+            )
+        }
+
         VinylPullToRefreshContainer(
             isRefreshing = isScanning,
             onRefresh = onScanDevice,
@@ -257,6 +314,50 @@ fun HomeScreen(
                     bottom = contentPadding.calculateBottomPadding() + 20.dp
                 )
             ) {
+            if (isSearching) {
+                if (searchFilter != LibrarySearchFilter.YOUTUBE) {
+                    item(key = "home_local_search_header") {
+                        Text(
+                            text = if (localSearchMatches.isEmpty()) "No local songs match \"$searchQuery\""
+                            else "My Songs (${localSearchMatches.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = atm.textPrimary,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                        )
+                    }
+                    items(localSearchMatches, key = { "home_sr_${it.fingerprint}" }) { track ->
+                        Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                            CompactMixRow(
+                                track = track,
+                                isCurrent = currentTrack?.fingerprint == track.fingerprint,
+                                isPlaying = isPlaying,
+                                onClick = { onPlayTrack(track, localSearchMatches) },
+                                onMoreClick = { onTrackMore(track) }
+                            )
+                        }
+                    }
+                }
+                if (searchFilter != LibrarySearchFilter.MY_SONGS) {
+                    youTubeResultsSection(
+                        searchQuery = searchQuery,
+                        youtubeSearchState = youtubeSearchState,
+                        currentYouTubeVideoId = currentYouTubeVideoId,
+                        isYouTubePlaying = isYouTubePlaying,
+                        showHeader = searchFilter == LibrarySearchFilter.ALL,
+                        isOfflineMode = preferences.offlineMode,
+                        onDisableOffline = if (preferences.offlineMode) onToggleOffline else null,
+                        onRetry = onYouTubeSearchSubmit,
+                        onLoadMore = onYouTubeLoadMore,
+                        onPlayNow = onPlayYouTubeTrack,
+                        onPlayNext = onPlayYouTubeNext,
+                        onAddToQueue = onAddYouTubeToQueue,
+                        previewState = previewState,
+                        onTogglePreview = onTogglePreview
+                    )
+                }
+                return@LazyColumn
+            }
 
             // Top Mood & Energy Filter Pills (inspired by YouTube Music Home pills)
             item {

@@ -1,7 +1,6 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
-import android.content.IntentSender
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.media.AudioAttributes
@@ -10,7 +9,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
-import android.util.Log
 import android.util.LruCache
 import androidx.annotation.OptIn
 import androidx.lifecycle.AndroidViewModel
@@ -30,9 +28,6 @@ import com.example.data.preferences.GalaPreferences
 import com.example.data.preferences.TrackOverrides
 import com.example.data.repository.AnalysisProgress
 import com.example.data.repository.SmartMixDescriptor
-import com.example.data.sync.BackupPreview
-import com.example.data.sync.DriveAuthOutcome
-import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.example.model.AtmosphereMode
 import com.example.model.LyricsSource
 import com.example.model.MoodTag
@@ -68,20 +63,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class PendingDriveAction {
-    NONE,
-    BACKUP,
-    RESTORE_PREVIEW
-}
-
-data class DriveSyncUiState(
-    val isBusy: Boolean = false,
-    val statusMessage: String? = null,
-    val errorMessage: String? = null,
-    val pendingPreview: BackupPreview? = null,
-    val pendingAction: PendingDriveAction = PendingDriveAction.NONE
-)
-
 @OptIn(UnstableApi::class)
 class GalaViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as GalaApplication
@@ -90,16 +71,12 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     private val overridesStore = app.trackOverrides
     private val playerClient = app.playbackClient
     private val effects = app.effectsController
-    private val driveManager = app.driveBackupManager
     private val protocol69BackdropStore = com.example.ui.easteregg.Protocol69BackdropStore(app)
     val protocol69CustomSlides: StateFlow<List<com.example.ui.easteregg.Protocol69Slide>> =
         protocol69BackdropStore.customSlides
 
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
-
-    private val _driveIntentSender = MutableSharedFlow<IntentSender>(extraBufferCapacity = 2)
-    val driveIntentSender: SharedFlow<IntentSender> = _driveIntentSender.asSharedFlow()
 
     val preferences: StateFlow<GalaPreferences> = prefsRepo.preferences.stateIn(
         viewModelScope,
@@ -198,9 +175,6 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _extractedArtColors = MutableStateFlow(ExtractedArtColors())
     val extractedArtColors: StateFlow<ExtractedArtColors> = _extractedArtColors.asStateFlow()
-
-    private val _driveSyncState = MutableStateFlow(DriveSyncUiState())
-    val driveSyncState: StateFlow<DriveSyncUiState> = _driveSyncState.asStateFlow()
 
     // Live editable EQ draft synced with active preset
     private val _draftBandLevels = MutableStateFlow(listOf(0, 0, 0, 0, 0))
@@ -1167,260 +1141,6 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.resetStudioPreferences()
             emitToast("Studio settings reset to default")
-        }
-    }
-
-    fun setAutoBackupEnabled(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setAutoBackupEnabled(enabled) }
-    }
-
-    fun saveYouTubeApiKey(apiKey: String) {
-        val cleaned = apiKey.trim()
-        com.example.data.youtube.YouTubeMusicRepository.setUserApiKeyOverride(cleaned)
-        viewModelScope.launch {
-            prefsRepo.setYoutubeApiKey(cleaned)
-            emitToast(if (cleaned.isNotEmpty()) "YouTube API key saved" else "YouTube API key cleared")
-        }
-    }
-
-    // --- Google Drive Cloud Sync & Local JSON Backup ---
-    private var driveReconsentAttempted = false
-
-    fun startDriveBackup() {
-        driveReconsentAttempted = false
-        beginDriveAuthorization(PendingDriveAction.BACKUP, statusLabel = "Requesting Google Drive access…", forceConsentRetry = false)
-    }
-
-    fun startDriveRestorePreview() {
-        driveReconsentAttempted = false
-        beginDriveAuthorization(PendingDriveAction.RESTORE_PREVIEW, statusLabel = "Checking Google Drive access…", forceConsentRetry = false)
-    }
-
-    private fun beginDriveAuthorization(
-        action: PendingDriveAction,
-        statusLabel: String,
-        forceConsentRetry: Boolean
-    ) {
-        viewModelScope.launch {
-            if (preferences.value.offlineMode) {
-                _driveSyncState.update { it.copy(errorMessage = "Disable Offline Mode to sync with Google Drive.") }
-                return@launch
-            }
-            _driveSyncState.update {
-                it.copy(
-                    isBusy = true,
-                    errorMessage = null,
-                    statusMessage = statusLabel,
-                    pendingAction = action
-                )
-            }
-            handleDriveAuthOutcome(
-                outcome = driveManager.requestDriveAuthorization(forceConsentRetry = forceConsentRetry),
-                action = action
-            )
-        }
-    }
-
-    private suspend fun handleDriveAuthOutcome(
-        outcome: DriveAuthOutcome,
-        action: PendingDriveAction
-    ) {
-        when (outcome) {
-            is DriveAuthOutcome.Authorized -> {
-                driveReconsentAttempted = false
-                when (action) {
-                    PendingDriveAction.BACKUP -> executeDriveUpload(outcome.accessToken)
-                    PendingDriveAction.RESTORE_PREVIEW -> executeDrivePreview(outcome.accessToken)
-                    PendingDriveAction.NONE -> {
-                        _driveSyncState.update { it.copy(isBusy = false, statusMessage = null) }
-                    }
-                }
-            }
-            is DriveAuthOutcome.NeedsResolution -> {
-                _driveSyncState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusMessage = "Waiting for Google Drive permission…"
-                    )
-                }
-                _driveIntentSender.tryEmit(outcome.intentSender)
-            }
-            is DriveAuthOutcome.MissingDriveScope -> {
-                if (!driveReconsentAttempted) {
-                    driveReconsentAttempted = true
-                    _driveSyncState.update {
-                        it.copy(
-                            isBusy = true,
-                            statusMessage = "Refreshing permissions to request Drive access…",
-                            errorMessage = null,
-                            pendingAction = action
-                        )
-                    }
-                    driveManager.clearAndRevokeToken(outcome.staleToken)
-                    handleDriveAuthOutcome(
-                        outcome = driveManager.requestDriveAuthorization(forceConsentRetry = true),
-                        action = action
-                    )
-                } else {
-                    driveReconsentAttempted = false
-                    _driveSyncState.update {
-                        it.copy(
-                            isBusy = false,
-                            statusMessage = null,
-                            errorMessage = "Google Drive permission was not granted. Returned scopes: ${
-                                outcome.grantedScopes.ifEmpty { listOf("none") }.joinToString(", ")
-                            }.",
-                            pendingAction = PendingDriveAction.NONE
-                        )
-                    }
-                }
-            }
-            is DriveAuthOutcome.Failed -> {
-                driveReconsentAttempted = false
-                _driveSyncState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusMessage = null,
-                        errorMessage = outcome.message,
-                        pendingAction = PendingDriveAction.NONE
-                    )
-                }
-            }
-        }
-    }
-
-    fun onDriveAuthorizationIntentResult(authResult: AuthorizationResult) {
-        val action = _driveSyncState.value.pendingAction
-        viewModelScope.launch {
-            _driveSyncState.update { it.copy(isBusy = true, statusMessage = "Verifying Google Drive scope…", errorMessage = null) }
-            val outcome = driveManager.evaluateAuthorizationResult(
-                result = authResult,
-                allowRevokeRetry = !driveReconsentAttempted
-            )
-            handleDriveAuthOutcome(outcome = outcome, action = action)
-        }
-    }
-
-    val drivePackageName: String get() = app.packageName
-    val driveSha1Fingerprint: String by lazy { driveManager.getSigningSha1Fingerprint() ?: "Unavailable" }
-
-    fun onDriveAuthorizationError(errorMessage: String, isUserCanceled: Boolean = false) {
-        driveReconsentAttempted = false
-        if (isUserCanceled) {
-            Log.i("DriveBackupManager", "Drive authorization canceled by user: $errorMessage")
-            _driveSyncState.update {
-                it.copy(
-                    isBusy = false,
-                    statusMessage = "Google Drive sign-in canceled. Tap Backup anytime to retry.",
-                    errorMessage = null,
-                    pendingAction = PendingDriveAction.NONE
-                )
-            }
-        } else {
-            Log.e("DriveBackupManager", "Drive authorization intent failed: $errorMessage")
-            _driveSyncState.update {
-                it.copy(
-                    isBusy = false,
-                    statusMessage = null,
-                    errorMessage = errorMessage,
-                    pendingAction = PendingDriveAction.NONE
-                )
-            }
-        }
-    }
-
-    private suspend fun executeDriveUpload(accessToken: String) {
-        _driveSyncState.update { it.copy(isBusy = true, statusMessage = "Uploading metadata snapshot…", errorMessage = null) }
-        driveManager.backupToDrive(accessToken)
-            .onSuccess {
-                _driveSyncState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusMessage = "Backed up to Google Drive (gala_player_backup.json)",
-                        errorMessage = null,
-                        pendingAction = PendingDriveAction.NONE
-                    )
-                }
-                emitToast("Drive backup complete")
-            }
-            .onFailure { err ->
-                val detail = err.message?.takeIf { it.isNotBlank() } ?: "Drive upload failed (${err.javaClass.simpleName})"
-                Log.e("DriveBackupManager", "executeDriveUpload failed: $detail", err)
-                _driveSyncState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusMessage = null,
-                        errorMessage = detail,
-                        pendingAction = PendingDriveAction.NONE
-                    )
-                }
-            }
-    }
-
-    private suspend fun executeDrivePreview(accessToken: String) {
-        _driveSyncState.update { it.copy(isBusy = true, statusMessage = "Downloading backup preview…", errorMessage = null) }
-        driveManager.fetchDriveBackupPreview(accessToken)
-            .onSuccess { preview ->
-                _driveSyncState.update { it.copy(isBusy = false, statusMessage = null, pendingPreview = preview, pendingAction = PendingDriveAction.NONE) }
-            }
-            .onFailure { err ->
-                val detail = err.message?.takeIf { it.isNotBlank() } ?: "Drive restore failed (${err.javaClass.simpleName})"
-                Log.e("DriveBackupManager", "executeDrivePreview failed: $detail", err)
-                _driveSyncState.update { it.copy(isBusy = false, statusMessage = null, errorMessage = detail, pendingAction = PendingDriveAction.NONE) }
-            }
-    }
-
-    fun exportBackupLocally(uri: Uri) {
-        viewModelScope.launch {
-            _driveSyncState.update { it.copy(isBusy = true, errorMessage = null) }
-            driveManager.exportToUri(uri)
-                .onSuccess {
-                    _driveSyncState.update { it.copy(isBusy = false, statusMessage = "Exported offline backup JSON") }
-                    emitToast("Offline backup exported")
-                }
-                .onFailure { err ->
-                    _driveSyncState.update { it.copy(isBusy = false, errorMessage = err.message ?: "Export failed") }
-                }
-        }
-    }
-
-    fun inspectLocalBackupUri(uri: Uri) {
-        viewModelScope.launch {
-            driveManager.inspectBackupUri(uri)
-                .onSuccess { preview ->
-                    _driveSyncState.update { it.copy(pendingPreview = preview, errorMessage = null) }
-                }
-                .onFailure { err ->
-                    _driveSyncState.update { it.copy(errorMessage = err.message ?: "Invalid backup JSON") }
-                }
-        }
-    }
-
-    fun confirmPendingRestore() {
-        val preview = _driveSyncState.value.pendingPreview ?: return
-        viewModelScope.launch {
-            _driveSyncState.update { it.copy(isBusy = true, pendingPreview = null, statusMessage = "Merging metadata…") }
-            driveManager.applyBackupJson(preview.rawJson)
-                .onSuccess { count ->
-                    _driveSyncState.update { it.copy(isBusy = false, statusMessage = "Restored $count items cleanly") }
-                    emitToast("Restore complete ($count items merged)")
-                }
-                .onFailure { err ->
-                    _driveSyncState.update { it.copy(isBusy = false, errorMessage = err.message ?: "Restore failed") }
-                }
-        }
-    }
-
-    fun dismissPendingRestore() {
-        _driveSyncState.update { it.copy(pendingPreview = null) }
-    }
-
-    fun disconnectDrive() {
-        viewModelScope.launch {
-            driveManager.clearAndRevokeToken(null)
-            prefsRepo.clearDriveAccount()
-            driveReconsentAttempted = false
-            _driveSyncState.update { DriveSyncUiState(statusMessage = "Disconnected Google Drive") }
         }
     }
 

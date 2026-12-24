@@ -106,6 +106,8 @@ class YoutubeDlDownloadManager(private val context: Context) {
                     } else {
                         if (fmt.height > 0) "${fmt.height}p" else fmt.formatNote?.take(16).orEmpty().ifBlank { "Video" }
                     }
+                    val estimatedSizeBytes = computeFormatSizeBytes(fmt, info.duration.toLong())
+                    val directUrl = fmt.url?.takeIf { BrowserSecurityHelper.isSafeHttpUrl(it) }
                     SniffedVideo(
                         id = "ytdl_${pageUrl.hashCode()}_${fmt.formatId}",
                         url = pageUrl,
@@ -119,15 +121,18 @@ class YoutubeDlDownloadManager(private val context: Context) {
                         cookie = cookie,
                         formatId = fmt.formatId,
                         resolution = resLabel,
-                        fileSizeBytes = fmt.fileSize.coerceAtLeast(-1L),
+                        fileSizeBytes = estimatedSizeBytes,
                         isAudioOnly = isAudio,
-                        streamKindLabel = streamKind
+                        streamKindLabel = streamKind,
+                        streamUrl = directUrl
                     )
                 }
 
             if (formats.isNotEmpty()) {
                 formats
             } else {
+                val fallbackSize = info.fileSize.takeIf { it > 0L } ?: -1L
+                val directUrl = info.url?.takeIf { BrowserSecurityHelper.isSafeHttpUrl(it) }
                 // Always provide at least a best-available entry if extraction succeeded with metadata
                 listOf(
                     SniffedVideo(
@@ -143,13 +148,78 @@ class YoutubeDlDownloadManager(private val context: Context) {
                         cookie = cookie,
                         formatId = "best",
                         resolution = "Best available",
-                        fileSizeBytes = -1L,
+                        fileSizeBytes = fallbackSize,
                         isAudioOnly = false,
-                        streamKindLabel = "Audio + Video"
+                        streamKindLabel = "Audio + Video",
+                        streamUrl = directUrl
                     )
                 )
             }
         }
+    }
+
+    /**
+     * Resolves a direct HTTP/HTTPS playable URL for online preview/streaming of an extracted item.
+     */
+    suspend fun resolvePlayableStreamUrl(video: SniffedVideo): Result<String> = withContext(Dispatchers.IO) {
+        video.streamUrl?.takeIf { BrowserSecurityHelper.isSafeHttpUrl(it) }?.let {
+            return@withContext Result.success(it)
+        }
+        if (video.source != SniffSource.EXTRACTED && BrowserSecurityHelper.isSafeHttpUrl(video.url)) {
+            return@withContext Result.success(video.url)
+        }
+        val initRes = ensureInitialized()
+        if (initRes.isFailure) {
+            return@withContext Result.failure(
+                initRes.exceptionOrNull() ?: IllegalStateException("Media extractor unavailable.")
+            )
+        }
+        runCatching {
+            val headers = buildMap {
+                video.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+                video.origin?.takeIf { it.isNotBlank() }?.let { put("Origin", it) }
+                video.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+                video.cookie?.takeIf { it.isNotBlank() }?.let { put("Cookie", it) }
+            }
+            val request = YoutubeDLRequest(video.url).apply {
+                addOption("--no-playlist")
+                if (!video.formatId.isNullOrBlank()) {
+                    addOption("-f", video.formatId)
+                } else if (video.isAudioOnly) {
+                    addOption("-f", "bestaudio/best")
+                } else {
+                    addOption("-f", "best[ext=mp4]/best")
+                }
+                applySanitizedHeaders(this, headers)
+            }
+            val info = YoutubeDL.getInstance().getInfo(request)
+            val resolved = info.url?.takeIf { BrowserSecurityHelper.isSafeHttpUrl(it) }
+                ?: info.formats.orEmpty()
+                    .firstOrNull { it.formatId == video.formatId && BrowserSecurityHelper.isSafeHttpUrl(it.url) }?.url
+                ?: info.formats.orEmpty()
+                    .firstOrNull { BrowserSecurityHelper.isSafeHttpUrl(it.url) }?.url
+                ?: error("No playable direct stream URL returned.")
+            resolved
+        }
+    }
+
+    private fun computeFormatSizeBytes(
+        fmt: com.yausername.youtubedl_android.mapper.VideoFormat,
+        durationSeconds: Long
+    ): Long {
+        if (fmt.fileSize > 0L) return fmt.fileSize
+        if (fmt.fileSizeApproximate > 0L) return fmt.fileSizeApproximate
+        if (durationSeconds > 0L) {
+            val kbps: Double = when {
+                fmt.tbr.toDouble() > 0.0 -> fmt.tbr.toDouble()
+                fmt.abr.toDouble() > 0.0 -> fmt.abr.toDouble()
+                else -> 0.0
+            }
+            if (kbps > 0.0) {
+                return ((kbps * 1000.0 / 8.0) * durationSeconds).toLong().coerceAtLeast(-1L)
+            }
+        }
+        return -1L
     }
 
     /**

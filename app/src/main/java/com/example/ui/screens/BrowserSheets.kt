@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -67,6 +68,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1383,9 +1385,15 @@ fun BrowserSnifferSheet(
     extractionError: String?,
     videos: List<SniffedVideo>,
     downloadProgress: Map<String, Int>,
+    completedVideoIds: Set<String> = emptySet(),
+    completedDownloads: List<BrowserDownloadEntity> = emptyList(),
+    probingSizeIds: Set<String> = emptySet(),
+    resolvingPlayVideoId: String? = null,
     parsingHlsVideoId: String? = null,
     onExtractPage: () -> Unit,
+    onPlayVideo: (SniffedVideo) -> Unit = {},
     onDownloadVideo: (SniffedVideo) -> Unit,
+    onOpenDownloaded: () -> Unit = {},
     onClearList: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1516,10 +1524,36 @@ fun BrowserSnifferSheet(
                 ) {
                     items(videos, key = { it.id }) { video ->
                         val activePct = downloadProgress[video.id]
+                        val matchedDbDownload = remember(video, completedDownloads) {
+                            val expectedSanitized = BrowserSecurityHelper.sanitizeFileName(
+                                rawName = video.title,
+                                url = video.url,
+                                mimeType = video.mimeHint
+                            )
+                            completedDownloads.firstOrNull { dl ->
+                                dl.status == "COMPLETED" && (
+                                    (video.source != SniffSource.EXTRACTED && dl.url == video.url) ||
+                                        (dl.url == video.url && dl.fileName.equals(expectedSanitized, ignoreCase = true)) ||
+                                        (dl.url == video.url && video.formatId == null)
+                                    )
+                            }
+                        }
+                        val isDownloaded = completedVideoIds.contains(video.id) || matchedDbDownload != null
+                        val effectiveSizeBytes = when {
+                            video.fileSizeBytes > 0L -> video.fileSizeBytes
+                            matchedDbDownload != null && matchedDbDownload.totalBytes > 0L -> matchedDbDownload.totalBytes
+                            else -> -1L
+                        }
+                        val isProbingSize = probingSizeIds.contains(video.id) && effectiveSizeBytes <= 0L
+                        val isResolvingPlay = resolvingPlayVideoId == video.id
+
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = atm.surfaceCard,
-                            border = BorderStroke(0.7.dp, atm.hairline),
+                            border = BorderStroke(
+                                if (isDownloaded) 0.9.dp else 0.7.dp,
+                                if (isDownloaded) Color(0xFF56F09F).copy(alpha = 0.45f) else atm.hairline
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -1551,12 +1585,14 @@ fun BrowserSnifferSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        val sizeLabel = when {
+                                            effectiveSizeBytes > 0L -> BrowserSecurityHelper.formatByteSize(effectiveSizeBytes)
+                                            isProbingSize -> "Checking size…"
+                                            else -> "Size unknown"
+                                        }
                                         val meta = buildList {
                                             add(video.source.label)
                                             video.resolution?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                            if (video.fileSizeBytes > 0L) {
-                                                add(BrowserSecurityHelper.formatByteSize(video.fileSizeBytes))
-                                            }
                                             add(BrowserSecurityHelper.extractDomain(video.url))
                                         }.joinToString(" · ")
                                         Text(
@@ -1566,31 +1602,140 @@ fun BrowserSnifferSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Spacer(Modifier.height(3.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = if (effectiveSizeBytes > 0L) atm.primary.copy(alpha = 0.13f) else Color(0xFF1E232B)
+                                            ) {
+                                                Text(
+                                                    text = sizeLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (effectiveSizeBytes > 0L) atm.primary else atm.textSecondary,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            if (isDownloaded) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = Color(0xFF143126)
+                                                ) {
+                                                    Text(
+                                                        text = "Saved offline",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color(0xFF56F09F),
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    val isParsingThis = parsingHlsVideoId == video.id
-                                    Button(
-                                        onClick = { onDownloadVideo(video) },
-                                        enabled = activePct == null && !isParsingThis,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = atm.primary,
-                                            contentColor = Color(0xFF04080C)
-                                        ),
+                                }
+
+                                // Actions row: Play online + persistent Download / Downloaded control (48dp touch targets)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onPlayVideo(video) },
+                                        enabled = !isResolvingPlay,
                                         shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(0.9.dp, atm.primary.copy(alpha = 0.6f)),
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                         modifier = Modifier
+                                            .weight(1f)
                                             .heightIn(min = 48.dp)
-                                            .testTag("sniffer_dl_${video.id}")
+                                            .testTag("sniffer_play_${video.id}")
                                     ) {
+                                        if (isResolvingPlay) {
+                                            CircularProgressIndicator(
+                                                color = atm.primary,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Play online",
+                                                tint = atm.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(4.dp))
                                         Text(
-                                            text = when {
-                                                isParsingThis -> "Loading…"
-                                                activePct != null -> "$activePct%"
-                                                else -> "Download"
-                                            },
+                                            text = if (isResolvingPlay) "Loading…" else "Play",
                                             style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = atm.primary,
+                                            maxLines = 1
                                         )
+                                    }
+
+                                    val isParsingThis = parsingHlsVideoId == video.id
+                                    if (isDownloaded && activePct == null && !isParsingThis) {
+                                        Button(
+                                            onClick = onOpenDownloaded,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = Color(0xFF1A3A2E),
+                                                contentColor = Color(0xFF56F09F)
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1.15f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("sniffer_dl_${video.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "Downloaded",
+                                                tint = Color(0xFF56F09F),
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = "Downloaded",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = { onDownloadVideo(video) },
+                                            enabled = activePct == null && !isParsingThis,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = atm.primary,
+                                                contentColor = Color(0xFF04080C)
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1.15f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("sniffer_dl_${video.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Download,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = when {
+                                                    isParsingThis -> "Loading…"
+                                                    activePct != null -> "$activePct%"
+                                                    else -> "Download"
+                                                },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
 

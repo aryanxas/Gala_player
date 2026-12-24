@@ -162,7 +162,17 @@ class PlaybackControllerClient(private val context: Context) {
 
     fun togglePlayPause() {
         val c = controller ?: return
-        if (c.isPlaying) c.pause() else c.play()
+        if (c.isPlaying) {
+            c.pause()
+        } else {
+            _snapshot.update { it.copy(playbackError = null) }
+            if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) {
+                c.prepare()
+            } else if (c.playbackState == Player.STATE_ENDED) {
+                c.seekTo(0L)
+            }
+            c.play()
+        }
     }
 
     fun seekTo(positionMs: Long) {

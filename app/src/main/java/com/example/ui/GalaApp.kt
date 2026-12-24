@@ -1,14 +1,11 @@
 package com.example.ui
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -145,6 +142,7 @@ import com.example.ui.components.LocalThemeRippleController
 import com.example.ui.components.ThemeEnergyBackdropCanvas
 import com.example.ui.components.ThemeEnergyWaveOverlay
 import com.example.ui.components.YouTubePlayerHost
+import com.example.ui.components.YouTubeSignInDialog
 import com.example.ui.components.rememberThemeRippleController
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.EqualizerScreen
@@ -168,9 +166,6 @@ import com.example.ui.viewmodel.AppUpdateViewModel
 import com.example.ui.viewmodel.BrowserViewModel
 import com.example.ui.viewmodel.GalaViewModel
 import com.example.ui.viewmodel.YouTubeMusicViewModel
-import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.common.api.ApiException
-import com.google.android.gms.common.api.CommonStatusCodes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -224,7 +219,6 @@ fun GalaApp(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val bpmRange by viewModel.bpmFilterRange.collectAsStateWithLifecycle()
     val selectedHomeMood by viewModel.selectedHomeMood.collectAsStateWithLifecycle()
-    val syncState by viewModel.driveSyncState.collectAsStateWithLifecycle()
     var askedPermissionOnce by rememberSaveable { mutableStateOf(false) }
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
@@ -262,6 +256,15 @@ fun GalaApp(
     val ytShuffleEnabled by youtubeViewModel.shuffleEnabled.collectAsStateWithLifecycle()
     val ytRepeatMode by youtubeViewModel.repeatMode.collectAsStateWithLifecycle()
     val ytEmbedError by youtubeViewModel.embedError.collectAsStateWithLifecycle()
+    val ytLoginRequiredError by youtubeViewModel.isLoginRequiredError.collectAsStateWithLifecycle()
+    val ytShowSignInDialog by youtubeViewModel.showSignInDialog.collectAsStateWithLifecycle()
+    val ytIsSignedIn by youtubeViewModel.isYouTubeSignedIn.collectAsStateWithLifecycle()
+    val ytAudioSessionId by youtubeViewModel.audioSessionId.collectAsStateWithLifecycle()
+    val ytIsVideoMode by youtubeViewModel.isVideoMode.collectAsStateWithLifecycle()
+    val ytHasVideoStream by youtubeViewModel.hasVideoStream.collectAsStateWithLifecycle()
+    val ytQualityLabel by youtubeViewModel.activeQualityLabel.collectAsStateWithLifecycle()
+    val ytNativePlayer by youtubeViewModel.nativePlayer.collectAsStateWithLifecycle()
+    val ytPreviewState by youtubeViewModel.previewState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -323,16 +326,6 @@ fun GalaApp(
         onResult = { uri -> uri?.let { viewModel.importLrcUriForCurrent(it) } }
     )
 
-    // Local JSON Backup Export / Import Pickers
-    val exportJsonLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json"),
-        onResult = { uri -> uri?.let { viewModel.exportBackupLocally(it) } }
-    )
-    val importJsonLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri -> uri?.let { viewModel.inspectLocalBackupUri(it) } }
-    )
-
     // Zero-permission Android Photo Pickers for in-app logo & Library song cover art
     val customAppLogoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -357,91 +350,9 @@ fun GalaApp(
         }
     )
 
-    // Google Drive OAuth IntentSender resolution
-    val driveAuthLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult(),
-        onResult = { activityResult ->
-            val data = activityResult.data
-            Log.d("DriveBackupManager", "driveAuthLauncher resultCode=${activityResult.resultCode}, hasData=${data != null}")
-
-            if (activityResult.resultCode == Activity.RESULT_OK && data != null) {
-                try {
-                    val authResult = Identity.getAuthorizationClient(context)
-                        .getAuthorizationResultFromIntent(data)
-                    viewModel.onDriveAuthorizationIntentResult(authResult)
-                } catch (e: ApiException) {
-                    val codeName = CommonStatusCodes.getStatusCodeString(e.statusCode)
-                    val isCanceled = e.statusCode == CommonStatusCodes.CANCELED || e.statusCode == 12501
-                    val detail = if (isCanceled) {
-                        "Google Drive sign-in canceled."
-                    } else {
-                        "Google Auth error ${e.statusCode} ($codeName): ${e.message ?: codeName}" +
-                            if (e.statusCode == CommonStatusCodes.DEVELOPER_ERROR) {
-                                ". Verify package ${viewModel.drivePackageName} and SHA-1 ${viewModel.driveSha1Fingerprint} in Google Cloud Console."
-                            } else ""
-                    }
-                    if (isCanceled) {
-                        Log.i("DriveBackupManager", detail)
-                    } else {
-                        Log.e("DriveBackupManager", detail, e)
-                    }
-                    viewModel.onDriveAuthorizationError(detail, isUserCanceled = isCanceled)
-                } catch (t: Throwable) {
-                    val detail = "Google Auth result error (${t.javaClass.simpleName}): ${t.localizedMessage ?: "Unknown error"}"
-                    Log.e("DriveBackupManager", detail, t)
-                    viewModel.onDriveAuthorizationError(detail, isUserCanceled = false)
-                }
-            } else {
-                // Only surface an error if Play Services returned a real error/status code;
-                // otherwise treat RESULT_CANCELED (resultCode=0) as a calm user dismissal.
-                val extras = data?.extras
-                @Suppress("DEPRECATION")
-                val knownError = extras?.keySet()?.firstOrNull { key ->
-                    val lk = key.lowercase()
-                    lk.contains("error") || lk.contains("status") || lk.contains("exception")
-                }?.let { key ->
-                    val value = runCatching { extras.get(key)?.toString() }.getOrNull().orEmpty()
-                    if (value.isNotBlank() && !value.equals("null", ignoreCase = true) && !value.contains("CANCEL", ignoreCase = true)) {
-                        "$key=$value"
-                    } else null
-                }
-                if (activityResult.resultCode == Activity.RESULT_CANCELED) {
-                    if (knownError != null) {
-                        Log.w("DriveBackupManager", "Authorization canceled with diagnostic extra: $knownError")
-                        viewModel.onDriveAuthorizationError(
-                            "Google Drive sign-in did not complete ($knownError). Verify package ${viewModel.drivePackageName} and SHA-1 ${viewModel.driveSha1Fingerprint} in Google Cloud Console.",
-                            isUserCanceled = false
-                        )
-                    } else {
-                        viewModel.onDriveAuthorizationError(
-                            "Google Drive sign-in canceled.",
-                            isUserCanceled = true
-                        )
-                    }
-                } else if (knownError != null) {
-                    Log.w("DriveBackupManager", "Authorization returned resultCode=${activityResult.resultCode}: $knownError")
-                    viewModel.onDriveAuthorizationError(
-                        "Google authorization failed (code ${activityResult.resultCode}): $knownError",
-                        isUserCanceled = false
-                    )
-                } else {
-                    viewModel.onDriveAuthorizationError(
-                        "Google authorization returned unexpected resultCode=${activityResult.resultCode}. Verify package ${viewModel.drivePackageName} and SHA-1 ${viewModel.driveSha1Fingerprint} in Google Cloud Console.",
-                        isUserCanceled = false
-                    )
-                }
-            }
-        }
-    )
-
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
-        }
-    }
-    LaunchedEffect(Unit) {
-        viewModel.driveIntentSender.collect { sender ->
-            driveAuthLauncher.launch(IntentSenderRequest.Builder(sender).build())
         }
     }
     LaunchedEffect(playbackSnapshot.playbackError) {
@@ -721,6 +632,7 @@ fun GalaApp(
                                 onImportFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                                 onPlayTrack = { t, list ->
                                     uiFeedback?.buttonTap()
+                                    youtubeViewModel.pauseFromLocalPlayback()
                                     viewModel.playTrackFromList(t, list)
                                 },
                                 onTrackMore = {
@@ -741,7 +653,11 @@ fun GalaApp(
                                     uiFeedback?.buttonTap()
                                     viewModel.cycleAtmosphereMode()
                                 },
-                                onToggleOffline = { viewModel.setOfflineMode(!preferences.offlineMode) },
+                                onToggleOffline = {
+                                    val nextOffline = !preferences.offlineMode
+                                    if (nextOffline) youtubeViewModel.stopPreview()
+                                    viewModel.setOfflineMode(nextOffline)
+                                },
                                 onOpenNowPlaying = {
                                     if (currentTrack != null) {
                                         uiFeedback?.buttonTap()
@@ -751,6 +667,48 @@ fun GalaApp(
                                 onOpenStudio = {
                                     uiFeedback?.buttonTap()
                                     showStudioOverlay = true
+                                },
+                                searchQuery = searchQuery,
+                                searchFilter = ytSearchFilter,
+                                youtubeSearchState = ytSearchState,
+                                currentYouTubeVideoId = ytCurrentTrack?.videoId,
+                                isYouTubePlaying = ytIsPlaying,
+                                onSearchChange = { query ->
+                                    if (secretEgg.tryLibraryCode(query)) {
+                                        viewModel.updateSearchQuery("")
+                                        youtubeViewModel.onQueryChanged("")
+                                    } else {
+                                        viewModel.updateSearchQuery(query)
+                                        youtubeViewModel.onQueryChanged(query)
+                                    }
+                                },
+                                onSearchFilterChange = { filter ->
+                                    uiFeedback?.tabSwitch()
+                                    youtubeViewModel.setSearchFilter(filter)
+                                },
+                                onYouTubeSearchSubmit = {
+                                    if (!preferences.offlineMode) {
+                                        youtubeViewModel.triggerImmediateSearch(searchQuery)
+                                    }
+                                },
+                                onYouTubeLoadMore = youtubeViewModel::loadMoreResults,
+                                onPlayYouTubeTrack = { track, list ->
+                                    uiFeedback?.buttonTap()
+                                    if (playbackSnapshot.isPlaying) viewModel.togglePlayPause()
+                                    youtubeViewModel.playNow(track, list, expand = true)
+                                },
+                                onPlayYouTubeNext = { track ->
+                                    uiFeedback?.buttonTap()
+                                    youtubeViewModel.playNext(track)
+                                },
+                                onAddYouTubeToQueue = { track ->
+                                    uiFeedback?.buttonTap()
+                                    youtubeViewModel.addToQueue(track)
+                                },
+                                previewState = ytPreviewState,
+                                onTogglePreview = { track ->
+                                    uiFeedback?.buttonTap()
+                                    youtubeViewModel.togglePreview(track)
                                 },
                                 contentPadding = PaddingValues(bottom = bottomReserved)
                             )
@@ -819,12 +777,13 @@ fun GalaApp(
                                     uiFeedback?.buttonTap()
                                     youtubeViewModel.addToQueue(track)
                                 },
-                                onSaveYouTubeApiKey = { apiKey ->
-                                    viewModel.saveYouTubeApiKey(apiKey)
-                                    if (searchQuery.isNotBlank()) {
-                                        youtubeViewModel.triggerImmediateSearch(searchQuery)
-                                    }
+                                previewState = ytPreviewState,
+                                onTogglePreview = { track ->
+                                    uiFeedback?.buttonTap()
+                                    youtubeViewModel.togglePreview(track)
                                 },
+                                isOfflineMode = preferences.offlineMode,
+                                onDisableOffline = { viewModel.setOfflineMode(false) },
                                 contentPadding = PaddingValues(bottom = bottomReserved)
                             )
 
@@ -834,7 +793,10 @@ fun GalaApp(
                                 getTracksForPlaylist = viewModel::tracksForPlaylist,
                                 currentTrack = currentTrack,
                                 isPlaying = playbackSnapshot.isPlaying,
-                                onPlayTrackList = { t, list -> viewModel.playTrackFromList(t, list) },
+                                onPlayTrackList = { t, list ->
+                                    youtubeViewModel.pauseFromLocalPlayback()
+                                    viewModel.playTrackFromList(t, list)
+                                },
                                 onShufflePlaylist = viewModel::playPlaylistShuffled,
                                 onCreatePlaylist = viewModel::createPlaylist,
                                 onRenamePlaylist = viewModel::renamePlaylist,
@@ -968,6 +930,9 @@ fun GalaApp(
                                         },
                                         onPlayPause = {
                                             uiFeedback?.buttonTap()
+                                            if (!playbackSnapshot.isPlaying) {
+                                                youtubeViewModel.pauseFromLocalPlayback()
+                                            }
                                             viewModel.togglePlayPause()
                                         },
                                         onSkipNext = {
@@ -1207,24 +1172,16 @@ fun GalaApp(
                     }
                     SettingsSyncScreen(
                         preferences = preferences,
-                        syncState = syncState,
                         trackCount = allTracks.size,
                         onSelectAtmosphere = viewModel::setAtmosphereMode,
                         onToggleDynamicArt = viewModel::setDynamicArtEnabled,
                         onToggleSwipeToChange = viewModel::setSwipeToChangeEnabled,
-                        onToggleOfflineMode = viewModel::setOfflineMode,
+                        onToggleOfflineMode = { enabled ->
+                            if (enabled) youtubeViewModel.stopPreview()
+                            viewModel.setOfflineMode(enabled)
+                        },
                         onSelectVisualizerStyle = viewModel::setVisualizerStyle,
                         onResetStudio = viewModel::resetAllStudioSettings,
-                        onToggleAutoBackup = viewModel::setAutoBackupEnabled,
-                        onDriveBackup = viewModel::startDriveBackup,
-                        onDriveRestorePreview = viewModel::startDriveRestorePreview,
-                        onDisconnectDrive = viewModel::disconnectDrive,
-                        drivePackageName = viewModel.drivePackageName,
-                        driveSha1Fingerprint = viewModel.driveSha1Fingerprint,
-                        onExportLocalJson = { exportJsonLauncher.launch("gala_player_backup.json") },
-                        onImportLocalJson = { importJsonLauncher.launch(arrayOf("application/json", "*/*")) },
-                        onConfirmRestore = viewModel::confirmPendingRestore,
-                        onDismissRestore = viewModel::dismissPendingRestore,
                         onScanDevice = requestScanDevice,
                         onImportFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                         onReanalyzeAll = { viewModel.startAnalysis(forceReanalyze = true) },
@@ -1278,6 +1235,9 @@ fun GalaApp(
                                 protocol69ShuffleSeed++
                             }
                         },
+                        isYouTubeSignedIn = ytIsSignedIn,
+                        onSignInToYouTube = youtubeViewModel::openSignInDialog,
+                        onSignOutYouTube = youtubeViewModel::signOutYouTube,
                         onBack = {
                             uiFeedback?.buttonTap()
                             showStudioOverlay = false
@@ -1324,6 +1284,9 @@ fun GalaApp(
                             },
                             onPlayPause = {
                                 uiFeedback?.buttonTap()
+                                if (!playbackSnapshot.isPlaying) {
+                                    youtubeViewModel.pauseFromLocalPlayback()
+                                }
                                 viewModel.togglePlayPause()
                             },
                             onSeek = viewModel::seekTo,
@@ -1369,10 +1332,15 @@ fun GalaApp(
                             onNudgeLyricsOffset = viewModel::nudgeLyricsOffset,
                             lyricsFetchState = lyricsFetchState,
                             onFetchOnlineLyrics = { auto -> viewModel.fetchOnlineLyricsForCurrent(autoTriggered = auto) },
-                            onPlayFromQueueList = { selected, orderedList -> viewModel.playTrackFromList(selected, orderedList) },
+                            onPlayFromQueueList = { selected, orderedList ->
+                                youtubeViewModel.pauseFromLocalPlayback()
+                                viewModel.playTrackFromList(selected, orderedList)
+                            },
                             onRemoveFromQueue = viewModel::removeFromQueue,
                             onMoveQueueItem = viewModel::moveQueueItem,
                             onSetSleepTimer = viewModel::setSleepTimerMinutes,
+                            dynamicArtEnabled = preferences.dynamicArtEnabled,
+                            onToggleDynamicArt = viewModel::setDynamicArtEnabled,
                             onSaveManualAnalysis = { bpm, energy, mood ->
                                 viewModel.updateManualAnalysis(track.fingerprint, bpm, energy, mood)
                             },
@@ -1389,7 +1357,7 @@ fun GalaApp(
                 )
             }
 
-            // Compliant Official YouTube IFrame Player (mini-bar + expandable sheet with Queue & Related)
+            // Native Media3 / ExoPlayer YouTube Player (mini-bar + expandable sheet with Queue, Related & Live Visualizer)
             if (ytCurrentTrack != null) {
                 val ytBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 val ytBottomClearance = if (currentTrack != null && destination != GalaDestination.BROWSER) {
@@ -1397,46 +1365,60 @@ fun GalaApp(
                 } else {
                     84.dp + ytBottomInset
                 }
-                YouTubePlayerHost(
-                    currentTrack = ytCurrentTrack,
-                    queue = ytQueue,
-                    currentIndex = ytCurrentIndex,
-                    relatedState = ytRelatedState,
-                    isExpanded = ytPlayerExpanded,
-                    isPlaying = ytIsPlaying,
-                    isBuffering = ytIsBuffering,
-                    positionSec = ytPositionSec,
-                    durationSec = ytDurationSec,
-                    volume = ytVolume,
-                    shuffleEnabled = ytShuffleEnabled,
-                    repeatMode = ytRepeatMode,
-                    embedError = ytEmbedError,
-                    playerCommands = youtubeViewModel.playerCommands,
-                    bottomBarClearance = ytBottomClearance,
-                    onExpand = youtubeViewModel::expandPlayer,
-                    onCollapse = youtubeViewModel::collapsePlayer,
-                    onCloseAndClear = youtubeViewModel::clearQueue,
-                    onPlayPause = youtubeViewModel::togglePlayPause,
-                    onNext = { youtubeViewModel.skipNext(autoEnded = false) },
-                    onPrevious = youtubeViewModel::skipPrevious,
-                    onSeek = youtubeViewModel::seekTo,
-                    onVolumeChange = youtubeViewModel::setVolume,
-                    onToggleShuffle = youtubeViewModel::toggleShuffle,
-                    onCycleRepeat = youtubeViewModel::cycleRepeat,
-                    onPlayTrackNow = { track, list ->
-                        if (playbackSnapshot.isPlaying) viewModel.togglePlayPause()
-                        youtubeViewModel.playNow(track, list, expand = true)
-                    },
-                    onPlayNext = youtubeViewModel::playNext,
-                    onAddToQueue = youtubeViewModel::addToQueue,
-                    onJumpToQueueIndex = youtubeViewModel::jumpToQueueIndex,
-                    onRemoveFromQueue = youtubeViewModel::removeFromQueue,
-                    onClearQueue = youtubeViewModel::clearQueue,
-                    onRetryEmbed = youtubeViewModel::retryEmbed,
-                    onBridgeReady = youtubeViewModel::onBridgeReady,
-                    onBridgeStateChanged = youtubeViewModel::onBridgeStateChanged,
-                    onBridgeProgress = youtubeViewModel::onBridgeProgress,
-                    onBridgeError = youtubeViewModel::onBridgeError
+                GalaVisualizerScope(viewModel.visualizerFrame) { vizFrame ->
+                    YouTubePlayerHost(
+                        currentTrack = ytCurrentTrack,
+                        queue = ytQueue,
+                        currentIndex = ytCurrentIndex,
+                        relatedState = ytRelatedState,
+                        isExpanded = ytPlayerExpanded,
+                        isPlaying = ytIsPlaying,
+                        isBuffering = ytIsBuffering,
+                        positionSec = ytPositionSec,
+                        durationSec = ytDurationSec,
+                        volume = ytVolume,
+                        shuffleEnabled = ytShuffleEnabled,
+                        repeatMode = ytRepeatMode,
+                        embedError = ytEmbedError,
+                        isLoginRequiredError = ytLoginRequiredError,
+                        isYouTubeSignedIn = ytIsSignedIn,
+                        nativePlayer = ytNativePlayer,
+                        visualizerFrame = vizFrame,
+                        audioSessionId = ytAudioSessionId,
+                        isVideoMode = ytIsVideoMode,
+                        hasVideoStream = ytHasVideoStream,
+                        activeQualityLabel = ytQualityLabel,
+                        bottomBarClearance = ytBottomClearance,
+                        onExpand = youtubeViewModel::expandPlayer,
+                        onCollapse = youtubeViewModel::collapsePlayer,
+                        onCloseAndClear = youtubeViewModel::clearQueue,
+                        onPlayPause = youtubeViewModel::togglePlayPause,
+                        onNext = { youtubeViewModel.skipNext(autoEnded = false) },
+                        onPrevious = youtubeViewModel::skipPrevious,
+                        onSeek = youtubeViewModel::seekTo,
+                        onVolumeChange = youtubeViewModel::setVolume,
+                        onToggleShuffle = youtubeViewModel::toggleShuffle,
+                        onCycleRepeat = youtubeViewModel::cycleRepeat,
+                        onToggleVideoMode = youtubeViewModel::toggleVideoMode,
+                        onPlayTrackNow = { track, list ->
+                            if (playbackSnapshot.isPlaying) viewModel.togglePlayPause()
+                            youtubeViewModel.playNow(track, list, expand = true)
+                        },
+                        onPlayNext = youtubeViewModel::playNext,
+                        onAddToQueue = youtubeViewModel::addToQueue,
+                        onJumpToQueueIndex = youtubeViewModel::jumpToQueueIndex,
+                        onRemoveFromQueue = youtubeViewModel::removeFromQueue,
+                        onClearQueue = youtubeViewModel::clearQueue,
+                        onRetryPlayback = youtubeViewModel::retryPlayback,
+                        onSignInToYouTube = youtubeViewModel::openSignInDialog
+                    )
+                }
+            }
+
+            if (ytShowSignInDialog) {
+                YouTubeSignInDialog(
+                    onDismiss = youtubeViewModel::dismissSignInDialog,
+                    onSignedIn = youtubeViewModel::onYouTubeSignInCompleted
                 )
             }
 
@@ -1449,7 +1431,12 @@ fun GalaApp(
                     isPlaying = playbackSnapshot.isPlaying,
                     positionMs = playbackSnapshot.positionMs,
                     durationMs = playbackSnapshot.durationMs.coerceAtLeast(currentTrack?.durationMs ?: 0L),
-                    onTogglePlayPause = viewModel::togglePlayPause,
+                    onTogglePlayPause = {
+                        if (!playbackSnapshot.isPlaying) {
+                            youtubeViewModel.pauseFromLocalPlayback()
+                        }
+                        viewModel.togglePlayPause()
+                    },
                     onSeek = viewModel::seekTo
                 )
             }
@@ -1472,6 +1459,7 @@ fun GalaApp(
                     Text("${track.artist} · ${track.formatBadge}", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
                     Spacer(modifier = Modifier.height(12.dp))
                     SheetActionRow(Icons.Rounded.PlayArrow, "Play now") {
+                        youtubeViewModel.pauseFromLocalPlayback()
                         viewModel.playTrackFromList(track, allTracks)
                         trackForMenu = null
                     }

@@ -174,6 +174,9 @@ fun LandscapeFullscreenVisualizerOverlay(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onExitFullscreen: () -> Unit,
+    progressFraction: Float = 0.25f,
+    studioAccent: Color? = null,
+    studioSecondaryAccent: Color? = null,
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
@@ -235,8 +238,69 @@ fun LandscapeFullscreenVisualizerOverlay(
         }
 
         // 2. Full-screen Beat Visualizer canvas filling the horizontal viewport
-        if (visualizerStyle == VisualizerStyle.HALO) {
-            BeatVisualizer(
+        val activeAccent = studioAccent ?: atm.primary
+        val activeSecondary = studioSecondaryAccent ?: atm.secondary
+        val isStudioPreset = visualizerStyle == VisualizerStyle.WALL_ECG_3D ||
+            visualizerStyle == VisualizerStyle.NEON_MATRIX ||
+            visualizerStyle == VisualizerStyle.IRIS_PULSE
+
+        when (visualizerStyle) {
+            VisualizerStyle.WALL_ECG_3D -> WallEcg3dVisualizer(
+                track = track,
+                frame = visualizerFrame,
+                isPlaying = isPlaying,
+                progressFraction = progressFraction,
+                accent = activeAccent,
+                secondaryAccent = activeSecondary,
+                settings = visualizerSettings,
+                discRotation = discRotation,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        onPlayPause()
+                        feedbackTick++
+                    }
+            )
+            VisualizerStyle.NEON_MATRIX -> NeonMatrixLiquidFloorVisualizer(
+                track = track,
+                frame = visualizerFrame,
+                isPlaying = isPlaying,
+                progressFraction = progressFraction,
+                accent = activeAccent,
+                secondaryAccent = activeSecondary,
+                settings = visualizerSettings,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        onPlayPause()
+                        feedbackTick++
+                    }
+            )
+            VisualizerStyle.IRIS_PULSE -> IrisBeatPulseVisualizer(
+                track = track,
+                frame = visualizerFrame,
+                isPlaying = isPlaying,
+                progressFraction = progressFraction,
+                accent = activeAccent,
+                settings = visualizerSettings,
+                discRotation = discRotation,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        onPlayPause()
+                        feedbackTick++
+                    }
+            )
+            VisualizerStyle.HALO -> BeatVisualizer(
                 frame = visualizerFrame,
                 style = VisualizerStyle.HALO,
                 isPlaying = isPlaying,
@@ -247,8 +311,7 @@ fun LandscapeFullscreenVisualizerOverlay(
                     .fillMaxHeight(0.96f)
                     .aspectRatio(1f)
             )
-        } else {
-            BeatVisualizer(
+            else -> BeatVisualizer(
                 frame = visualizerFrame,
                 style = visualizerStyle,
                 isPlaying = isPlaying,
@@ -260,8 +323,8 @@ fun LandscapeFullscreenVisualizerOverlay(
             )
         }
 
-        // 3. Centered circular thumbnail — tap to pause/play
-        Box(
+        // 3. Centered circular thumbnail — tap to pause/play (shown for classic presets)
+        if (!isStudioPreset) Box(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxHeight(if (visualizerStyle == VisualizerStyle.HALO) 0.60f else 0.56f)

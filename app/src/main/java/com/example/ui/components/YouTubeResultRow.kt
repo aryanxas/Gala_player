@@ -19,13 +19,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,6 +53,7 @@ import com.example.data.youtube.YouTubeMusicRepository
 import com.example.data.youtube.YouTubeTrack
 import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.isBorderless
+import com.example.ui.theme.trackBackground
 
 @Composable
 fun YouTubeResultRow(
@@ -59,21 +64,27 @@ fun YouTubeResultRow(
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     modifier: Modifier = Modifier,
+    isPreviewLoading: Boolean = false,
+    isPreviewPlaying: Boolean = false,
+    previewProgress: Float = 0f,
+    onTogglePreview: (() -> Unit)? = null,
     trailingRemove: (() -> Unit)? = null
 ) {
     val atm = LocalGalaAtmosphere.current
     var menuExpanded by remember { mutableStateOf(false) }
     val viewsText = remember(track.viewCount) { YouTubeMusicRepository.formatViews(track.viewCount) }
+    val highlighted = isCurrent || isPreviewPlaying
 
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = if (isCurrent) atm.primary.copy(alpha = 0.14f) else Color.Transparent,
+        color = if (highlighted) atm.primary.copy(alpha = 0.14f) else Color.Transparent,
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onPlayNow)
             .testTag("yt_track_row_${track.videoId}")
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -192,6 +203,33 @@ fun YouTubeResultRow(
                 }
             }
 
+            if (onTogglePreview != null) {
+                IconButton(
+                    onClick = onTogglePreview,
+                    modifier = Modifier.testTag("yt_preview_button_${track.videoId}")
+                ) {
+                    when {
+                        isPreviewLoading -> CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = atm.primary
+                        )
+                        isPreviewPlaying -> Icon(
+                            imageVector = Icons.Rounded.StopCircle,
+                            contentDescription = "Stop preview for ${track.title}",
+                            tint = atm.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = "Preview ${track.title}",
+                            tint = atm.primary.copy(alpha = 0.85f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
@@ -209,6 +247,27 @@ fun YouTubeResultRow(
                     onDismissRequest = { menuExpanded = false },
                     containerColor = atm.surfaceElevated
                 ) {
+                    if (onTogglePreview != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (isPreviewPlaying) "Stop preview" else "Preview 30s",
+                                    color = atm.textPrimary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    if (isPreviewPlaying) Icons.Rounded.StopCircle else Icons.Rounded.Headphones,
+                                    null,
+                                    tint = atm.primary
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onTogglePreview()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Play now", color = atm.textPrimary) },
                         leadingIcon = { Icon(Icons.Rounded.PlayArrow, null, tint = atm.primary) },
@@ -243,6 +302,17 @@ fun YouTubeResultRow(
                         )
                     }
                 }
+            }
+        }
+            if (isPreviewPlaying) {
+                LinearProgressIndicator(
+                    progress = { previewProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp),
+                    color = atm.primary,
+                    trackColor = atm.trackBackground
+                )
             }
         }
     }

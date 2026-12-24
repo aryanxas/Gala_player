@@ -262,6 +262,10 @@ fun BrowserScreen(
     val activeDownloadMetrics by browserViewModel.activeDownloadMetrics.collectAsStateWithLifecycle()
     val pendingHlsSelection by browserViewModel.pendingHlsSelection.collectAsStateWithLifecycle()
     val isParsingHls by browserViewModel.isParsingHls.collectAsStateWithLifecycle()
+    val downloadedSnifferIds by browserViewModel.downloadedSnifferIds.collectAsStateWithLifecycle()
+    val probingSizeIds by browserViewModel.probingSizeIds.collectAsStateWithLifecycle()
+    val resolvingPlayVideoId by browserViewModel.resolvingPlayVideoId.collectAsStateWithLifecycle()
+    val playingOnlineVideo by browserViewModel.playingOnlineVideo.collectAsStateWithLifecycle()
     val longPressPrompt by browserViewModel.longPressPrompt.collectAsStateWithLifecycle()
 
     // Retractable Auto Scroll floating controller state
@@ -883,6 +887,9 @@ fun BrowserScreen(
                                         onVideoSniffed = { video ->
                                             browserViewModel.onVideoSniffed(tabSnapshot.id, video)
                                         },
+                                        onYouTubePageChanged = { ytUrl, ytTitle, ua ->
+                                            browserViewModel.onYouTubePageDetected(tabSnapshot.id, ytUrl, ytTitle, ua)
+                                        },
                                         onVideoLongPressed = { payloadJson, ua ->
                                             browserViewModel.onVideoLongPressed(tabSnapshot.id, payloadJson, ua)
                                         },
@@ -1381,12 +1388,18 @@ fun BrowserScreen(
                 extractionError = extractionError,
                 videos = activeSniffedVideos,
                 downloadProgress = snifferDownloadProgress,
+                completedVideoIds = downloadedSnifferIds,
+                completedDownloads = downloads,
+                probingSizeIds = probingSizeIds,
+                resolvingPlayVideoId = resolvingPlayVideoId,
                 parsingHlsVideoId = isParsingHls,
                 onExtractPage = {
                     val ua = webViews[activeTab.id]?.settings?.userAgentString
                     browserViewModel.extractActivePageWithYoutubeDl(ua)
                 },
+                onPlayVideo = browserViewModel::playSniffedVideoOnline,
                 onDownloadVideo = browserViewModel::downloadSniffedVideo,
+                onOpenDownloaded = { browserViewModel.openModal(BrowserModal.DOWNLOADS) },
                 onClearList = browserViewModel::clearSniffedVideosForActiveTab,
                 onDismiss = browserViewModel::closeModal
             )
@@ -1422,6 +1435,13 @@ fun BrowserScreen(
                 variants = pending.variants,
                 onSelect = browserViewModel::confirmHlsQualitySelection,
                 onDismiss = browserViewModel::dismissHlsQualitySelection
+            )
+        }
+
+        playingOnlineVideo?.let { onlineVideo ->
+            com.example.ui.components.OnlineMediaPlayerDialog(
+                video = onlineVideo,
+                onDismiss = browserViewModel::dismissOnlinePlayer
             )
         }
     }
@@ -1880,6 +1900,7 @@ private fun createHardenedWebView(
     tab: BrowserTab,
     darkModeEnabled: () -> Boolean,
     onVideoSniffed: (SniffedVideo) -> Unit,
+    onYouTubePageChanged: (url: String, title: String, userAgent: String?) -> Unit = { _, _, _ -> },
     onVideoLongPressed: (payloadJson: String, userAgent: String?) -> Unit = { _, _ -> },
     onPageScrolled: () -> Unit = {},
     onPageStarted: (String) -> Unit,
@@ -1949,6 +1970,14 @@ private fun createHardenedWebView(
             },
             onPageScrolledCallback = {
                 post { onPageScrolled() }
+            },
+            onYouTubePageCallback = { ytUrl, ytTitle ->
+                post {
+                    latestPageUrl = ytUrl
+                    if (ytTitle.isNotBlank()) latestPageTitle = ytTitle
+                    val liveUa = settings.userAgentString ?: cachedUserAgent
+                    onYouTubePageChanged(ytUrl, ytTitle, liveUa)
+                }
             }
         )
         addJavascriptInterface(jsBridge, VideoSnifferBridge.JS_BRIDGE_NAME)
@@ -1978,11 +2007,27 @@ private fun createHardenedWebView(
                 return null
             }
 
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (url.isNullOrBlank()) return
+                latestPageUrl = url
+                if (VideoSnifferBridge.extractYouTubeVideoId(url) != null) {
+                    val liveTitle = view?.title?.takeIf { it.isNotBlank() } ?: latestPageTitle.orEmpty()
+                    val liveUa = view?.settings?.userAgentString ?: activeUserAgent
+                    onYouTubePageChanged(url, liveTitle, liveUa)
+                    view?.evaluateJavascript(VideoSnifferBridge.MUTATION_OBSERVER_JS, null)
+                }
+            }
+
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 if (url != null) {
                     latestPageUrl = url
                     onPageStarted(url)
+                    if (VideoSnifferBridge.extractYouTubeVideoId(url) != null) {
+                        val liveUa = view?.settings?.userAgentString ?: activeUserAgent
+                        onYouTubePageChanged(url, latestPageTitle.orEmpty(), liveUa)
+                    }
                 }
             }
 
@@ -1993,10 +2038,15 @@ private fun createHardenedWebView(
                     latestPageTitle = view.title?.takeIf { it.isNotBlank() } ?: latestPageTitle
                     applyDarkMode(view, darkModeEnabled())
 
-                    // Inject MutationObserver to catch non-blob: <video> and <source> elements
+                    // Inject MutationObserver + YouTube SPA listener
                     runCatching { view.evaluateJavascript(VideoSnifferBridge.MUTATION_OBSERVER_JS, null) }
                     // Inject 500ms video long-press detector (uses elementsFromPoint for overlay layers)
                     runCatching { view.evaluateJavascript(VideoLongPressHelper.VIDEO_LONG_PRESS_JS, null) }
+
+                    if (url != null && VideoSnifferBridge.extractYouTubeVideoId(url) != null) {
+                        val liveUa = view.settings.userAgentString ?: activeUserAgent
+                        onYouTubePageChanged(url, view.title.orEmpty(), liveUa)
+                    }
 
                     if (url != null) {
                         onPageFinished(url, view.title.orEmpty(), view.canGoBack(), view.canGoForward())
@@ -2004,6 +2054,17 @@ private fun createHardenedWebView(
                         onNavState(view.canGoBack(), view.canGoForward())
                     }
                 }
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: android.webkit.RenderProcessGoneDetail?
+            ): Boolean {
+                runCatching {
+                    view?.stopLoading()
+                    view?.removeAllViews()
+                }
+                return true
             }
         }
 

@@ -11,6 +11,9 @@ enum class AtmosphereMode(val displayName: String, val subtitle: String) {
 
 enum class VisualizerStyle(val displayName: String) {
     HALO("Radial Halo"),
+    WALL_ECG_3D("3D Wall ECG"),
+    NEON_MATRIX("Neon Matrix"),
+    IRIS_PULSE("Iris Pulse"),
     BARS("Spectrum Bars"),
     WAVE("Mirror Wave"),
     HORIZON("Beat Horizon")
@@ -108,7 +111,11 @@ data class PlaybackSnapshot(
 
 data class VisualizerFrame(
     val bands: FloatArray = FloatArray(32),
+    val bands64: FloatArray = FloatArray(64),
+    val peakHold64: FloatArray = FloatArray(64),
+    val waveform: FloatArray = FloatArray(128),
     val bassEnergy: Float = 0f,
+    val trebleEnergy: Float = 0f,
     val rmsEnergy: Float = 0f,
     val beatPulse: Float = 0f,
     val isLivePcm: Boolean = false
@@ -117,15 +124,23 @@ data class VisualizerFrame(
         if (this === other) return true
         if (other !is VisualizerFrame) return false
         return bassEnergy == other.bassEnergy &&
+            trebleEnergy == other.trebleEnergy &&
             rmsEnergy == other.rmsEnergy &&
             beatPulse == other.beatPulse &&
             isLivePcm == other.isLivePcm &&
-            bands.contentEquals(other.bands)
+            bands.contentEquals(other.bands) &&
+            bands64.contentEquals(other.bands64) &&
+            peakHold64.contentEquals(other.peakHold64) &&
+            waveform.contentEquals(other.waveform)
     }
 
     override fun hashCode(): Int {
         var result = bands.contentHashCode()
+        result = 31 * result + bands64.contentHashCode()
+        result = 31 * result + peakHold64.contentHashCode()
+        result = 31 * result + waveform.contentHashCode()
         result = 31 * result + bassEnergy.hashCode()
+        result = 31 * result + trebleEnergy.hashCode()
         result = 31 * result + rmsEnergy.hashCode()
         result = 31 * result + beatPulse.hashCode()
         result = 31 * result + isLivePcm.hashCode()

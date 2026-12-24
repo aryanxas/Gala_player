@@ -162,6 +162,14 @@ import com.example.ui.components.MinimalCutFrameIcon
 import com.example.ui.components.ThemeEnergyBackdropCanvas
 import com.example.ui.components.ThemeEnergyWaveOverlay
 import com.example.ui.components.TrackArtwork
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyItems
+import androidx.compose.material.icons.rounded.Palette
+import com.example.playback.rememberStudioVisualizerFrame
+import com.example.ui.components.IrisBeatPulseVisualizer
+import com.example.ui.components.NeonMatrixLiquidFloorVisualizer
+import com.example.ui.components.WallEcg3dVisualizer
 import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.isBorderless
@@ -218,6 +226,8 @@ fun NowPlayingOverlay(
     onSetSleepTimer: (Int?) -> Unit,
     onSaveManualAnalysis: (Int, Float, MoodTag) -> Unit,
     swipeToChangeEnabled: Boolean = true,
+    dynamicArtEnabled: Boolean = true,
+    onToggleDynamicArt: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var isLandscapeFullscreen by remember { mutableStateOf(false) }
@@ -256,6 +266,17 @@ fun NowPlayingOverlay(
     val duration = snapshot.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(1L)
     val displayPos = if (isDraggingSeek) (dragSeekFraction * duration).toLong() else snapshot.positionMs
     val seekFraction = if (isDraggingSeek) dragSeekFraction else (snapshot.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+
+    // Lifecycle-safe 60fps audio-reactive signal (PCM FFT + optional Visualizer fallback + calm idle motion)
+    val studioFrame by rememberStudioVisualizerFrame(
+        liveFrame = visualizerFrame,
+        isPlaying = snapshot.isPlaying,
+        audioSessionId = snapshot.audioSessionId,
+        sensitivity = visualizerSettings.sensitivity
+    )
+    // Theme Color Mode: App Cyan Accent (#00E5FF) vs Dynamic Album Art Palette
+    val studioAccent = if (dynamicArtEnabled) atm.primary else Color(0xFF00E5FF)
+    val studioSecondary = if (dynamicArtEnabled) atm.secondary else Color(0xFF00B8D4)
 
     val themeRipple = LocalThemeRippleController.current
     val discSurge = if (themeRipple?.activeOriginMode == EnergyOriginMode.NOW_PLAYING_DISC) {
@@ -296,14 +317,17 @@ fun NowPlayingOverlay(
                 track = track,
                 isPlaying = snapshot.isPlaying,
                 discRotation = discRotation,
-                visualizerFrame = visualizerFrame,
+                visualizerFrame = studioFrame,
                 visualizerStyle = visualizerStyle,
                 visualizerSettings = visualizerSettings,
                 swipeToChangeEnabled = swipeToChangeEnabled,
                 onPlayPause = onPlayPause,
                 onSkipNext = onSkipNext,
                 onSkipPrevious = onSkipPrevious,
-                onExitFullscreen = { isLandscapeFullscreen = false }
+                onExitFullscreen = { isLandscapeFullscreen = false },
+                progressFraction = seekFraction,
+                studioAccent = studioAccent,
+                studioSecondaryAccent = studioSecondary
             )
         } else {
 
@@ -665,66 +689,226 @@ fun NowPlayingOverlay(
                             }
                         }
 
-                        if (isLandscape) {
-                            Row(
+                        val isStudioPreset = visualizerStyle == VisualizerStyle.WALL_ECG_3D ||
+                            visualizerStyle == VisualizerStyle.NEON_MATRIX ||
+                            visualizerStyle == VisualizerStyle.IRIS_PULSE
+
+                        val presetChipBar: @Composable () -> Unit = {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // Theme Color Mode toggle pill: App Cyan Accent (#00E5FF) vs Album Art Palette
+                                item(key = "color_mode_toggle") {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (dynamicArtEnabled) atm.primary.copy(alpha = 0.18f) else Color(0xFF00E5FF).copy(alpha = 0.18f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (dynamicArtEnabled) atm.primary else Color(0xFF00E5FF)
+                                        ),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable { onToggleDynamicArt(!dynamicArtEnabled) }
+                                            .testTag("visualizer_color_mode_toggle")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Palette,
+                                                contentDescription = "Toggle color mode",
+                                                tint = studioAccent,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = if (dynamicArtEnabled) "Album Art" else "Cyan",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = studioAccent,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                lazyItems(VisualizerStyle.entries, key = { it.name }) { style ->
+                                    val selected = style == visualizerStyle
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (selected) studioAccent else atm.surfaceCard,
+                                        border = BorderStroke(
+                                            0.8.dp,
+                                            if (selected) studioAccent else atm.hairline
+                                        ),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable {
+                                                showVisualizerList = false
+                                                onSelectVisualizerStyle(style)
+                                            }
+                                            .testTag("visualizer_chip_${style.name.lowercase()}")
+                                    ) {
+                                        Text(
+                                            text = style.displayName,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (selected) Color(0xFF04080C) else atm.textSecondary,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        val stageSwipeModifier = Modifier.pointerInput(visualizerStyle) {
+                            var dragTotal = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragTotal = 0f },
+                                onHorizontalDrag = { _, dragAmount -> dragTotal += dragAmount },
+                                onDragEnd = {
+                                    val styles = VisualizerStyle.entries
+                                    val curIdx = styles.indexOf(visualizerStyle)
+                                    if (dragTotal < -90f) {
+                                        onSelectVisualizerStyle(styles[(curIdx + 1) % styles.size])
+                                    } else if (dragTotal > 90f) {
+                                        onSelectVisualizerStyle(styles[(curIdx - 1 + styles.size) % styles.size])
+                                    }
+                                }
+                            )
+                        }
+
+                        if (isStudioPreset) {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(horizontal = 24.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(24.dp)
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    discBlock()
+                                presetChipBar()
+                                Crossfade(
+                                    targetState = visualizerStyle,
+                                    animationSpec = tween(300),
+                                    label = "studioPresetCrossfade",
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp)
+                                        .then(stageSwipeModifier)
+                                        .testTag("visualizer_studio_stage")
+                                ) { style ->
+                                    when (style) {
+                                        VisualizerStyle.WALL_ECG_3D -> WallEcg3dVisualizer(
+                                            track = track,
+                                            frame = studioFrame,
+                                            isPlaying = snapshot.isPlaying,
+                                            progressFraction = seekFraction,
+                                            accent = studioAccent,
+                                            secondaryAccent = studioSecondary,
+                                            settings = visualizerSettings,
+                                            discRotation = discRotation
+                                        )
+                                        VisualizerStyle.NEON_MATRIX -> NeonMatrixLiquidFloorVisualizer(
+                                            track = track,
+                                            frame = studioFrame,
+                                            isPlaying = snapshot.isPlaying,
+                                            progressFraction = seekFraction,
+                                            accent = studioAccent,
+                                            secondaryAccent = studioSecondary,
+                                            settings = visualizerSettings
+                                        )
+                                        VisualizerStyle.IRIS_PULSE -> IrisBeatPulseVisualizer(
+                                            track = track,
+                                            frame = studioFrame,
+                                            isPlaying = snapshot.isPlaying,
+                                            progressFraction = seekFraction,
+                                            accent = studioAccent,
+                                            settings = visualizerSettings,
+                                            discRotation = discRotation
+                                        )
+                                        else -> Unit
+                                    }
                                 }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                            }
+                        } else if (isLandscape) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                presetChipBar()
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(24.dp)
                                 ) {
-                                    metaBlock()
+                                    Box(contentAlignment = Alignment.Center) {
+                                        discBlock()
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        metaBlock()
+                                        AnimatedVisibility(
+                                            visible = visualizerStyle != VisualizerStyle.HALO,
+                                            enter = expandVertically() + fadeIn(),
+                                            exit = shrinkVertically() + fadeOut()
+                                        ) {
+                                            BeatVisualizer(
+                                                frame = studioFrame,
+                                                style = visualizerStyle,
+                                                isPlaying = snapshot.isPlaying,
+                                                bounce = visualizerSettings.bounce,
+                                                glowIntensity = visualizerSettings.glow,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(52.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                presetChipBar()
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    discBlock()
                                     AnimatedVisibility(
                                         visible = visualizerStyle != VisualizerStyle.HALO,
                                         enter = expandVertically() + fadeIn(),
                                         exit = shrinkVertically() + fadeOut()
                                     ) {
                                         BeatVisualizer(
-                                            frame = visualizerFrame,
+                                            frame = studioFrame,
                                             style = visualizerStyle,
                                             isPlaying = snapshot.isPlaying,
                                             bounce = visualizerSettings.bounce,
                                             glowIntensity = visualizerSettings.glow,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(52.dp)
+                                                .height(68.dp)
                                         )
                                     }
+                                    metaBlock()
                                 }
-                            }
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.SpaceEvenly
-                            ) {
-                                discBlock()
-                                AnimatedVisibility(
-                                    visible = visualizerStyle != VisualizerStyle.HALO,
-                                    enter = expandVertically() + fadeIn(),
-                                    exit = shrinkVertically() + fadeOut()
-                                ) {
-                                    BeatVisualizer(
-                                        frame = visualizerFrame,
-                                        style = visualizerStyle,
-                                        isPlaying = snapshot.isPlaying,
-                                        bounce = visualizerSettings.bounce,
-                                        glowIntensity = visualizerSettings.glow,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(68.dp)
-                                    )
-                                }
-                                metaBlock()
                             }
                         }
                     }

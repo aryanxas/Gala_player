@@ -27,7 +27,8 @@ data class SniffedVideo(
     val resolution: String? = null,
     val fileSizeBytes: Long = -1L,
     val isAudioOnly: Boolean = false,
-    val streamKindLabel: String? = null
+    val streamKindLabel: String? = null,
+    val streamUrl: String? = null
 ) {
     val badgeLabel: String
         get() = when (extension.lowercase(Locale.US)) {
@@ -49,17 +50,23 @@ object VideoSnifferBridge {
     private val IGNORED_CHUNK_EXTENSIONS = setOf("ts", "m4s")
 
     /**
-     * MutationObserver JS injected in onPageFinished to catch non-blob: <video> and <source> URLs,
-     * including elements added dynamically after initial load.
+     * MutationObserver + SPA navigation JS injected in onPageFinished to catch:
+     * 1) Non-blob: <video> and <source> URLs added dynamically.
+     * 2) YouTube watch / Shorts / youtu.be URLs across SPA navigations (pushState, replaceState,
+     *    popstate, hashchange, yt-navigate-finish, yt-page-data-updated) on m.youtube.com.
      */
     val MUTATION_OBSERVER_JS: String = """
 (function() {
   if (window.__galaVideoObserverInstalled) {
     if (window.__galaScanMediaElements) window.__galaScanMediaElements();
+    if (window.__galaReportYouTubeUrl) window.__galaReportYouTubeUrl();
     return;
   }
   window.__galaVideoObserverInstalled = true;
   var seen = Object.create(null);
+  var lastYtKey = '';
+  var ytTimer = null;
+
   function report(src) {
     if (!src || typeof src !== 'string') return;
     var trimmed = src.trim();
@@ -73,6 +80,82 @@ object VideoSnifferBridge {
       }
     } catch (_) {}
   }
+
+  function isYouTubeVideoUrl(u) {
+    if (!u || typeof u !== 'string') return false;
+    try {
+      var parsed = new URL(u);
+      var h = (parsed.hostname || '').toLowerCase().replace(/^www\./, '');
+      var p = (parsed.pathname || '').toLowerCase();
+      if (h === 'youtu.be' && p.length > 1) return true;
+      if (h === 'youtube.com' || h === 'm.youtube.com' || h === 'music.youtube.com') {
+        if (p.indexOf('/watch') === 0 && parsed.searchParams.get('v')) return true;
+        if (p.indexOf('/shorts/') === 0 || p.indexOf('/live/') === 0 || p.indexOf('/embed/') === 0) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function extractBestTitle() {
+    try {
+      var og = document.querySelector('meta[property="og:title"]');
+      if (og && og.content && og.content.trim()) return og.content.trim();
+      var mobileTitle = document.querySelector('h2.slim-video-information-title, .slim-video-metadata-title');
+      if (mobileTitle && mobileTitle.textContent && mobileTitle.textContent.trim()) return mobileTitle.textContent.trim();
+      var desktopTitle = document.querySelector('ytd-watch-metadata h1, h1.ytd-watch-metadata');
+      if (desktopTitle && desktopTitle.textContent && desktopTitle.textContent.trim()) return desktopTitle.textContent.trim();
+      var shortTitle = document.querySelector('ytm-reel-player-header-renderer .reel-player-header-title, .ReelPlayerHeaderRendererTitle');
+      if (shortTitle && shortTitle.textContent && shortTitle.textContent.trim()) return shortTitle.textContent.trim();
+    } catch (_) {}
+    return (document.title || '').trim();
+  }
+
+  function reportYouTubeNow() {
+    var href = window.location.href || '';
+    if (!isYouTubeVideoUrl(href)) return;
+    var title = extractBestTitle();
+    var key = href + '|' + title;
+    if (key === lastYtKey) return;
+    lastYtKey = key;
+    try {
+      if (window.GalaVideoSniffer && window.GalaVideoSniffer.onYouTubePageDetected) {
+        window.GalaVideoSniffer.onYouTubePageDetected(href, title);
+      }
+    } catch (_) {}
+  }
+
+  window.__galaReportYouTubeUrl = function() {
+    if (ytTimer) clearTimeout(ytTimer);
+    reportYouTubeNow();
+    ytTimer = setTimeout(reportYouTubeNow, 650);
+  };
+
+  if (!window.__galaHistoryPatched && window.history) {
+    window.__galaHistoryPatched = true;
+    var origPush = history.pushState;
+    if (typeof origPush === 'function') {
+      history.pushState = function() {
+        var r = origPush.apply(this, arguments);
+        window.__galaReportYouTubeUrl();
+        return r;
+      };
+    }
+    var origReplace = history.replaceState;
+    if (typeof origReplace === 'function') {
+      history.replaceState = function() {
+        var r = origReplace.apply(this, arguments);
+        window.__galaReportYouTubeUrl();
+        return r;
+      };
+    }
+  }
+
+  window.addEventListener('popstate', window.__galaReportYouTubeUrl, true);
+  window.addEventListener('hashchange', window.__galaReportYouTubeUrl, true);
+  document.addEventListener('yt-navigate-finish', window.__galaReportYouTubeUrl, true);
+  document.addEventListener('yt-page-data-updated', window.__galaReportYouTubeUrl, true);
+  window.__galaReportYouTubeUrl();
+
   function inspectElement(el) {
     if (!el || !el.tagName) return;
     var tag = el.tagName.toLowerCase();
@@ -104,6 +187,9 @@ object VideoSnifferBridge {
         }
       }
     }
+    if (isYouTubeVideoUrl(window.location.href)) {
+      window.__galaReportYouTubeUrl();
+    }
   });
   if (document.documentElement) {
     observer.observe(document.documentElement, {
@@ -128,12 +214,26 @@ object VideoSnifferBridge {
         defaultUserAgent: String?
     ): SniffedVideo? {
         val url = request.url?.toString() ?: return null
-        val ext = extractSupportedExtension(url) ?: return null
-
         val reqHeaders = request.requestHeaders ?: emptyMap()
         val referer = headerIgnoreCase(reqHeaders, "Referer") ?: pageUrl?.takeIf { BrowserSecurityHelper.isSafeHttpUrl(it) }
-        val origin = headerIgnoreCase(reqHeaders, "Origin") ?: deriveOrigin(pageUrl)
         val userAgent = headerIgnoreCase(reqHeaders, "User-Agent") ?: defaultUserAgent
+
+        // Capture YouTube watch/Shorts/youtu.be page requests or InnerTube player requests immediately
+        val ytUrlCandidate = when {
+            extractYouTubeVideoId(url) != null -> url
+            url.contains("/youtubei/v1/player", ignoreCase = true) && extractYouTubeVideoId(referer) != null -> referer
+            else -> null
+        }
+        if (ytUrlCandidate != null) {
+            return buildDetectedYouTubeVideo(
+                rawUrl = ytUrlCandidate,
+                pageTitle = pageTitle,
+                userAgent = userAgent
+            )
+        }
+
+        val ext = extractSupportedExtension(url) ?: return null
+        val origin = headerIgnoreCase(reqHeaders, "Origin") ?: deriveOrigin(pageUrl)
         val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
             ?.takeIf { it.isNotBlank() }
 
@@ -193,19 +293,82 @@ object VideoSnifferBridge {
         return map
     }
 
+    private val ytIdRegex = Regex("^[a-zA-Z0-9_-]{6,20}$")
+
+    fun extractYouTubeVideoId(rawUrl: String?): String? {
+        if (!BrowserSecurityHelper.isSafeHttpUrl(rawUrl)) return null
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return null
+        val path = uri.path.orEmpty()
+        val segments = uri.pathSegments.orEmpty()
+
+        val candidate = when {
+            host == "youtu.be" && segments.isNotEmpty() -> segments.first()
+            host == "youtube.com" || host == "m.youtube.com" || host == "music.youtube.com" -> when {
+                path.startsWith("/watch", ignoreCase = true) -> uri.getQueryParameter("v")
+                segments.size >= 2 && (
+                    segments[0].equals("shorts", ignoreCase = true) ||
+                        segments[0].equals("live", ignoreCase = true) ||
+                        segments[0].equals("embed", ignoreCase = true)
+                    ) -> segments[1]
+                else -> null
+            }
+            else -> null
+        }?.trim()
+
+        return candidate?.takeIf { ytIdRegex.matches(it) }
+    }
+
+    fun buildDetectedYouTubeVideo(
+        rawUrl: String?,
+        pageTitle: String?,
+        userAgent: String?
+    ): SniffedVideo? {
+        val videoId = extractYouTubeVideoId(rawUrl) ?: return null
+        val isShort = rawUrl.orEmpty().contains("/shorts/", ignoreCase = true)
+        val canonicalUrl = if (isShort) {
+            "https://www.youtube.com/shorts/$videoId"
+        } else {
+            "https://www.youtube.com/watch?v=$videoId"
+        }
+        val cleanedTitle = pageTitle.orEmpty()
+            .replace(Regex("""\s*-\s*(YouTube|m\.youtube\.com)\s*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .takeIf {
+                it.isNotBlank() &&
+                    !it.equals("YouTube", ignoreCase = true) &&
+                    !it.equals("m.youtube.com", ignoreCase = true)
+            }
+            ?: if (isShort) "YouTube Short ($videoId)" else "YouTube Video ($videoId)"
+
+        val cookie = runCatching { CookieManager.getInstance().getCookie(canonicalUrl) }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+
+        return SniffedVideo(
+            id = "YT_PAGE_$videoId",
+            url = canonicalUrl,
+            title = cleanedTitle.take(80),
+            extension = "mp4",
+            mimeHint = "video/mp4",
+            source = SniffSource.EXTRACTED,
+            referer = canonicalUrl,
+            origin = "https://www.youtube.com",
+            userAgent = userAgent,
+            cookie = cookie,
+            streamKindLabel = if (isShort) "YouTube Shorts" else "YouTube Video"
+        )
+    }
+
     fun isExtractablePageUrl(rawUrl: String?): Boolean {
         if (!BrowserSecurityHelper.isSafeHttpUrl(rawUrl)) return false
+        if (extractYouTubeVideoId(rawUrl) != null) return true
         val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
         val host = uri.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return false
         val path = uri.path?.lowercase(Locale.US).orEmpty()
-
-        val isYouTube = (host == "youtube.com" || host == "m.youtube.com" || host == "music.youtube.com") &&
-            (path.startsWith("/watch") || path.startsWith("/shorts/") || path.startsWith("/live/"))
-        val isYouTuBe = host == "youtu.be" && path.length > 1
         val isInstagram = (host == "instagram.com" || host == "m.instagram.com") &&
             (path.startsWith("/reel/") || path.startsWith("/reels/") || path.startsWith("/p/") || path.startsWith("/tv/"))
 
-        return isYouTube || isYouTuBe || isInstagram
+        return isInstagram
     }
 
     private fun extractSupportedExtension(url: String): String? {
@@ -312,7 +475,8 @@ object VideoSnifferBridge {
 class VideoSnifferJsBridge(
     private val onCandidateUrl: (String) -> Unit,
     private val onLongPressPayload: (String) -> Unit = {},
-    private val onPageScrolledCallback: () -> Unit = {}
+    private val onPageScrolledCallback: () -> Unit = {},
+    private val onYouTubePageCallback: (url: String, title: String) -> Unit = { _, _ -> }
 ) {
     @JavascriptInterface
     fun onMediaFound(rawUrl: String?) {
@@ -320,6 +484,14 @@ class VideoSnifferJsBridge(
         val trimmed = rawUrl.trim()
         if (!BrowserSecurityHelper.isSafeHttpUrl(trimmed)) return
         onCandidateUrl(trimmed)
+    }
+
+    @JavascriptInterface
+    fun onYouTubePageDetected(rawUrl: String?, rawTitle: String?) {
+        if (rawUrl.isNullOrBlank() || rawUrl.length > 4096) return
+        val trimmed = rawUrl.trim()
+        if (VideoSnifferBridge.extractYouTubeVideoId(trimmed) == null) return
+        onYouTubePageCallback(trimmed, rawTitle.orEmpty().trim().take(160))
     }
 
     @JavascriptInterface

@@ -564,7 +564,7 @@ fun AppUpdateDialog(
                                     }
                                 }
                                 Text(
-                                    text = "1. Save ${state.release.apkName} to Downloads (keeps it after uninstall).\n2. Back up playlists in Settings if needed.\n3. Uninstall v${BuildConfig.VERSION_NAME}, then open ${state.release.apkName} from Files.",
+                                    text = "1. Save ${state.release.apkName} to Downloads (keeps it after uninstall).\n2. Uninstall v${BuildConfig.VERSION_NAME}, then open ${state.release.apkName} from Files.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = atm.textSecondary
                                 )

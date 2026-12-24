@@ -70,6 +70,9 @@ data class YouTubeRelatedContent(
 
 sealed interface YouTubeApiResult<out T> {
     data class Success<T>(val data: T) : YouTubeApiResult<T>
-    data object MissingApiKey : YouTubeApiResult<Nothing>
-    data class Error(val message: String, val isQuotaExceeded: Boolean = false) : YouTubeApiResult<Nothing>
+    data class Error(
+        val message: String,
+        val isQuotaExceeded: Boolean = false,
+        val isLoginRequired: Boolean = false
+    ) : YouTubeApiResult<Nothing>
 }

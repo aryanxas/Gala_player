@@ -12,18 +12,15 @@ import com.example.data.preferences.AppPreferencesRepository
 import com.example.data.preferences.TrackOverridesStore
 import com.example.data.repository.GalaRepository
 import com.example.data.scanner.MediaStoreScanner
-import com.example.data.sync.DriveBackupManager
+import com.example.data.youtube.NewPipeYouTubeClient
 import com.example.feedback.BassHapticsEngine
 import com.example.feedback.UiFeedbackManager
 import com.example.playback.AudioEffectsController
 import com.example.playback.PcmVisualizerProcessor
 import com.example.playback.PlaybackControllerClient
-import com.example.data.youtube.YouTubeMusicRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
@@ -48,8 +45,6 @@ class GalaApplication : Application() {
         private set
     lateinit var playbackClient: PlaybackControllerClient
         private set
-    lateinit var driveBackupManager: DriveBackupManager
-        private set
     lateinit var uiFeedback: UiFeedbackManager
         private set
     lateinit var bassHapticsEngine: BassHapticsEngine
@@ -64,10 +59,10 @@ class GalaApplication : Application() {
         scanner = MediaStoreScanner(this)
         analyzer = OnDeviceAudioAnalyzer(this)
         repository = GalaRepository(this, database.galaDao(), scanner, analyzer)
+        NewPipeYouTubeClient.initialize(this)
         visualizerProcessor = PcmVisualizerProcessor()
         effectsController = AudioEffectsController()
         playbackClient = PlaybackControllerClient(this)
-        driveBackupManager = DriveBackupManager(this, database.galaDao(), preferences)
         uiFeedback = UiFeedbackManager(this)
         bassHapticsEngine = BassHapticsEngine(this, visualizerProcessor, uiFeedback)
         appScope.launch {
@@ -75,14 +70,6 @@ class GalaApplication : Application() {
                 uiFeedback.updatePreferences(prefs)
                 bassHapticsEngine.updatePreferences(prefs)
             }
-        }
-        appScope.launch {
-            preferences.preferences
-                .map { it.youtubeApiKey }
-                .distinctUntilChanged()
-                .collect { key ->
-                    YouTubeMusicRepository.setUserApiKeyOverride(key)
-                }
         }
     }
 

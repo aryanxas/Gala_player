@@ -37,10 +37,6 @@ data class GalaPreferences(
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatModeState = RepeatModeState.ALL,
     val lastPlayedFingerprint: String = "",
-    val autoBackupEnabled: Boolean = false,
-    val lastDriveBackupMs: Long = 0L,
-    val driveAccountEmail: String = "",
-    val driveBackupFileId: String = "",
     val scanFoldersCsv: String = "",
     val bundledMusicSeeded: Boolean = false,
     val browserDarkModeEnabled: Boolean = true,
@@ -50,7 +46,6 @@ data class GalaPreferences(
     val browserBrightness: Float = 1.0f,
     val browserSearchEngine: String = "https://www.google.com/search?q=",
     val browserDownloadThreads: Int = 8,
-    val youtubeApiKey: String = "",
     val updateRepoSlug: String = AppPreferencesRepository.DEFAULT_UPDATE_REPO_SLUG,
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
@@ -97,10 +92,6 @@ class AppPreferencesRepository(private val context: Context) {
         val SHUFFLE = booleanPreferencesKey("shuffle_enabled")
         val REPEAT = stringPreferencesKey("repeat_mode")
         val LAST_TRACK = stringPreferencesKey("last_played_fingerprint")
-        val AUTO_BACKUP = booleanPreferencesKey("auto_backup_enabled")
-        val LAST_DRIVE_BACKUP = longPreferencesKey("last_drive_backup_ms")
-        val DRIVE_EMAIL = stringPreferencesKey("drive_account_email")
-        val DRIVE_FILE_ID = stringPreferencesKey("drive_backup_file_id")
         val SCAN_FOLDERS = stringPreferencesKey("scan_folders_csv")
         val BUNDLED_MUSIC_SEEDED = booleanPreferencesKey("bundled_music_seeded")
         val BROWSER_DARK_MODE = booleanPreferencesKey("browser_dark_mode_enabled")
@@ -110,7 +101,6 @@ class AppPreferencesRepository(private val context: Context) {
         val BROWSER_BRIGHTNESS = floatPreferencesKey("browser_brightness")
         val BROWSER_SEARCH_ENGINE = stringPreferencesKey("browser_search_engine")
         val BROWSER_DOWNLOAD_THREADS = intPreferencesKey("browser_download_threads")
-        val YOUTUBE_API_KEY = stringPreferencesKey("youtube_api_key")
         val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check_ms")
@@ -160,10 +150,6 @@ class AppPreferencesRepository(private val context: Context) {
                 RepeatModeState.entries.firstOrNull { it.name == name }
             } ?: RepeatModeState.ALL,
             lastPlayedFingerprint = prefs[Keys.LAST_TRACK] ?: "",
-            autoBackupEnabled = prefs[Keys.AUTO_BACKUP] ?: false,
-            lastDriveBackupMs = prefs[Keys.LAST_DRIVE_BACKUP] ?: 0L,
-            driveAccountEmail = prefs[Keys.DRIVE_EMAIL] ?: "",
-            driveBackupFileId = prefs[Keys.DRIVE_FILE_ID] ?: "",
             scanFoldersCsv = prefs[Keys.SCAN_FOLDERS] ?: "",
             bundledMusicSeeded = prefs[Keys.BUNDLED_MUSIC_SEEDED] ?: false,
             browserDarkModeEnabled = prefs[Keys.BROWSER_DARK_MODE] ?: true,
@@ -173,7 +159,6 @@ class AppPreferencesRepository(private val context: Context) {
             browserBrightness = (prefs[Keys.BROWSER_BRIGHTNESS] ?: 1.0f).coerceIn(0.20f, 1.0f),
             browserSearchEngine = prefs[Keys.BROWSER_SEARCH_ENGINE] ?: "https://www.google.com/search?q=",
             browserDownloadThreads = (prefs[Keys.BROWSER_DOWNLOAD_THREADS] ?: 8).coerceIn(1, 16),
-            youtubeApiKey = prefs[Keys.YOUTUBE_API_KEY] ?: "",
             updateRepoSlug = DEFAULT_UPDATE_REPO_SLUG,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK] ?: 0L,
@@ -291,26 +276,6 @@ class AppPreferencesRepository(private val context: Context) {
         context.galaDataStore.edit { it[Keys.LAST_TRACK] = fingerprint }
     }
 
-    suspend fun setAutoBackupEnabled(enabled: Boolean) {
-        context.galaDataStore.edit { it[Keys.AUTO_BACKUP] = enabled }
-    }
-
-    suspend fun updateDriveSyncMeta(email: String, fileId: String, timestampMs: Long) {
-        context.galaDataStore.edit {
-            it[Keys.DRIVE_EMAIL] = email
-            it[Keys.DRIVE_FILE_ID] = fileId
-            it[Keys.LAST_DRIVE_BACKUP] = timestampMs
-        }
-    }
-
-    suspend fun clearDriveAccount() {
-        context.galaDataStore.edit {
-            it[Keys.DRIVE_EMAIL] = ""
-            it[Keys.DRIVE_FILE_ID] = ""
-            it[Keys.AUTO_BACKUP] = false
-        }
-    }
-
     suspend fun addScanFolderUri(uriString: String) {
         context.galaDataStore.edit { prefs ->
             val current = prefs[Keys.SCAN_FOLDERS]
@@ -352,10 +317,6 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setBrowserDownloadThreads(threads: Int) {
         context.galaDataStore.edit { it[Keys.BROWSER_DOWNLOAD_THREADS] = threads.coerceIn(1, 16) }
-    }
-
-    suspend fun setYoutubeApiKey(apiKey: String) {
-        context.galaDataStore.edit { it[Keys.YOUTUBE_API_KEY] = apiKey.trim() }
     }
 
     suspend fun setUpdateRepoSlug(slug: String) {

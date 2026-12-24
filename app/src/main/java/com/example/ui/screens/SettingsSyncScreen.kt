@@ -30,10 +30,6 @@ import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -46,7 +42,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -87,16 +82,11 @@ import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.activeOutline
 import com.example.ui.theme.isBorderless
 import com.example.ui.viewmodel.AppUpdateUiState
-import com.example.ui.viewmodel.DriveSyncUiState
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSyncScreen(
     preferences: GalaPreferences,
-    syncState: DriveSyncUiState,
     trackCount: Int,
     onSelectAtmosphere: (AtmosphereMode) -> Unit,
     onToggleDynamicArt: (Boolean) -> Unit,
@@ -104,14 +94,6 @@ fun SettingsSyncScreen(
     onToggleOfflineMode: (Boolean) -> Unit,
     onSelectVisualizerStyle: (VisualizerStyle) -> Unit,
     onResetStudio: () -> Unit,
-    onToggleAutoBackup: (Boolean) -> Unit,
-    onDriveBackup: () -> Unit,
-    onDriveRestorePreview: () -> Unit,
-    onDisconnectDrive: () -> Unit,
-    onExportLocalJson: () -> Unit,
-    onImportLocalJson: () -> Unit,
-    onConfirmRestore: () -> Unit,
-    onDismissRestore: () -> Unit,
     onScanDevice: () -> Unit,
     onImportFiles: () -> Unit,
     onReanalyzeAll: () -> Unit,
@@ -146,8 +128,9 @@ fun SettingsSyncScreen(
     onRemoveProtocol69Photo: (String) -> Unit = {},
     onClearProtocol69Photos: () -> Unit = {},
     onShuffleNextProtocol69: () -> Unit = {},
-    drivePackageName: String = "",
-    driveSha1Fingerprint: String = "",
+    isYouTubeSignedIn: Boolean = false,
+    onSignInToYouTube: () -> Unit = {},
+    onSignOutYouTube: () -> Unit = {},
     onBack: (() -> Unit)? = null,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -159,9 +142,6 @@ fun SettingsSyncScreen(
     val feedback = com.example.feedback.LocalUiFeedback.current
     var activeHelpTopic by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showHiddenTracksDialog by remember { mutableStateOf(false) }
-    val formattedLastSync = if (preferences.lastDriveBackupMs > 0L) {
-        SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(preferences.lastDriveBackupMs))
-    } else "Never"
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -648,115 +628,6 @@ fun SettingsSyncScreen(
             }
         }
 
-        // Offline Mode + Google Drive Backup Card
-        item {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = atm.surfaceCard,
-                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(animationSpec = GalaMotion.intSizeSpring())
-            ) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Icon(
-                            if (preferences.offlineMode) Icons.Rounded.CloudOff else Icons.Rounded.CloudDone,
-                            contentDescription = null,
-                            tint = if (preferences.offlineMode) atm.secondary else atm.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Google Drive Sync", style = MaterialTheme.typography.titleLarge, color = atm.textPrimary, modifier = Modifier.weight(1f))
-                        Text("Last: $formattedLastSync", style = MaterialTheme.typography.labelSmall, color = atm.textTertiary)
-                        HelpInfoButton(
-                            contentDescription = "About Google Drive Sync",
-                            testTag = "help_drive_sync",
-                            onClick = {
-                                val diag = if (drivePackageName.isNotBlank()) {
-                                    "\n\nOAuth setup:\nPackage: $drivePackageName\nSHA-1: $driveSha1Fingerprint"
-                                } else ""
-                                activeHelpTopic = "Google Drive Sync" to
-                                    ("Backs up playlists, custom EQ presets, synchronized .lrc lyrics, and BPM/energy tags to your Google Drive (gala_player_backup.json) using the drive.file permission. Audio files stay strictly on your device." + diag)
-                            }
-                        )
-                    }
-
-                    SettingsToggleRow(
-                        title = "Offline Mode",
-                        checked = preferences.offlineMode,
-                        onCheckedChange = onToggleOfflineMode
-                    )
-
-                    if (syncState.isBusy) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = atm.primary)
-                            Text(syncState.statusMessage ?: "Working…", style = MaterialTheme.typography.bodyMedium, color = atm.primary)
-                        }
-                    } else {
-                        syncState.statusMessage?.let { msg ->
-                            Text(msg, style = MaterialTheme.typography.bodyMedium, color = atm.primary)
-                        }
-                        syncState.errorMessage?.let { err ->
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(err, style = MaterialTheme.typography.bodyMedium, color = atm.secondary)
-                                if (drivePackageName.isNotBlank() && !err.contains(driveSha1Fingerprint)) {
-                                    Text(
-                                        "Package: $drivePackageName · SHA-1: $driveSha1Fingerprint",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = atm.textTertiary
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = onDriveBackup,
-                            enabled = !preferences.offlineMode && !syncState.isBusy,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("drive_backup_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = Color(0xFF04080C))
-                        ) {
-                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Backup", style = MaterialTheme.typography.labelLarge)
-                        }
-                        OutlinedButton(
-                            onClick = onDriveRestorePreview,
-                            enabled = !preferences.offlineMode && !syncState.isBusy,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("drive_restore_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, atm.hairline)
-                        ) {
-                            Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = atm.textPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Restore", style = MaterialTheme.typography.labelLarge, color = atm.textPrimary)
-                        }
-                    }
-
-                    if (preferences.driveAccountEmail.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text(preferences.driveAccountEmail, style = MaterialTheme.typography.labelSmall, color = atm.textSecondary, modifier = Modifier.weight(1f))
-                            TextButton(onClick = onDisconnectDrive) { Text("Disconnect", color = atm.secondary) }
-                        }
-                    }
-                    SettingsToggleRow(
-                        title = "Auto-backup when online",
-                        checked = preferences.autoBackupEnabled,
-                        onCheckedChange = onToggleAutoBackup
-                    )
-                }
-            }
-        }
-
         // Library Maintenance Card
         item {
             Surface(
@@ -778,10 +649,15 @@ fun SettingsSyncScreen(
                             testTag = "help_local_library",
                             onClick = {
                                 activeHelpTopic = "Local Library" to
-                                    "Pull down on Home or Library to spin the vinyl disc and scan device storage, or add audio files directly without broad storage permissions."
+                                    "Pull down on Home or Library to spin the vinyl disc and scan device storage, or add audio files directly without broad storage permissions. Offline Mode pauses online browser browsing, YouTube search, and automatic update checks."
                             }
                         )
                     }
+                    SettingsToggleRow(
+                        title = "Offline Mode",
+                        checked = preferences.offlineMode,
+                        onCheckedChange = onToggleOfflineMode
+                    )
                     OutlinedButton(
                         onClick = onImportFiles,
                         modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -809,6 +685,90 @@ fun SettingsSyncScreen(
                     }
                     TextButton(onClick = onReanalyzeAll, modifier = Modifier.fillMaxWidth()) {
                         Text("Re-analyze BPM & Energy for all tracks", color = atm.primary)
+                    }
+                }
+            }
+        }
+
+        // YouTube Playback Account Fallback Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = atm.surfaceCard,
+                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "YouTube Playback",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = atm.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        HelpInfoButton(
+                            contentDescription = "About YouTube Playback",
+                            testTag = "help_youtube_playback",
+                            onClick = {
+                                activeHelpTopic = "YouTube Playback" to
+                                    "Public songs play without signing in. If YouTube returns LOGIN_REQUIRED on a track, you can optionally sign in here to store encrypted .youtube.com cookies on this device and clear them anytime."
+                            }
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isYouTubeSignedIn) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = atm.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isYouTubeSignedIn) {
+                                "Signed in (session cookies stored encrypted on device)"
+                            } else {
+                                "Optional sign-in fallback for restricted tracks"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isYouTubeSignedIn) atm.primary else atm.textSecondary
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            feedback?.buttonTap()
+                            onSignInToYouTube()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isYouTubeSignedIn) atm.surfaceElevated else atm.primary,
+                            contentColor = if (isYouTubeSignedIn) atm.textPrimary else atm.onPrimary
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_yt_sign_in_btn")
+                    ) {
+                        Text(if (isYouTubeSignedIn) "Refresh YouTube Sign-In" else "Sign in to YouTube")
+                    }
+                    if (isYouTubeSignedIn) {
+                        OutlinedButton(
+                            onClick = {
+                                feedback?.buttonTap()
+                                onSignOutYouTube()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, atm.hairline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_yt_sign_out_btn")
+                        ) {
+                            Text("Sign out / Clear YouTube cookies", color = atm.secondary)
+                        }
                     }
                 }
             }
@@ -915,41 +875,6 @@ fun SettingsSyncScreen(
                 TextButton(onClick = { showHiddenTracksDialog = false }) {
                     Text("Done", color = atm.textPrimary)
                 }
-            }
-        )
-    }
-
-    syncState.pendingPreview?.let { preview ->
-        val dateStr = if (preview.exportedAtMs > 0L) {
-            SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()).format(Date(preview.exportedAtMs))
-        } else "Unknown date"
-        AlertDialog(
-            onDismissRequest = onDismissRestore,
-            containerColor = atm.surfaceElevated,
-            title = { Text("Restore Backup Preview", color = atm.textPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Snapshot from $dateStr", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
-                    Text("• ${preview.playlistsCount} playlists & smart mixes", style = MaterialTheme.typography.bodyLarge, color = atm.textPrimary)
-                    Text("• ${preview.lyricsCount} synchronized lyrics files", style = MaterialTheme.typography.bodyLarge, color = atm.textPrimary)
-                    Text("• ${preview.customEqPresetsCount} custom EQ presets", style = MaterialTheme.typography.bodyLarge, color = atm.textPrimary)
-                    Text("• ${preview.trackTagsCount} BPM / mood / play tags", style = MaterialTheme.typography.bodyLarge, color = atm.textPrimary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        "Existing local tracks are re-linked automatically by audio fingerprint.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = atm.textSecondary
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = onConfirmRestore,
-                    colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = Color(0xFF04080C))
-                ) { Text("Merge & Restore") }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissRestore) { Text("Cancel") }
             }
         )
     }

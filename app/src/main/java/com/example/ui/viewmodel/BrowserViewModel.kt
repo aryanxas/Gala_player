@@ -25,6 +25,10 @@ import com.example.data.local.BrowserDownloadEntity
 import com.example.data.local.BrowserHistoryEntity
 import com.example.data.local.BrowserShortcutEntity
 import com.example.data.preferences.GalaPreferences
+import com.example.data.youtube.NewPipeYouTubeClient
+import com.example.data.youtube.YouTubeApiResult
+import com.example.data.youtube.YouTubeMusicRepository
+import com.example.data.youtube.YouTubeTrack
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -192,6 +196,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _isParsingHls = MutableStateFlow<String?>(null)
     val isParsingHls: StateFlow<String?> = _isParsingHls.asStateFlow()
 
+    private val _downloadedSnifferIds = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedSnifferIds: StateFlow<Set<String>> = _downloadedSnifferIds.asStateFlow()
+
+    private val _probingSizeIds = MutableStateFlow<Set<String>>(emptySet())
+    val probingSizeIds: StateFlow<Set<String>> = _probingSizeIds.asStateFlow()
+
+    private val _resolvingPlayVideoId = MutableStateFlow<String?>(null)
+    val resolvingPlayVideoId: StateFlow<String?> = _resolvingPlayVideoId.asStateFlow()
+
+    private val _playingOnlineVideo = MutableStateFlow<SniffedVideo?>(null)
+    val playingOnlineVideo: StateFlow<SniffedVideo?> = _playingOnlineVideo.asStateFlow()
+
     private val _longPressPrompt = MutableStateFlow<LongPressPromptState>(LongPressPromptState.Hidden)
     val longPressPrompt: StateFlow<LongPressPromptState> = _longPressPrompt.asStateFlow()
 
@@ -199,6 +215,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var lastLongPressShownMs = 0L
 
     private val _lastRecordedByTab = mutableMapOf<String, String>()
+    private val inspectedNewPipeKeys = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
@@ -808,19 +825,193 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Video Sniffer & youtubedl-android ---
+    // --- Video Sniffer & NewPipeExtractor / youtubedl-android ---
+    fun onYouTubePageDetected(
+        tabId: String,
+        rawUrl: String,
+        rawTitle: String?,
+        userAgent: String?
+    ) {
+        val videoId = VideoSnifferBridge.extractYouTubeVideoId(rawUrl) ?: return
+        val detected = VideoSnifferBridge.buildDetectedYouTubeVideo(rawUrl, rawTitle, userAgent) ?: return
+
+        // Keep address bar & title synced during m.youtube.com SPA navigations
+        updateTab(tabId) { tab ->
+            val updatedUrl = if (tab.url != detected.url) detected.url else tab.url
+            val betterTitle = detected.title.takeIf {
+                it.isNotBlank() && !it.startsWith("YouTube Video (") && !it.startsWith("YouTube Short (")
+            }
+            tab.copy(
+                url = updatedUrl,
+                title = betterTitle ?: tab.title
+            )
+        }
+
+        // Upsert Detected Media (1) entry immediately with stable id YT_PAGE_<videoId>
+        _sniffedVideosByTab.update { map ->
+            val current = map[tabId].orEmpty()
+            val existingIdx = current.indexOfFirst { it.id == detected.id }
+            if (existingIdx >= 0) {
+                val existing = current[existingIdx]
+                val incomingIsRealTitle = !detected.title.startsWith("YouTube Video (") &&
+                    !detected.title.startsWith("YouTube Short (")
+                val existingIsFallback = existing.title.startsWith("YouTube Video (") ||
+                    existing.title.startsWith("YouTube Short (")
+                val nextTitle = if (incomingIsRealTitle && (existingIsFallback || existing.title != detected.title)) {
+                    detected.title
+                } else {
+                    existing.title
+                }
+                val updated = existing.copy(title = nextTitle, url = detected.url)
+                val list = current.toMutableList().apply { set(existingIdx, updated) }
+                map + (tabId to list)
+            } else {
+                val updated = (listOf(detected) + current).take(50)
+                map + (tabId to updated)
+            }
+        }
+
+        // Automatically enrich the entry with NewPipeExtractor direct stream info (once per tab/videoId)
+        val inspectKey = "$tabId:$videoId"
+        if (inspectedNewPipeKeys.add(inspectKey)) {
+            viewModelScope.launch {
+                val track = YouTubeTrack(
+                    videoId = videoId,
+                    title = detected.title,
+                    channelTitle = "",
+                    thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                )
+                when (val res = YouTubeMusicRepository.extractPlayableStreams(track, forceRefresh = false)) {
+                    is YouTubeApiResult.Success -> {
+                        val bestMuxed = res.data.videoCandidates.firstOrNull {
+                            it is NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo
+                        } as? NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo
+                        val bestAudio = res.data.audioCandidates.firstOrNull {
+                            it is NewPipeYouTubeClient.PlayableStreamCandidate.AudioOnly
+                        } as? NewPipeYouTubeClient.PlayableStreamCandidate.AudioOnly
+                        val resolvedStreamUrl = bestMuxed?.url ?: bestAudio?.url
+                        val qualityHint = bestMuxed?.label ?: bestAudio?.label
+                        if (resolvedStreamUrl != null) {
+                            _sniffedVideosByTab.update { map ->
+                                val list = map[tabId] ?: return@update map
+                                map + (
+                                    tabId to list.map { item ->
+                                        if (item.id == detected.id) {
+                                            item.copy(
+                                                streamUrl = resolvedStreamUrl,
+                                                resolution = qualityHint ?: item.resolution,
+                                                isAudioOnly = bestMuxed == null && bestAudio != null
+                                            )
+                                        } else item
+                                    }
+                                    )
+                            }
+                        }
+                    }
+                    is YouTubeApiResult.Error -> Unit
+                }
+            }
+        }
+    }
+
     fun onVideoSniffed(tabId: String, video: SniffedVideo) {
+        var added = false
         _sniffedVideosByTab.update { map ->
             val current = map[tabId].orEmpty()
             val alreadyExists = current.any {
-                it.url == video.url && it.formatId == video.formatId
+                (video.id.startsWith("YT_PAGE_") && it.id == video.id) ||
+                    (it.url == video.url && it.formatId == video.formatId)
             }
             if (alreadyExists) map
             else {
+                added = true
                 val updated = (listOf(video) + current).take(50)
                 map + (tabId to updated)
             }
         }
+        if (added && video.fileSizeBytes <= 0L && !video.extension.equals("m3u8", ignoreCase = true) && video.source != SniffSource.EXTRACTED) {
+            probeSniffedVideoSize(tabId, video)
+        }
+    }
+
+    private fun probeSniffedVideoSize(tabId: String, video: SniffedVideo) {
+        if (_probingSizeIds.value.contains(video.id)) return
+        _probingSizeIds.update { it + video.id }
+        viewModelScope.launch {
+            val len = runCatching {
+                multiThreadDownloader.probeContentLength(video.url, buildSnifferHeaders(video))
+            }.getOrDefault(-1L)
+            _probingSizeIds.update { it - video.id }
+            if (len > 0L) {
+                _sniffedVideosByTab.update { map ->
+                    val list = map[tabId] ?: return@update map
+                    map + (tabId to list.map { if (it.id == video.id) it.copy(fileSizeBytes = len) else it })
+                }
+            }
+        }
+    }
+
+    fun playSniffedVideoOnline(video: SniffedVideo) {
+        if (_resolvingPlayVideoId.value != null) return
+        val directUrl = video.streamUrl?.takeIf { BrowserSecurityHelper.isSafeHttpUrl(it) }
+        if (directUrl != null || (video.source != SniffSource.EXTRACTED && BrowserSecurityHelper.isSafeHttpUrl(video.url))) {
+            _playingOnlineVideo.value = if (directUrl != null) video else video.copy(streamUrl = video.url)
+            return
+        }
+        _resolvingPlayVideoId.value = video.id
+        viewModelScope.launch {
+            // Try fast NewPipeExtractor resolution first for YouTube video/Shorts entries
+            val ytId = VideoSnifferBridge.extractYouTubeVideoId(video.url)
+            if (ytId != null) {
+                val track = YouTubeTrack(
+                    videoId = ytId,
+                    title = video.title,
+                    channelTitle = "",
+                    thumbnailUrl = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
+                )
+                val npRes = YouTubeMusicRepository.extractPlayableStreams(track, forceRefresh = false)
+                if (npRes is YouTubeApiResult.Success) {
+                    val best = npRes.data.videoCandidates.firstOrNull {
+                        it is NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo
+                    } as? NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo
+                    val fallbackAudio = npRes.data.audioCandidates.firstOrNull {
+                        it is NewPipeYouTubeClient.PlayableStreamCandidate.AudioOnly
+                    } as? NewPipeYouTubeClient.PlayableStreamCandidate.AudioOnly
+                    val streamUrl = best?.url ?: fallbackAudio?.url
+                    if (!streamUrl.isNullOrBlank()) {
+                        _resolvingPlayVideoId.value = null
+                        val updated = video.copy(
+                            streamUrl = streamUrl,
+                            isAudioOnly = best == null && fallbackAudio != null
+                        )
+                        _sniffedVideosByTab.update { map ->
+                            map.mapValues { (_, list) ->
+                                list.map { if (it.id == video.id) updated else it }
+                            }
+                        }
+                        _playingOnlineVideo.value = updated
+                        return@launch
+                    }
+                }
+            }
+
+            val res = ytdlManager.resolvePlayableStreamUrl(video)
+            _resolvingPlayVideoId.value = null
+            res.onSuccess { resolvedUrl ->
+                _sniffedVideosByTab.update { map ->
+                    map.mapValues { (_, list) ->
+                        list.map { if (it.id == video.id) it.copy(streamUrl = resolvedUrl) else it }
+                    }
+                }
+                _playingOnlineVideo.value = video.copy(streamUrl = resolvedUrl)
+            }.onFailure { err ->
+                emitStatus(err.localizedMessage?.take(100) ?: "Could not start online playback")
+            }
+        }
+    }
+
+    fun dismissOnlinePlayer() {
+        _playingOnlineVideo.value = null
     }
 
     fun clearSniffedVideosForActiveTab() {
@@ -1072,6 +1263,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _snifferDownloadProgress.update { it - video.id }
 
             result.onSuccess { info ->
+                _downloadedSnifferIds.update { it + video.id }
                 browserDao.updateDownloadStatus(
                     id = rowId,
                     status = "COMPLETED",
@@ -1180,6 +1372,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _snifferDownloadProgress.update { it - video.id }
 
             result.onSuccess { info ->
+                _downloadedSnifferIds.update { it + video.id }
                 browserDao.updateDownloadStatus(
                     id = rowId,
                     status = "COMPLETED",

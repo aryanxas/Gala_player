@@ -64,8 +64,9 @@ android {
     }
   }
   compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    isCoreLibraryDesugaringEnabled = true
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
   }
   buildFeatures {
     compose = true
@@ -164,7 +165,7 @@ dependencies {
   implementation(libs.androidx.media3.session)
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.palette.ktx)
-  implementation(libs.play.services.auth)
+  // implementation(libs.play.services.auth)
   implementation(libs.kotlinx.coroutines.guava)
   implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
@@ -186,6 +187,8 @@ dependencies {
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
+  coreLibraryDesugaring(libs.desugar.jdk.libs.nio)
+  implementation(libs.newpipe.extractor)
   implementation(libs.youtubedl.android)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
