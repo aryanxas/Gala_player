@@ -32,12 +32,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +63,96 @@ import com.example.ui.theme.isBorderless
 import com.example.ui.theme.trackBackground
 
 private const val YOUTUBE_SIGN_IN_URL = "https://accounts.google.com/ServiceLogin?service=youtube"
+
+/**
+ * Optional one-time prompt shown after splash on first launch so users can sign in to YouTube
+ * upfront and avoid bot-check ("Sign in to confirm you're not a bot") interruptions later.
+ * Users can skip anytime and keep using local music or sign in later from the player.
+ */
+@Composable
+fun YouTubeFirstLaunchPromptDialog(
+    onSignInNow: () -> Unit,
+    onSkip: () -> Unit
+) {
+    val atm = LocalGalaAtmosphere.current
+    Dialog(
+        onDismissRequest = onSkip,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("yt_first_launch_signin_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            color = atm.surfaceCard,
+            border = if (atm.isBorderless) null else BorderStroke(0.9.dp, atm.hairline)
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = atm.primary.copy(alpha = 0.16f),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = atm.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "Sign in to YouTube?",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = atm.textPrimary
+                )
+                Text(
+                    text = "Signing in once helps unlock songs that show a bot check and keeps both native and web playback working smoothly. Your cookies stay encrypted on this device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = atm.textSecondary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onSignInNow,
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = atm.primary,
+                        contentColor = atm.backgroundBase
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("yt_first_launch_signin_button")
+                ) {
+                    Text(
+                        text = "Sign in now",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+                TextButton(
+                    onClick = onSkip,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("yt_first_launch_skip_button")
+                ) {
+                    Text(
+                        text = "Skip for now",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = atm.textSecondary
+                    )
+                }
+            }
+        }
+    }
+}
 
 /**
  * Clean modal WebView allowing optional YouTube sign-in when YouTube returns LOGIN_REQUIRED.
@@ -86,7 +179,11 @@ fun YouTubeSignInDialog(
         val cm = CookieManager.getInstance()
         val wwwCookies = cm.getCookie("https://www.youtube.com").orEmpty()
         val mobileCookies = cm.getCookie("https://m.youtube.com").orEmpty()
-        val merged = YouTubeSessionStore.mergeCookieHeaders(wwwCookies, mobileCookies)
+        val musicCookies = cm.getCookie("https://music.youtube.com").orEmpty()
+        val rootCookies = cm.getCookie("https://youtube.com").orEmpty()
+        var merged = YouTubeSessionStore.mergeCookieHeaders(wwwCookies, mobileCookies)
+        merged = YouTubeSessionStore.mergeCookieHeaders(merged, musicCookies)
+        merged = YouTubeSessionStore.mergeCookieHeaders(merged, rootCookies)
         if (YouTubeSessionStore.hasAuthCookie(merged)) {
             captured = true
             runCatching { cm.flush() }
@@ -246,6 +343,12 @@ fun YouTubeSignInDialog(
                                     tryCaptureYouTubeCookies(url)
                                 }
 
+                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                    val host = runCatching { Uri.parse(url.orEmpty()).host }.getOrNull()
+                                    if (!host.isNullOrBlank()) currentHost = host
+                                    tryCaptureYouTubeCookies(url)
+                                }
+
                                 override fun onRenderProcessGone(
                                     view: WebView?,
                                     detail: RenderProcessGoneDetail?
@@ -275,14 +378,15 @@ fun YouTubeSignInDialog(
             webViewRef = null
             if (wv != null) {
                 runCatching {
+                    wv.onPause()
                     wv.stopLoading()
                     wv.webViewClient = WebViewClient()
                     wv.webChromeClient = null
                     wv.removeAllViews()
                 }
-                Handler(Looper.getMainLooper()).post {
+                Handler(Looper.getMainLooper()).postDelayed({
                     runCatching { wv.destroy() }
-                }
+                }, 350L)
             }
         }
     }

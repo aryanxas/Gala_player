@@ -37,6 +37,7 @@ object YouTubeSessionStore {
     private const val KEY_PO_TOKEN = "enc_yt_po_token"
     private const val KEY_PO_VIDEO_ID = "enc_yt_po_video_id"
     private const val KEY_PO_TIMESTAMP = "yt_po_timestamp_ms"
+    private const val KEY_FIRST_LAUNCH_PROMPT_SEEN = "yt_first_launch_prompt_seen"
     private const val GCM_TAG_BITS = 128
     private const val GCM_IV_BYTES = 12
     private const val PO_TOKEN_TTL_MS = 6 * 60 * 60 * 1000L // 6 hours
@@ -98,7 +99,40 @@ object YouTubeSessionStore {
         return parseCookieMap(cookieHeader).keys.any { it in AUTH_COOKIE_NAMES }
     }
 
-    fun getCookieHeader(): String? = cachedCookies?.takeIf { it.isNotBlank() }
+    fun getCookieHeader(): String? = getLiveYouTubeCookies() ?: cachedCookies?.takeIf { it.isNotBlank() }
+
+    /**
+     * Reads live session cookies directly from Android's WebView CookieManager across YouTube
+     * domains and merges them with the encrypted in-memory cache so NewPipeExtractor always
+     * receives freshly issued or redirected auth cookies.
+     */
+    fun getLiveYouTubeCookies(): String? {
+        val cmCookies = runCatching {
+            val cm = CookieManager.getInstance()
+            val urls = listOf(
+                "https://www.youtube.com",
+                "https://m.youtube.com",
+                "https://music.youtube.com",
+                "https://youtube.com"
+            )
+            var merged = ""
+            for (u in urls) {
+                val c = cm.getCookie(u).orEmpty()
+                if (c.isNotBlank()) {
+                    merged = mergeCookieHeaders(merged, c)
+                }
+            }
+            merged
+        }.getOrDefault("")
+
+        val stored = cachedCookies.orEmpty()
+        val combined = mergeCookieHeaders(stored, cmCookies)
+        if (combined.isBlank()) return null
+        if (cmCookies.isNotBlank() && hasAuthCookie(combined) && combined != stored) {
+            saveCookies(combined)
+        }
+        return combined
+    }
 
     fun getSapisid(): String? {
         val raw = cachedCookies ?: return null
@@ -116,9 +150,21 @@ object YouTubeSessionStore {
             _isSignedIn.value = true
             val encrypted = encrypt(normalized)
             if (encrypted != null) {
-                prefs?.edit()?.putString(KEY_COOKIES, encrypted)?.apply()
+                prefs?.edit()
+                    ?.putString(KEY_COOKIES, encrypted)
+                    ?.putBoolean(KEY_FIRST_LAUNCH_PROMPT_SEEN, true)
+                    ?.apply()
+            } else {
+                prefs?.edit()?.putBoolean(KEY_FIRST_LAUNCH_PROMPT_SEEN, true)?.apply()
             }
         }
+    }
+
+    fun hasSeenFirstLaunchSignInPrompt(): Boolean =
+        prefs?.getBoolean(KEY_FIRST_LAUNCH_PROMPT_SEEN, false) ?: false
+
+    fun markFirstLaunchSignInPromptSeen() {
+        prefs?.edit()?.putBoolean(KEY_FIRST_LAUNCH_PROMPT_SEEN, true)?.apply()
     }
 
     fun clearCookiesAndSession() {

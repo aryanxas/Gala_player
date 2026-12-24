@@ -2,152 +2,217 @@ package com.example.data.youtube
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
-import android.os.HandlerThread
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
 /**
- * A single, long-lived, off-screen WebView reused for all background YouTube work
- * (token extraction, opportunistic poToken warmup, etc.) across the whole app.
+ * Single long-lived off-screen WebView pool reused by all background YouTube token work.
+ * Eliminates per-call WebView create/destroy churn that causes Chromium renderer crashes
+ * (`aw_browser_terminator.cc(154)`, code -1) on low-memory/cloud emulators.
  *
- * This is the single most effective mitigation for the
- * `aw_browser_terminator.cc(154) Renderer process crash detected (code -1)` errors
- * seen on low-memory / cloud Android emulators. The root cause there is creating and
- * destroying many WebViews in rapid succession (BrowserScreen, YouTubeSignInDialog,
- * the old per-call PoToken WebView, HybridYouTubeWebPlayer). Each create/destroy churns
- * the shared Chromium renderer pool and, under memory pressure, the renderer process dies
- * with code -1 and takes down every other WebView in the process.
- *
- * Reusing ONE WebView for off-screen work (and never blocking the UI thread on it)
- * removes that churn. The pool:
- *   - lives on its own [HandlerThread] (never the main looper),
- *   - recreates itself via [WebViewClient.onRenderProcessGone] returning true (so a
- *     renderer death is contained and the app keeps running),
- *   - is cleared (about:blank) between jobs instead of destroyed.
+ * Important Android constraint: WebView MUST be created and accessed on the Main Looper
+ * (calling it from a background HandlerThread triggers `WrongThreadException` on modern
+ * WebView builds). Callers invoke these suspend APIs off the main thread while operations
+ * are serialized via [poolMutex] and posted asynchronously to [mainHandler].
  */
 internal object GalaWebViewPool {
 
-    @Volatile
-    private var thread: HandlerThread? = null
+    private const val MAX_RENDERER_DEATHS = 3
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val poolMutex = Mutex()
+    private val rendererDeaths = AtomicInteger(0)
 
     @Volatile
-    private var handler: Handler? = null
+    private var appContext: Context? = null
 
     @Volatile
     private var webView: WebView? = null
 
     @Volatile
-    private var destroyed = false
+    private var isDisabledForSession = false
 
-    @Synchronized
+    @Volatile
+    private var activeLoadContinuation: CancellableContinuation<Boolean>? = null
+
     fun init(context: Context) {
-        if (handler != null || destroyed) return
-        val appContext = context.applicationContext
-        val t = HandlerThread("GalaWebViewPool").apply { start() }
-        thread = t
-        handler = Handler(t.looper)
-        handler?.post { createWebView(appContext) }
+        appContext = context.applicationContext
     }
+
+    fun isAvailable(): Boolean = !isDisabledForSession && appContext != null
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createWebView(appContext: Context) {
-        if (destroyed) return
-        val wv = runCatching { WebView(appContext) }.getOrNull() ?: return
-        with(wv.settings) {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            loadsImagesAutomatically = false
-            blockNetworkImage = true
-            allowFileAccess = false
-            allowContentAccess = false
-            javaScriptCanOpenWindowsAutomatically = false
-            mediaPlaybackRequiresUserGesture = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            val ua = userAgentString
-            if (ua.contains("; wv")) userAgentString = ua.replace("; wv", "")
-        }
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.setAcceptCookie(true)
-            cm.setAcceptThirdPartyCookies(wv, false)
-        }
-        wv.webViewClient = object : WebViewClient() {
-            override fun onRenderProcessGone(
-                view: WebView?,
-                detail: RenderProcessGoneDetail?
-            ): Boolean {
-                // Contain the crash: drop the dead WebView and rebuild on the pool thread.
-                webView = null
-                handler?.post { createWebView(appContext) }
-                return true
-            }
-        }
-        webView = wv
-        wv.loadUrl("about:blank")
-    }
+    private fun ensureWebViewOnMain(): WebView? {
+        if (isDisabledForSession) return null
+        webView?.let { return it }
+        val ctx = appContext ?: return null
 
-    /**
-     * Loads [url] in the shared WebView, replacing any previous page.
-     * Safe to call from any thread; the work is dispatched to the pool thread.
-     */
-    fun loadUrl(url: String) {
-        handler?.post {
-            webView?.apply {
-                stopLoading()
-                loadUrl(url)
-            }
-        }
-    }
-
-    /**
-     * Runs [javaScript] in the shared WebView and resumes with the evaluated result,
-     * or null on error / timeout. Never blocks the calling thread.
-     */
-    suspend fun evaluateJs(javaScript: String, timeoutMs: Long = 9_000L): String? {
-        val h = handler ?: return null
-        return try {
-            withTimeout(timeoutMs) {
-                suspendCancellableCoroutine { cont: CancellableContinuation<String?> ->
-                    h.post {
-                        val wv = webView
-                        if (wv == null) {
-                            cont.resume(null)
-                            return@post
-                        }
-                        wv.evaluateJavascript(javaScript) { result -> cont.resume(result) }
+        return runCatching {
+            WebView(ctx).apply {
+                with(settings) {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    loadsImagesAutomatically = false
+                    blockNetworkImage = true
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    javaScriptCanOpenWindowsAutomatically = false
+                    mediaPlaybackRequiresUserGesture = true
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                    val ua = userAgentString
+                    if (ua.contains("; wv")) {
+                        userAgentString = ua.replace("; wv", "")
                     }
-                    cont.invokeOnCancellation {
-                        // evaluateJavascript cannot be cancelled mid-flight; the result is ignored.
+                }
+
+                runCatching {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(this, false)
+                }
+
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val uri = request?.url ?: return true
+                        if (!uri.scheme.equals("https", ignoreCase = true)) return true
+                        return !YouTubeSessionStore.isYouTubeHost(uri.host)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        val host = runCatching { Uri.parse(url.orEmpty()).host }.getOrNull()
+                        if (YouTubeSessionStore.isYouTubeHost(host)) {
+                            activeLoadContinuation?.takeIf { it.isActive }?.resume(true)
+                            activeLoadContinuation = null
+                        }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        activeLoadContinuation?.takeIf { it.isActive }?.resume(false)
+                        activeLoadContinuation = null
+                        destroyWebViewOnMain(view)
+                        if (rendererDeaths.incrementAndGet() >= MAX_RENDERER_DEATHS) {
+                            isDisabledForSession = true
+                        }
+                        return true
+                    }
+                }
+                webView = this
+            }
+        }.getOrNull()
+    }
+
+    suspend fun loadUrl(url: String, timeoutMs: Long = 8_000L): Boolean =
+        withContext(Dispatchers.Default) {
+            if (!isAvailable()) return@withContext false
+            poolMutex.withLock {
+                withTimeoutOrNull(timeoutMs) {
+                    suspendCancellableCoroutine { cont ->
+                        mainHandler.post {
+                            val wv = ensureWebViewOnMain()
+                            if (wv == null) {
+                                if (cont.isActive) cont.resume(false)
+                                return@post
+                            }
+                            activeLoadContinuation?.takeIf { it.isActive }?.resume(false)
+                            activeLoadContinuation = cont
+                            cont.invokeOnCancellation {
+                                if (activeLoadContinuation === cont) {
+                                    activeLoadContinuation = null
+                                }
+                            }
+                            runCatching {
+                                wv.stopLoading()
+                                wv.loadUrl(url)
+                            }.onFailure {
+                                activeLoadContinuation = null
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        }
+                    }
+                } ?: false
+            }
+        }
+
+    suspend fun evaluateJs(script: String, timeoutMs: Long = 4_000L): String? =
+        withContext(Dispatchers.Default) {
+            if (!isAvailable()) return@withContext null
+            poolMutex.withLock {
+                withTimeoutOrNull(timeoutMs) {
+                    suspendCancellableCoroutine { cont ->
+                        mainHandler.post {
+                            val wv = webView ?: run {
+                                if (cont.isActive) cont.resume(null)
+                                return@post
+                            }
+                            runCatching {
+                                wv.evaluateJavascript(script) { raw ->
+                                    if (cont.isActive) cont.resume(raw)
+                                }
+                            }.onFailure {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        }
                     }
                 }
             }
-        } catch (_: Throwable) {
-            null
+        }
+
+    fun clear() {
+        mainHandler.post {
+            webView?.let { wv ->
+                runCatching {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                }
+            }
         }
     }
 
-    /** Clears the current page so a stale document cannot leak cookies/state into the next job. */
-    fun clear() {
-        handler?.post { webView?.loadUrl("about:blank") }
+    fun release() {
+        mainHandler.post {
+            activeLoadContinuation?.takeIf { it.isActive }?.resume(false)
+            activeLoadContinuation = null
+            destroyWebViewOnMain(webView)
+        }
     }
 
-    @Synchronized
-    fun release() {
-        destroyed = true
-        handler?.post {
-            runCatching { webView?.destroy() }
+    private fun destroyWebViewOnMain(target: WebView?) {
+        if (target == null) return
+        if (webView === target) {
             webView = null
         }
-        thread?.quitSafely()
-        thread = null
-        handler = null
+        runCatching {
+            target.onPause()
+            target.stopLoading()
+            target.webViewClient = WebViewClient()
+            target.webChromeClient = null
+            target.removeAllViews()
+        }
+        mainHandler.postDelayed({
+            runCatching { target.destroy() }
+        }, 350L)
     }
 }

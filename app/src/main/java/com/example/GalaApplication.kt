@@ -12,6 +12,7 @@ import com.example.data.preferences.AppPreferencesRepository
 import com.example.data.preferences.TrackOverridesStore
 import com.example.data.repository.GalaRepository
 import com.example.data.scanner.MediaStoreScanner
+import com.example.browser.YoutubeDlInitializer
 import com.example.data.youtube.GalaWebViewPool
 import com.example.data.youtube.NewPipeYouTubeClient
 import com.example.data.youtube.YouTubeMusicRepository
@@ -65,6 +66,7 @@ class GalaApplication : Application() {
         YouTubeMusicRepository.init(this)
         // Single, reused off-screen WebView for token extraction (kills renderer churn).
         GalaWebViewPool.init(this)
+        YoutubeDlInitializer.preWarmOnIdle(this, appScope)
         visualizerProcessor = PcmVisualizerProcessor()
         effectsController = AudioEffectsController()
         playbackClient = PlaybackControllerClient(this)

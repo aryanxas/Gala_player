@@ -24,14 +24,8 @@ data class DownloadedMediaResult(
 
 class YoutubeDlDownloadManager(private val context: Context) {
 
-    @Volatile
-    private var initialized = false
-
-    private suspend fun ensureInitialized(): Result<Unit> = withContext(Dispatchers.IO) {
-        YoutubeDlInitializer.ensureInitialized(context).also { result ->
-            if (result.isSuccess) initialized = true
-        }
-    }
+    private suspend fun ensureInitialized(): Result<Unit> =
+        YoutubeDlInitializer.ensureInitialized(context)
 
     /**
      * Extracts available video/audio formats for a supported page URL (e.g. YouTube/Instagram)

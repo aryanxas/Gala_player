@@ -4,21 +4,33 @@ import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,58 +50,70 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
-import androidx.compose.material.icons.automirrored.rounded.VolumeDown
-import androidx.compose.material.icons.automirrored.rounded.VolumeMute
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import com.example.data.youtube.YouTubeMusicRepository
@@ -101,24 +126,30 @@ import com.example.playback.rememberStudioVisualizerFrame
 import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.isBorderless
 import com.example.ui.theme.trackBackground
+import com.example.ui.viewmodel.WebPlayerCommand
 import com.example.ui.viewmodel.YouTubeRelatedState
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 
 private enum class YouTubeOverlayTab(val label: String) {
     RELATED("Related"),
     QUEUE("Queue")
 }
 
-private val INLINE_VISUALIZER_STYLES = listOf(
+private val ONLINE_VISUALIZER_STYLES = listOf(
+    VisualizerStyle.HALO,
     VisualizerStyle.BARS,
     VisualizerStyle.WAVE,
     VisualizerStyle.HORIZON
 )
 
 /**
- * Native Media3 / ExoPlayer YouTube player overlay backed by NewPipeExtractor direct streams.
- * Eliminates iframe "Playback restricted" errors and routes audio through Gala's shared
- * PCM visualizer processor and Equalizer/BassBoost/Virtualizer session.
+ * Native Media3 / ExoPlayer YouTube player overlay styled to match Gala's matte obsidian
+ * NowPlayingSheet — circular glowing artwork with Radial Halo visualizer, crisp metadata pills,
+ * thin GalaSlider seek bar, 68dp cyan play/pause control, floating visualizer picker, and a
+ * clean Related/Queue bottom sheet.
  */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun YouTubePlayerHost(
     currentTrack: YouTubeTrack?,
@@ -162,6 +193,13 @@ fun YouTubePlayerHost(
     onClearQueue: () -> Unit,
     onRetryPlayback: () -> Unit,
     onSignInToYouTube: () -> Unit = {},
+    useWebFallback: Boolean = false,
+    webPlayerCommands: SharedFlow<WebPlayerCommand> = remember { MutableSharedFlow() },
+    onWebPlayerReady: () -> Unit = {},
+    onWebPlayerStateChanged: (isPlaying: Boolean, isBuffering: Boolean, isEnded: Boolean) -> Unit = { _, _, _ -> },
+    onWebPlayerProgress: (posSec: Float, durSec: Float) -> Unit = { _, _ -> },
+    onWebPlayerFatalError: (String) -> Unit = {},
+    onWebRendererExhausted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (currentTrack == null) return
@@ -169,15 +207,20 @@ fun YouTubePlayerHost(
     val atm = LocalGalaAtmosphere.current
     val uriHandler = LocalUriHandler.current
 
-    BackHandler(enabled = isExpanded) {
-        onCollapse()
-    }
-
+    var showVisualizerList by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(YouTubeOverlayTab.RELATED) }
     var isSeeking by remember { mutableStateOf(false) }
     var seekDraft by remember { mutableFloatStateOf(0f) }
-    var vizStyleIndex by remember { mutableIntStateOf(0) }
-    val activeVizStyle = INLINE_VISUALIZER_STYLES[vizStyleIndex % INLINE_VISUALIZER_STYLES.size]
+    var activeVizStyle by remember { mutableStateOf(VisualizerStyle.HALO) }
+
+    BackHandler(enabled = isExpanded) {
+        when {
+            showQueueSheet -> showQueueSheet = false
+            showVisualizerList -> showVisualizerList = false
+            else -> onCollapse()
+        }
+    }
 
     val syncedVizFrame by rememberStudioVisualizerFrame(
         liveFrame = visualizerFrame,
@@ -188,213 +231,316 @@ fun YouTubePlayerHost(
     val safeDuration = durationSec.coerceAtLeast(1f)
     val displayPos = if (isSeeking) seekDraft else positionSec.coerceIn(0f, safeDuration)
     val progressFraction = (displayPos / safeDuration).coerceIn(0f, 1f)
-    val statusBadge = remember(activeQualityLabel, audioSessionId) {
-        val base = activeQualityLabel.ifBlank { "Native Audio" }
-        if (audioSessionId > 0) "$base · EQ Synced" else base
-    }
+    val viewsText = remember(currentTrack.viewCount) { YouTubeMusicRepository.formatViews(currentTrack.viewCount) }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        // Fullscreen / Expanded Native Player Sheet
+    val ambientAlpha = (0.14f + syncedVizFrame.beatPulse * 0.14f).coerceIn(0.10f, 0.30f)
+    val density = LocalDensity.current
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    var webSlotOrigin by remember { mutableStateOf(Offset.Zero) }
+    var webSlotSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords -> rootOrigin = coords.positionInRoot() }
+    ) {
+        // Fullscreen / Expanded Native Player Sheet matching NowPlayingSheet
         AnimatedVisibility(
             visible = isExpanded,
             enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(atm.backgroundBase)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                atm.primary.copy(alpha = ambientAlpha),
+                                Color.Transparent
+                            ),
+                            radius = 900f
+                        )
+                    )
                     .windowInsetsPadding(WindowInsets.statusBars)
                     .windowInsetsPadding(WindowInsets.navigationBars)
             ) {
-                // Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onCollapse,
-                        modifier = Modifier.testTag("yt_player_collapse_button")
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Header matching NowPlayingSheet: [Collapse] [Audio | Video pill] [Open] [Close]
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Minimize player",
-                            tint = atm.textPrimary
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = if (isVideoMode) "Native Video Stream" else "Native Audio Stream",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = atm.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${currentIndex.coerceAtLeast(0) + 1} of ${queue.size.coerceAtLeast(1)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = atm.textTertiary
-                        )
-                    }
-                    IconButton(
-                        onClick = onCloseAndClear,
-                        modifier = Modifier.testTag("yt_player_close_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close player",
-                            tint = atm.textSecondary
-                        )
-                    }
-                }
+                        IconButton(
+                            onClick = onCollapse,
+                            modifier = Modifier.testTag("yt_player_collapse_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Minimize player",
+                                tint = atm.textPrimary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
 
-                // Native Media3 Playback Card (Error / Video TextureView / Audio + Live Visualizer)
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = atm.surfaceCard,
-                    border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                ) {
-                    when {
-                        embedError != null -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (useWebFallback) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = atm.surfaceCard,
+                                    border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(72.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(atm.surfaceElevated),
-                                        contentAlignment = Alignment.Center
+                                    Row(
+                                        modifier = Modifier.padding(3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (currentTrack.thumbnailUrl.isNotBlank()) {
-                                            AsyncImage(
-                                                model = currentTrack.thumbnailUrl,
-                                                contentDescription = currentTrack.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.MusicNote,
-                                                contentDescription = null,
-                                                tint = atm.primary,
-                                                modifier = Modifier.size(28.dp)
+                                        HeaderModeSegment(
+                                            label = "Web",
+                                            selected = true,
+                                            onClick = {},
+                                            testTag = "yt_mode_web_pill"
+                                        )
+                                        HeaderModeSegment(
+                                            label = "Native",
+                                            selected = false,
+                                            onClick = onRetryPlayback,
+                                            testTag = "yt_retry_native_pill"
+                                        )
+                                        if (!isYouTubeSignedIn) {
+                                            HeaderModeSegment(
+                                                label = "Sign in",
+                                                selected = false,
+                                                onClick = onSignInToYouTube,
+                                                testTag = "yt_header_signin_pill"
                                             )
                                         }
                                     }
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                }
+                            } else if (hasVideoStream) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = atm.surfaceCard,
+                                    border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ErrorOutline,
-                                                contentDescription = null,
-                                                tint = atm.secondary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = if (isLoginRequiredError) {
-                                                    "Stream unavailable / Sign in required"
-                                                } else {
-                                                    "Stream unavailable"
-                                                },
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = atm.textPrimary
-                                            )
-                                        }
-                                        Text(
-                                            text = embedError,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = atm.textSecondary
+                                        HeaderModeSegment(
+                                            label = "Audio",
+                                            selected = !isVideoMode,
+                                            onClick = { if (isVideoMode) onToggleVideoMode() },
+                                            testTag = "yt_mode_audio_pill"
+                                        )
+                                        HeaderModeSegment(
+                                            label = "Video",
+                                            selected = isVideoMode,
+                                            onClick = { if (!isVideoMode) onToggleVideoMode() },
+                                            testTag = "yt_video_mode_toggle"
                                         )
                                     }
                                 }
-                                if (isLoginRequiredError || !isYouTubeSignedIn) {
-                                    Button(
-                                        onClick = onSignInToYouTube,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = atm.primary,
-                                            contentColor = atm.onPrimary
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("yt_sign_in_button")
-                                    ) {
-                                        Text("Sign in to YouTube")
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = onRetryPlayback,
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isLoginRequiredError || !isYouTubeSignedIn) atm.surfaceElevated else atm.primary,
-                                            contentColor = if (isLoginRequiredError || !isYouTubeSignedIn) atm.textPrimary else atm.onPrimary
-                                        ),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("yt_retry_playback_button")
-                                    ) {
-                                        Text("Retry")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { runCatching { uriHandler.openUri(currentTrack.watchUrl) } },
-                                        border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            containerColor = if (atm.isBorderless) atm.surfaceElevated else Color.Transparent,
-                                            contentColor = atm.textPrimary
-                                        ),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("yt_error_open_youtube_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Open YouTube")
-                                    }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = atm.surfaceCard,
+                                    border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline)
+                                ) {
+                                    Text(
+                                        text = "Online Stream",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = atm.primary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                    )
                                 }
                             }
                         }
 
-                        isVideoMode && nativePlayer != null -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                        IconButton(
+                            onClick = { runCatching { uriHandler.openUri(currentTrack.watchUrl) } },
+                            modifier = Modifier.testTag("yt_open_external_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = "Open on YouTube",
+                                tint = atm.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onCloseAndClear,
+                            modifier = Modifier.testTag("yt_player_close_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close player",
+                                tint = atm.textSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    // Centerpiece: Error card / Native Video TextureView / Circular Halo Artwork + Visualizer
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        when {
+                            embedError != null -> {
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = atm.surfaceCard,
+                                    border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(96.dp)
+                                                .clip(CircleShape)
+                                                .background(atm.surfaceElevated),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (currentTrack.thumbnailUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = currentTrack.thumbnailUrl,
+                                                    contentDescription = currentTrack.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = atm.primary,
+                                                    modifier = Modifier.size(34.dp)
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = 0.48f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ErrorOutline,
+                                                    contentDescription = null,
+                                                    tint = atm.secondary,
+                                                    modifier = Modifier.size(30.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = if (isLoginRequiredError) {
+                                                "Stream unavailable / Sign in required"
+                                            } else {
+                                                "Stream unavailable"
+                                            },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = atm.textPrimary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            text = embedError,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = atm.textSecondary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        if (isLoginRequiredError || !isYouTubeSignedIn) {
+                                            Button(
+                                                onClick = onSignInToYouTube,
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = atm.primary,
+                                                    contentColor = atm.onPrimary
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("yt_sign_in_button")
+                                            ) {
+                                                Text("Sign in to YouTube")
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Button(
+                                                onClick = onRetryPlayback,
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (isLoginRequiredError || !isYouTubeSignedIn) atm.surfaceElevated else atm.primary,
+                                                    contentColor = if (isLoginRequiredError || !isYouTubeSignedIn) atm.textPrimary else atm.onPrimary
+                                                ),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("yt_retry_playback_button")
+                                            ) {
+                                                Text("Retry")
+                                            }
+                                            OutlinedButton(
+                                                onClick = { runCatching { uriHandler.openUri(currentTrack.watchUrl) } },
+                                                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    containerColor = if (atm.isBorderless) atm.surfaceElevated else Color.Transparent,
+                                                    contentColor = atm.textPrimary
+                                                ),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("yt_error_open_youtube_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Open YouTube")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            useWebFallback -> {
+                                // Empty placeholder whose exact bounds host the persistent HybridYouTubeWebPlayer
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(16f / 9f)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color.Black),
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(Color.Black)
+                                        .border(1.dp, atm.primary.copy(alpha = 0.4f), RoundedCornerShape(22.dp))
+                                        .onGloballyPositioned { coords ->
+                                            webSlotOrigin = coords.positionInRoot() - rootOrigin
+                                            webSlotSize = coords.size
+                                        }
+                                )
+                            }
+
+                            isVideoMode && nativePlayer != null -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .background(Color.Black)
+                                        .border(1.dp, atm.primary.copy(alpha = 0.35f), RoundedCornerShape(22.dp)),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     NativeVideoSurface(
@@ -405,44 +551,67 @@ fun YouTubePlayerHost(
                                         CircularProgressIndicator(
                                             color = atm.primary,
                                             strokeWidth = 2.5.dp,
-                                            modifier = Modifier.size(32.dp)
-                                        )
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    StreamModeBadge(label = statusBadge)
-                                    if (hasVideoStream) {
-                                        AudioVideoToggleChip(
-                                            isVideoMode = true,
-                                            onClick = onToggleVideoMode
+                                            modifier = Modifier.size(34.dp)
                                         )
                                     }
                                 }
                             }
-                        }
 
-                        else -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            else -> {
+                                val discScale by animateFloatAsState(
+                                    targetValue = if (isPlaying) 1f + syncedVizFrame.beatPulse * 0.032f else 1f,
+                                    animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                                    label = "ytDiscScale"
+                                )
+                                val cycleViz: () -> Unit = {
+                                    val idx = ONLINE_VISUALIZER_STYLES.indexOf(activeVizStyle)
+                                    activeVizStyle = ONLINE_VISUALIZER_STYLES[(idx + 1) % ONLINE_VISUALIZER_STYLES.size]
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(292.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = cycleViz)
+                                        .testTag("yt_live_visualizer"),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    // Crisp album/video artwork
+                                    if (activeVizStyle == VisualizerStyle.HALO) {
+                                        BeatVisualizer(
+                                            frame = syncedVizFrame,
+                                            style = VisualizerStyle.HALO,
+                                            isPlaying = isPlaying,
+                                            bounce = 1.25f,
+                                            glowIntensity = 1.15f,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(214.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.radialGradient(
+                                                        listOf(
+                                                            atm.primary.copy(alpha = 0.24f),
+                                                            Color.Transparent
+                                                        )
+                                                    )
+                                                )
+                                        )
+                                    }
+
+                                    // Circular Artwork Disc matching NowPlayingSheet
                                     Box(
                                         modifier = Modifier
-                                            .size(104.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(atm.surfaceElevated),
+                                            .size(196.dp)
+                                            .graphicsLayer {
+                                                scaleX = discScale
+                                                scaleY = discScale
+                                            }
+                                            .clip(CircleShape)
+                                            .background(atm.surfaceElevated)
+                                            .border(1.5.dp, atm.primary.copy(alpha = 0.55f), CircleShape),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         if (currentTrack.thumbnailUrl.isNotBlank()) {
@@ -457,361 +626,375 @@ fun YouTubePlayerHost(
                                                 imageVector = Icons.Rounded.MusicNote,
                                                 contentDescription = null,
                                                 tint = atm.primary,
-                                                modifier = Modifier.size(36.dp)
+                                                modifier = Modifier.size(52.dp)
                                             )
-                                        }
-                                        if (isBuffering) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(Color.Black.copy(alpha = 0.45f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                CircularProgressIndicator(
-                                                    color = atm.primary,
-                                                    strokeWidth = 2.5.dp,
-                                                    modifier = Modifier.size(28.dp)
-                                                )
-                                            }
                                         }
                                     }
 
-                                    // Live PCM-synced Beat Visualizer (tappable to cycle style)
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(104.dp)
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(
-                                                Brush.verticalGradient(
-                                                    listOf(
-                                                        atm.backgroundBase,
-                                                        atm.surfaceElevated.copy(alpha = 0.72f)
-                                                    )
-                                                )
-                                            )
-                                            .clickable {
-                                                vizStyleIndex = (vizStyleIndex + 1) % INLINE_VISUALIZER_STYLES.size
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 10.dp)
-                                            .testTag("yt_live_visualizer"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        BeatVisualizer(
-                                            frame = syncedVizFrame,
-                                            style = activeVizStyle,
-                                            isPlaying = isPlaying,
-                                            bounce = 1.25f,
-                                            glowIntensity = 1.15f,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        Text(
-                                            text = activeVizStyle.displayName,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = atm.textTertiary,
-                                            modifier = Modifier.align(Alignment.TopEnd)
+                                    if (isBuffering) {
+                                        CircularProgressIndicator(
+                                            color = atm.primary,
+                                            strokeWidth = 2.5.dp,
+                                            modifier = Modifier.size(212.dp)
                                         )
                                     }
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                AnimatedVisibility(
+                                    visible = activeVizStyle != VisualizerStyle.HALO,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut()
                                 ) {
-                                    StreamModeBadge(label = statusBadge)
-                                    if (hasVideoStream) {
-                                        AudioVideoToggleChip(
-                                            isVideoMode = false,
-                                            onClick = onToggleVideoMode
+                                    BeatVisualizer(
+                                        frame = syncedVizFrame,
+                                        style = activeVizStyle,
+                                        isPlaying = isPlaying,
+                                        bounce = 1.25f,
+                                        glowIntensity = 1.1f,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(64.dp)
+                                            .clickable(onClick = cycleViz)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Metadata Block (left-aligned, matching NowPlayingSheet)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = currentTrack.title,
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = atm.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = currentTrack.channelTitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = atm.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                StreamInfoPill(
+                                    text = activeQualityLabel.ifBlank { "Native Audio" },
+                                    highlight = true
+                                )
+                                if (audioSessionId > 0) {
+                                    StreamInfoPill(text = "EQ Synced", highlight = true)
+                                }
+                                if (viewsText.isNotBlank()) {
+                                    StreamInfoPill(text = viewsText, highlight = false)
+                                }
+                                if (queue.size > 1) {
+                                    StreamInfoPill(
+                                        text = "${currentIndex.coerceAtLeast(0) + 1} of ${queue.size}",
+                                        highlight = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom Playback Footer matching NowPlayingSheet
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 22.dp, vertical = 10.dp)
+                        ) {
+                            GalaSlider(
+                                value = progressFraction,
+                                onValueChange = { frac ->
+                                    isSeeking = true
+                                    seekDraft = frac * safeDuration
+                                },
+                                onValueChangeFinished = {
+                                    isSeeking = false
+                                    onSeek(seekDraft)
+                                },
+                                activeColor = atm.primary,
+                                inactiveColor = atm.surfaceElevated,
+                                modifier = Modifier.testTag("yt_seek_slider")
+                            )
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = YouTubeMusicRepository.formatDuration((displayPos * 1000f).toLong()).ifBlank { "0:00" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = atm.textSecondary
+                                )
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    text = YouTubeMusicRepository.formatDuration((safeDuration * 1000f).toLong()).ifBlank { "0:00" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = atm.textSecondary
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            // Transport Controls matching NowPlayingSheet
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = onToggleShuffle,
+                                    modifier = Modifier.testTag("yt_shuffle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shuffle,
+                                        contentDescription = "Shuffle queue",
+                                        tint = if (shuffleEnabled) atm.primary else atm.textSecondary,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onPrevious,
+                                    modifier = Modifier.testTag("yt_prev_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SkipPrevious,
+                                        contentDescription = "Previous song",
+                                        tint = atm.textPrimary,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                                val playScale by animateFloatAsState(
+                                    targetValue = if (isPlaying) 1f + syncedVizFrame.beatPulse * 0.04f else 1f,
+                                    animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
+                                    label = "ytPlayBtnScale"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .graphicsLayer {
+                                            scaleX = playScale
+                                            scaleY = playScale
+                                        }
+                                        .clip(CircleShape)
+                                        .background(atm.primary)
+                                        .clickable(onClick = onPlayPause)
+                                        .testTag("yt_play_pause_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isBuffering && embedError == null) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(28.dp),
+                                            strokeWidth = 2.6.dp,
+                                            color = Color(0xFF04080C)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (isPlaying) "Pause" else "Play",
+                                            tint = Color(0xFF04080C),
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = onNext,
+                                    modifier = Modifier.testTag("yt_next_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SkipNext,
+                                        contentDescription = "Next song",
+                                        tint = atm.textPrimary,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onCycleRepeat,
+                                    modifier = Modifier.testTag("yt_repeat_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (repeatMode == YouTubeRepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                        contentDescription = "Repeat mode",
+                                        tint = if (repeatMode != YouTubeRepeatMode.OFF) atm.primary else atm.textSecondary,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Bottom Dock matching NowPlayingSheet: [Visualizer Pill] | [Queue & Related Pill]
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (showVisualizerList) atm.primary.copy(alpha = 0.20f) else atm.surfaceCard,
+                                    border = BorderStroke(
+                                        0.8.dp,
+                                        if (showVisualizerList) atm.primary else atm.hairline
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { showVisualizerList = !showVisualizerList }
+                                        .testTag("yt_visualizer_picker_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.GraphicEq,
+                                            contentDescription = null,
+                                            tint = atm.primary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = activeVizStyle.displayName.substringBefore(' '),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = atm.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Icon(
+                                            imageVector = if (showVisualizerList) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                                            contentDescription = "Toggle visualizer list",
+                                            tint = atm.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (showQueueSheet) atm.primary else atm.surfaceCard,
+                                    border = BorderStroke(
+                                        0.8.dp,
+                                        if (showQueueSheet) atm.primary else atm.hairline
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable {
+                                            showVisualizerList = false
+                                            showQueueSheet = true
+                                        }
+                                        .testTag("yt_queue_bottom_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.QueueMusic,
+                                            contentDescription = "Open Related and Queue",
+                                            tint = if (showQueueSheet) Color(0xFF04080C) else atm.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (queue.isNotEmpty()) "Queue · ${queue.size}" else "Related",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (showQueueSheet) Color(0xFF04080C) else atm.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
                             }
                         }
-                    }
-                }
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Title / Artist / External Link
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = currentTrack.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = atm.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = currentTrack.channelTitle,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = atm.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(
-                        onClick = { runCatching { uriHandler.openUri(currentTrack.watchUrl) } },
-                        modifier = Modifier.testTag("yt_open_external_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                            contentDescription = "Open on YouTube",
-                            tint = atm.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                // Seek bar
-                Column(modifier = Modifier.padding(horizontal = 18.dp)) {
-                    Slider(
-                        value = displayPos,
-                        onValueChange = {
-                            isSeeking = true
-                            seekDraft = it
-                        },
-                        onValueChangeFinished = {
-                            isSeeking = false
-                            onSeek(seekDraft)
-                        },
-                        valueRange = 0f..safeDuration,
-                        colors = SliderDefaults.colors(
-                            thumbColor = atm.primary,
-                            activeTrackColor = atm.primary,
-                            inactiveTrackColor = atm.trackBackground
-                        ),
-                        modifier = Modifier.testTag("yt_seek_slider")
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = YouTubeMusicRepository.formatDuration((displayPos * 1000f).toLong()).ifBlank { "0:00" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = atm.textTertiary
-                        )
-                        Text(
-                            text = YouTubeMusicRepository.formatDuration((safeDuration * 1000f).toLong()).ifBlank { "0:00" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = atm.textTertiary
-                        )
-                    }
-                }
-
-                // Transport Controls
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = onToggleShuffle,
-                        modifier = Modifier.testTag("yt_shuffle_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = "Shuffle queue",
-                            tint = if (shuffleEnabled) atm.primary else atm.textSecondary
-                        )
-                    }
-                    IconButton(
-                        onClick = onPrevious,
-                        modifier = Modifier.testTag("yt_prev_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Previous song",
-                            tint = atm.textPrimary,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = atm.primary,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onPlayPause)
-                            .testTag("yt_play_pause_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (isBuffering && embedError == null) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.5.dp,
-                                    color = atm.onPrimary
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (isPlaying) "Pause" else "Play",
-                                    tint = atm.onPrimary,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                        }
-                    }
-                    IconButton(
-                        onClick = onNext,
-                        modifier = Modifier.testTag("yt_next_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Next song",
-                            tint = atm.textPrimary,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onCycleRepeat,
-                        modifier = Modifier.testTag("yt_repeat_button")
-                    ) {
-                        Icon(
-                            imageVector = if (repeatMode == YouTubeRepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                            contentDescription = "Repeat mode",
-                            tint = if (repeatMode != YouTubeRepeatMode.OFF) atm.primary else atm.textSecondary
-                        )
-                    }
-                }
-
-                // Compact Volume Row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = { onVolumeChange(if (volume > 0) 0 else 100) },
-                        modifier = Modifier.testTag("yt_mute_button")
-                    ) {
-                        Icon(
-                            imageVector = when {
-                                volume == 0 -> Icons.AutoMirrored.Rounded.VolumeMute
-                                volume < 50 -> Icons.AutoMirrored.Rounded.VolumeDown
-                                else -> Icons.AutoMirrored.Rounded.VolumeUp
-                            },
-                            contentDescription = "Volume toggle",
-                            tint = atm.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Slider(
-                        value = volume.toFloat(),
-                        onValueChange = { onVolumeChange(it.toInt()) },
-                        valueRange = 0f..100f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = atm.primary,
-                            activeTrackColor = atm.primary.copy(alpha = 0.85f),
-                            inactiveTrackColor = atm.trackBackground
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "$volume%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = atm.textTertiary,
-                        modifier = Modifier.width(36.dp),
-                        textAlign = TextAlign.End
-                    )
-                }
-
-                // Related | Queue Tabs
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    YouTubeOverlayTab.entries.forEach { tab ->
-                        val selected = activeTab == tab
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (selected) atm.primary.copy(alpha = 0.18f) else atm.surfaceCard,
-                            border = if (atm.isBorderless) null else BorderStroke(
-                                0.7.dp,
-                                if (selected) atm.primary.copy(alpha = 0.55f) else atm.hairline
-                            ),
+                        // Floating Visualizer List Popover anchored directly above the bottom dock
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showVisualizerList,
+                            enter = fadeIn(tween(150)) + scaleIn(
+                                initialScale = 0.90f,
+                                transformOrigin = TransformOrigin(0.30f, 1f),
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                            ) + slideInVertically(initialOffsetY = { it / 3 }),
+                            exit = fadeOut(tween(120)) + scaleOut(
+                                targetScale = 0.92f,
+                                transformOrigin = TransformOrigin(0.30f, 1f)
+                            ) + slideOutVertically(targetOffsetY = { it / 3 }),
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(50))
-                                .clickable { activeTab = tab }
-                                .testTag("yt_tab_${tab.name.lowercase()}")
+                                .align(Alignment.BottomStart)
+                                .padding(start = 22.dp, bottom = 64.dp)
+                                .zIndex(20f)
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 16.dp)
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = atm.surfaceElevated,
+                                border = BorderStroke(1.dp, atm.primary.copy(alpha = 0.48f)),
+                                shadowElevation = 16.dp,
+                                modifier = Modifier.widthIn(min = 200.dp, max = 240.dp)
                             ) {
-                                Text(
-                                    text = if (tab == YouTubeOverlayTab.QUEUE) "Queue (${queue.size})" else tab.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) atm.primary else atm.textSecondary,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    if (activeTab == YouTubeOverlayTab.QUEUE && queue.isNotEmpty()) {
-                        TextButton(
-                            onClick = onClearQueue,
-                            modifier = Modifier.testTag("yt_clear_queue_button")
-                        ) {
-                            Icon(Icons.Rounded.DeleteSweep, null, tint = atm.secondary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Clear", color = atm.secondary)
-                        }
-                    }
-                }
-
-                AnimatedContent(
-                    targetState = activeTab,
-                    label = "ytSheetTabContent",
-                    modifier = Modifier.weight(1f)
-                ) { tab ->
-                    when (tab) {
-                        YouTubeOverlayTab.RELATED -> {
-                            RelatedSongsList(
-                                relatedState = relatedState,
-                                currentVideoId = currentTrack.videoId,
-                                isPlaying = isPlaying,
-                                onPlayNow = onPlayTrackNow,
-                                onPlayNext = onPlayNext,
-                                onAddToQueue = onAddToQueue,
-                                onOpenPlaylist = { playlist ->
-                                    runCatching { uriHandler.openUri(playlist.playlistUrl) }
-                                }
-                            )
-                        }
-                        YouTubeOverlayTab.QUEUE -> {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                itemsIndexed(queue, key = { idx, t -> "${t.videoId}_$idx" }) { idx, item ->
-                                    YouTubeResultRow(
-                                        track = item,
-                                        isCurrent = idx == currentIndex,
-                                        isPlaying = isPlaying && idx == currentIndex,
-                                        onPlayNow = { onJumpToQueueIndex(idx) },
-                                        onPlayNext = { onPlayNext(item) },
-                                        onAddToQueue = { onAddToQueue(item) },
-                                        trailingRemove = { onRemoveFromQueue(idx) }
+                                Column(modifier = Modifier.padding(vertical = 6.dp, horizontal = 6.dp)) {
+                                    Text(
+                                        text = "VISUALIZER",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            letterSpacing = 1.2.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = atm.primary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                     )
+                                    ONLINE_VISUALIZER_STYLES.forEach { style ->
+                                        val selected = style == activeVizStyle
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(
+                                                    if (selected) atm.primary.copy(alpha = 0.16f) else Color.Transparent
+                                                )
+                                                .clickable {
+                                                    activeVizStyle = style
+                                                    showVisualizerList = false
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                                .testTag("yt_visualizer_option_${style.name.lowercase()}"),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.GraphicEq,
+                                                contentDescription = null,
+                                                tint = if (selected) atm.primary else atm.textSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = style.displayName,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = if (selected) atm.primary else atm.textPrimary,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = atm.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -820,7 +1003,123 @@ fun YouTubePlayerHost(
             }
         }
 
-        // Docked Mini-Player Bar (pure artwork + live visualizer indicator; no hidden WebView)
+        // Clean ModalBottomSheet for Related Songs & Queue (keeps the main player uncluttered)
+        if (isExpanded && showQueueSheet) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showQueueSheet = false },
+                sheetState = sheetState,
+                containerColor = atm.surfaceElevated,
+                contentColor = atm.textPrimary
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.76f)
+                        .navigationBarBottomPadding()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        YouTubeOverlayTab.entries.forEach { tab ->
+                            val selected = activeTab == tab
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) atm.primary.copy(alpha = 0.20f) else atm.surfaceCard,
+                                border = if (atm.isBorderless) null else BorderStroke(
+                                    0.7.dp,
+                                    if (selected) atm.primary.copy(alpha = 0.6f) else atm.hairline
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { activeTab = tab }
+                                    .testTag("yt_tab_${tab.name.lowercase()}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 18.dp)
+                                ) {
+                                    Text(
+                                        text = if (tab == YouTubeOverlayTab.QUEUE) "Queue (${queue.size})" else tab.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) atm.primary else atm.textSecondary,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (activeTab == YouTubeOverlayTab.QUEUE && queue.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    showQueueSheet = false
+                                    onClearQueue()
+                                },
+                                modifier = Modifier.testTag("yt_clear_queue_button")
+                            ) {
+                                Icon(Icons.Rounded.DeleteSweep, null, tint = atm.secondary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Clear", color = atm.secondary)
+                            }
+                        }
+                    }
+
+                    AnimatedContent(
+                        targetState = activeTab,
+                        label = "ytSheetTabContent",
+                        modifier = Modifier.weight(1f)
+                    ) { tab ->
+                        when (tab) {
+                            YouTubeOverlayTab.RELATED -> {
+                                RelatedSongsList(
+                                    relatedState = relatedState,
+                                    currentVideoId = currentTrack.videoId,
+                                    isPlaying = isPlaying,
+                                    onPlayNow = { track, list ->
+                                        showQueueSheet = false
+                                        onPlayTrackNow(track, list)
+                                    },
+                                    onPlayNext = onPlayNext,
+                                    onAddToQueue = onAddToQueue,
+                                    onOpenPlaylist = { playlist ->
+                                        runCatching { uriHandler.openUri(playlist.playlistUrl) }
+                                    }
+                                )
+                            }
+                            YouTubeOverlayTab.QUEUE -> {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    itemsIndexed(queue, key = { idx, t -> "${t.videoId}_$idx" }) { idx, item ->
+                                        YouTubeResultRow(
+                                            track = item,
+                                            isCurrent = idx == currentIndex,
+                                            isPlaying = isPlaying && idx == currentIndex,
+                                            onPlayNow = {
+                                                showQueueSheet = false
+                                                onJumpToQueueIndex(idx)
+                                            },
+                                            onPlayNext = { onPlayNext(item) },
+                                            onAddToQueue = { onAddToQueue(item) },
+                                            trailingRemove = { onRemoveFromQueue(idx) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Docked Mini-Player Bar (artwork + live visualizer indicator + spinner when buffering)
         AnimatedVisibility(
             visible = !isExpanded,
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -896,12 +1195,6 @@ fun YouTubePlayerHost(
                                             .height(14.dp)
                                     )
                                 }
-                            } else if (isBuffering) {
-                                CircularProgressIndicator(
-                                    color = atm.primary,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
-                                )
                             }
                         }
                         Spacer(modifier = Modifier.width(10.dp))
@@ -924,20 +1217,28 @@ fun YouTubePlayerHost(
                                     }
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = atm.primary,
+                                color = if (embedError != null) atm.secondary else atm.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         IconButton(
-                            onClick = onPlayPause,
+                            onClick = if (embedError != null) onRetryPlayback else onPlayPause,
                             modifier = Modifier.testTag("yt_mini_play_pause")
                         ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = atm.textPrimary
-                            )
+                            if (isBuffering && embedError == null) {
+                                CircularProgressIndicator(
+                                    color = atm.primary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = atm.textPrimary
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onNext,
@@ -964,6 +1265,96 @@ fun YouTubePlayerHost(
                 }
             }
         }
+
+        // Persistent Hybrid WebView Player (overlays exact 16:9 slot when expanded; stays alive offscreen when minimized)
+        if (useWebFallback) {
+            val showInSlot = isExpanded && !showQueueSheet && !showVisualizerList && webSlotSize.width > 0 && webSlotSize.height > 0
+            val slotModifier = if (showInSlot) {
+                val wDp = with(density) { webSlotSize.width.toDp() }
+                val hDp = with(density) { webSlotSize.height.toDp() }
+                Modifier
+                    .graphicsLayer {
+                        translationX = webSlotOrigin.x
+                        translationY = webSlotOrigin.y
+                    }
+                    .size(wDp, hDp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .zIndex(10f)
+            } else {
+                Modifier
+                    .size(1.dp)
+                    .alpha(0f)
+            }
+            HybridYouTubeWebPlayer(
+                videoId = currentTrack.videoId,
+                initialVolume = volume,
+                commands = webPlayerCommands,
+                onReady = onWebPlayerReady,
+                onStateChanged = onWebPlayerStateChanged,
+                onProgress = onWebPlayerProgress,
+                onFatalError = onWebPlayerFatalError,
+                onRendererExhausted = onWebRendererExhausted,
+                modifier = slotModifier
+            )
+        }
+    }
+}
+
+@Composable
+private fun Modifier.navigationBarBottomPadding(): Modifier =
+    this.windowInsetsPadding(WindowInsets.navigationBars)
+
+@Composable
+private fun HeaderModeSegment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val atm = LocalGalaAtmosphere.current
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (selected) atm.primary else Color.Transparent,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            ),
+            color = if (selected) Color(0xFF04080C) else atm.textSecondary,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 7.dp)
+        )
+    }
+}
+
+@Composable
+private fun StreamInfoPill(
+    text: String,
+    highlight: Boolean
+) {
+    val atm = LocalGalaAtmosphere.current
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (highlight) atm.primary.copy(alpha = 0.14f) else atm.surfaceCard,
+        border = BorderStroke(
+            0.7.dp,
+            if (highlight) atm.primary.copy(alpha = 0.42f) else atm.hairline
+        )
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Medium
+            ),
+            color = if (highlight) atm.primary else atm.textSecondary,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
     }
 }
 
@@ -1000,78 +1391,6 @@ private fun NativeVideoSurface(
         },
         modifier = modifier
     )
-}
-
-@Composable
-private fun StreamModeBadge(
-    label: String,
-    modifier: Modifier = Modifier
-) {
-    val atm = LocalGalaAtmosphere.current
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(50))
-            .background(atm.primary.copy(alpha = 0.12f))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.GraphicEq,
-            contentDescription = null,
-            tint = atm.primary,
-            modifier = Modifier.size(14.dp)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = atm.primary,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun AudioVideoToggleChip(
-    isVideoMode: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val atm = LocalGalaAtmosphere.current
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = if (isVideoMode) atm.primary.copy(alpha = 0.2f) else atm.surfaceElevated,
-        border = if (atm.isBorderless) null else BorderStroke(
-            0.8.dp,
-            if (isVideoMode) atm.primary.copy(alpha = 0.6f) else atm.hairline
-        ),
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick)
-            .testTag("yt_video_mode_toggle")
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = if (isVideoMode) Icons.Rounded.MusicNote else Icons.Rounded.Videocam,
-                contentDescription = null,
-                tint = if (isVideoMode) atm.primary else atm.textPrimary,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = if (isVideoMode) "Audio" else "Video",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isVideoMode) atm.primary else atm.textPrimary,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-    }
 }
 
 @Composable

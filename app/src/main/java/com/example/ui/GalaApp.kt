@@ -141,6 +141,8 @@ import com.example.feedback.LocalUiFeedback
 import com.example.ui.components.LocalThemeRippleController
 import com.example.ui.components.ThemeEnergyBackdropCanvas
 import com.example.ui.components.ThemeEnergyWaveOverlay
+import com.example.data.youtube.YouTubeSessionStore
+import com.example.ui.components.YouTubeFirstLaunchPromptDialog
 import com.example.ui.components.YouTubePlayerHost
 import com.example.ui.components.YouTubeSignInDialog
 import com.example.ui.components.rememberThemeRippleController
@@ -222,6 +224,7 @@ fun GalaApp(
     var askedPermissionOnce by rememberSaveable { mutableStateOf(false) }
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
+    var showFirstLaunchSignInPrompt by rememberSaveable { mutableStateOf(false) }
     var destination by rememberSaveable { mutableStateOf(GalaDestination.HOME) }
     var showStudioOverlay by rememberSaveable { mutableStateOf(false) }
     var browserChromeHidden by remember { mutableStateOf(false) }
@@ -264,6 +267,7 @@ fun GalaApp(
     val ytHasVideoStream by youtubeViewModel.hasVideoStream.collectAsStateWithLifecycle()
     val ytQualityLabel by youtubeViewModel.activeQualityLabel.collectAsStateWithLifecycle()
     val ytNativePlayer by youtubeViewModel.nativePlayer.collectAsStateWithLifecycle()
+    val ytUseWebFallback by youtubeViewModel.useWebFallback.collectAsStateWithLifecycle()
     val ytPreviewState by youtubeViewModel.previewState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -372,6 +376,12 @@ fun GalaApp(
             } else if (!askedPermissionOnce) {
                 askedPermissionOnce = true
                 audioPermissionLauncher.launch(audioPermission)
+            }
+            if (!preferences.offlineMode && !ytIsSignedIn && !YouTubeSessionStore.hasSeenFirstLaunchSignInPrompt()) {
+                delay(650L)
+                if (!ytIsSignedIn && !YouTubeSessionStore.hasSeenFirstLaunchSignInPrompt()) {
+                    showFirstLaunchSignInPrompt = true
+                }
             }
         }
     }
@@ -1410,9 +1420,30 @@ fun GalaApp(
                         onRemoveFromQueue = youtubeViewModel::removeFromQueue,
                         onClearQueue = youtubeViewModel::clearQueue,
                         onRetryPlayback = youtubeViewModel::retryPlayback,
-                        onSignInToYouTube = youtubeViewModel::openSignInDialog
+                        onSignInToYouTube = youtubeViewModel::openSignInDialog,
+                        useWebFallback = ytUseWebFallback,
+                        webPlayerCommands = youtubeViewModel.webPlayerCommand,
+                        onWebPlayerReady = youtubeViewModel::onWebPlayerReady,
+                        onWebPlayerStateChanged = youtubeViewModel::onWebPlayerStateChanged,
+                        onWebPlayerProgress = youtubeViewModel::onWebPlayerProgress,
+                        onWebPlayerFatalError = youtubeViewModel::onWebPlayerFatalError,
+                        onWebRendererExhausted = youtubeViewModel::onWebRendererExhausted
                     )
                 }
+            }
+
+            if (showFirstLaunchSignInPrompt) {
+                YouTubeFirstLaunchPromptDialog(
+                    onSignInNow = {
+                        YouTubeSessionStore.markFirstLaunchSignInPromptSeen()
+                        showFirstLaunchSignInPrompt = false
+                        youtubeViewModel.openSignInDialog()
+                    },
+                    onSkip = {
+                        YouTubeSessionStore.markFirstLaunchSignInPromptSeen()
+                        showFirstLaunchSignInPrompt = false
+                    }
+                )
             }
 
             if (ytShowSignInDialog) {

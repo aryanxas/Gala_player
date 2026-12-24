@@ -35,11 +35,26 @@ internal object NewPipeYouTubeClient {
     )
 
     private const val MAX_STORED_PAGES = 40
+    private const val MAX_SONG_DURATION_SEC = 600L // 10 minutes max for song category
+    private const val STREAM_INFO_CACHE_TTL_MS = 90_000L
+    private const val MAX_STREAM_INFO_CACHE = 16
+
+    private val nonSongTitleRegex = Regex(
+        pattern = """\b(cricket|ipl|world\s*cup|t20|odi|test\s*match|live\s*score|full\s*match|match\s*highlights|highlights|football\s*match|soccer\s*match|podcast|interview|vlog|documentary|tutorial|how\s*to|gameplay|walkthrough|playthrough|compilation|non[\s-]*stop|jukebox|full\s*album|episode|ep\s*\.?\s*\d+|stand[\s-]*up|unboxing|tech\s*review|product\s*review|movie\s*review|news|bulletin|explained|reaction|trailer|teaser|[1-9]\d*\s*(?:hr|hrs|hour|hours))\b""",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private val nonSongChannelRegex = Regex(
+        pattern = """\b(cricket|sports|news|podcast|gaming|vlog|espncricinfo|star\s*sports|icc|bcci|cricbuzz|ndtv|aaj\s*tak|cnn|bbc)\b""",
+        option = RegexOption.IGNORE_CASE
+    )
+
+    private data class CachedStreamInfo(val timestampMs: Long, val info: StreamInfo)
 
     private val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
     }
@@ -52,6 +67,71 @@ internal object NewPipeYouTubeClient {
 
     private val tokenCounter = AtomicLong(1L)
     private val pageStore = LinkedHashMap<String, StoredPage>(24, 0.75f, true)
+    private val streamInfoCache = LinkedHashMap<String, CachedStreamInfo>(16, 0.75f, true)
+    private val streamInfoLocks = HashMap<String, Any>()
+
+    private fun getStreamInfo(
+        videoId: String,
+        watchUrl: String,
+        forceRefresh: Boolean = false
+    ): StreamInfo {
+        if (!forceRefresh) {
+            synchronized(streamInfoCache) {
+                val cached = streamInfoCache[videoId]
+                if (cached != null && System.currentTimeMillis() - cached.timestampMs < STREAM_INFO_CACHE_TTL_MS) {
+                    return cached.info
+                }
+            }
+        }
+        val lock = synchronized(streamInfoLocks) {
+            streamInfoLocks.getOrPut(videoId) { Any() }
+        }
+        return synchronized(lock) {
+            if (!forceRefresh) {
+                synchronized(streamInfoCache) {
+                    val cached = streamInfoCache[videoId]
+                    if (cached != null && System.currentTimeMillis() - cached.timestampMs < STREAM_INFO_CACHE_TTL_MS) {
+                        return@synchronized cached.info
+                    }
+                }
+            }
+            val fresh = StreamInfo.getInfo(ServiceList.YouTube, watchUrl)
+            synchronized(streamInfoCache) {
+                streamInfoCache[videoId] = CachedStreamInfo(System.currentTimeMillis(), fresh)
+                while (streamInfoCache.size > MAX_STREAM_INFO_CACHE) {
+                    val eldest = streamInfoCache.keys.firstOrNull() ?: break
+                    streamInfoCache.remove(eldest)
+                }
+            }
+            fresh
+        }
+    }
+
+    private fun isLikelySong(item: StreamInfoItem): Boolean {
+        if (item.streamType != StreamType.VIDEO_STREAM) return false
+        val durationSec = item.duration
+        // Exclude videos longer than 10 minutes (e.g. compilations, matches, podcasts, vlogs)
+        if (durationSec > MAX_SONG_DURATION_SEC) return false
+        val title = item.name.orEmpty().trim()
+        val channel = item.uploaderName.orEmpty().trim()
+        if (title.isBlank()) return false
+        if (nonSongTitleRegex.containsMatchIn(title)) return false
+        if (channel.isNotBlank() && nonSongChannelRegex.containsMatchIn(channel)) {
+            // Allow channel only if title explicitly marks music/song/audio/remix
+            val explicitMusic = title.contains("song", ignoreCase = true) ||
+                title.contains("audio", ignoreCase = true) ||
+                title.contains("music", ignoreCase = true) ||
+                title.contains("remix", ignoreCase = true) ||
+                title.contains("cover", ignoreCase = true) ||
+                title.contains("lyrics", ignoreCase = true)
+            if (!explicitMusic) return false
+        }
+        return true
+    }
+
+    fun clearStreamInfoCache() {
+        synchronized(streamInfoCache) { streamInfoCache.clear() }
+    }
 
     fun initialize(context: Context) {
         val appCtx = context.applicationContext
@@ -120,7 +200,7 @@ internal object NewPipeYouTubeClient {
             }
 
             val tracks = rawItems
-                .filter { it.streamType == StreamType.VIDEO_STREAM }
+                .filter { isLikelySong(it) }
                 .mapNotNull { mapStreamItem(it) }
                 .distinctBy { it.videoId }
 
@@ -153,14 +233,14 @@ internal object NewPipeYouTubeClient {
     ): YouTubeApiResult<YouTubeRelatedContent> {
         return try {
             ensureInitialized(regionCode)
-            val info = StreamInfo.getInfo(ServiceList.YouTube, track.watchUrl)
+            val info = getStreamInfo(track.videoId, track.watchUrl, forceRefresh = false)
             val relatedTracks = mutableListOf<YouTubeTrack>()
             val relatedPlaylists = mutableListOf<YouTubePlaylistItem>()
 
             for (item in info.relatedItems) {
                 when (item) {
                     is StreamInfoItem -> {
-                        if (item.streamType != StreamType.VIDEO_STREAM) continue
+                        if (!isLikelySong(item)) continue
                         val mapped = mapStreamItem(item) ?: continue
                         if (mapped.videoId != track.videoId) {
                             relatedTracks.add(mapped)
@@ -253,11 +333,12 @@ internal object NewPipeYouTubeClient {
      */
     fun extractPlayableStreams(
         track: YouTubeTrack,
-        regionCode: String
+        regionCode: String,
+        forceRefresh: Boolean = false
     ): YouTubeApiResult<ExtractedPlayableMedia> {
         return try {
             ensureInitialized(regionCode)
-            val info = StreamInfo.getInfo(ServiceList.YouTube, track.watchUrl)
+            val info = getStreamInfo(track.videoId, track.watchUrl, forceRefresh = forceRefresh)
             val audioStreams = info.audioStreams
                 .filter { it.content.startsWith("http", ignoreCase = true) }
 

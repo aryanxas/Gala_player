@@ -1,17 +1,28 @@
 package com.example.data.youtube
 
+import android.content.Context
 import com.example.update.OtaConfigManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Keyless YouTube music search & related-tracks repository.
  *
- * Stream extraction uses a hybrid stack to maximize the chance a track actually plays
- * with native Media3 / ExoPlayer (full EQ + PCM Visualizer):
- *   1. [YoutubeDlStreamExtractor] (yt-dlp, `android` player client) — poToken-free, primary.
- *   2. [NewPipeYouTubeClient] (NewPipeExtractor WEB client) — automatic fallback.
- * Search and related-tracks stay on NewPipeExtractor (fast, keyless, no subprocess).
+ * Stream extraction uses a resilient hybrid stack:
+ *   1. [YoutubeDlStreamExtractor] (yt-dlp signed/android clients) — poToken-free, primary when healthy.
+ *   2. [NewPipeYouTubeClient] (NewPipeExtractor WEB client) — automatic fallback (and primary for
+ *      30s previews or when yt-dlp's circuit breaker is open).
+ *
+ * Features:
+ * - Per-videoId in-flight deduplication so concurrent callers share one extraction.
+ * - Background prefetching of the top search result (`prefetchTopTrack`).
+ * - 10-min hot cache TTL + 4-hour hard CDN URL expiration pruning.
  */
 object YouTubeMusicRepository {
 
@@ -20,12 +31,16 @@ object YouTubeMusicRepository {
         get() = OtaConfigManager.current.youtubeRegionCode.ifBlank { DEFAULT_REGION_CODE }
     private const val SEARCH_CACHE_TTL_MS = 10 * 60 * 1000L
     private const val RELATED_CACHE_TTL_MS = 15 * 60 * 1000L
-    private const val PREVIEW_URL_CACHE_TTL_MS = 10 * 60 * 1000L
+    private const val PREVIEW_URL_CACHE_TTL_MS = YouTubeErrorMapper.HOT_CACHE_TTL_MS
     private const val MAX_CACHE_ENTRIES = 60
 
-    private lateinit var appContext: android.content.Context
+    private const val ENGINE_YTDL = 0
+    private const val ENGINE_NEWPIPE = 1
 
-    fun init(context: android.content.Context) {
+    private lateinit var appContext: Context
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun init(context: Context) {
         appContext = context.applicationContext
     }
 
@@ -36,6 +51,9 @@ object YouTubeMusicRepository {
     private val previewUrlCache = LinkedHashMap<String, CacheEntry<List<String>>>(32, 0.75f, true)
     private val playableMediaCache =
         LinkedHashMap<String, CacheEntry<NewPipeYouTubeClient.ExtractedPlayableMedia>>(24, 0.75f, true)
+
+    private val inFlightExtractions =
+        ConcurrentHashMap<String, Deferred<YouTubeApiResult<NewPipeYouTubeClient.ExtractedPlayableMedia>>>()
 
     private val videoIdRegex = Regex("^[a-zA-Z0-9_-]{6,20}$")
 
@@ -65,8 +83,7 @@ object YouTubeMusicRepository {
             synchronized(searchCache) {
                 searchCache[cacheKey] = CacheEntry(System.currentTimeMillis(), result.data)
                 if (searchCache.size > MAX_CACHE_ENTRIES) {
-                    val firstKey = searchCache.keys.firstOrNull()
-                    if (firstKey != null) searchCache.remove(firstKey)
+                    searchCache.keys.firstOrNull()?.let { searchCache.remove(it) }
                 }
             }
         }
@@ -87,21 +104,24 @@ object YouTubeMusicRepository {
                 synchronized(relatedCache) {
                     relatedCache[track.videoId] = CacheEntry(System.currentTimeMillis(), result.data)
                     if (relatedCache.size > MAX_CACHE_ENTRIES) {
-                        val firstKey = relatedCache.keys.firstOrNull()
-                        if (firstKey != null) relatedCache.remove(firstKey)
+                        relatedCache.keys.firstOrNull()?.let { relatedCache.remove(it) }
                     }
                 }
             }
             result
         }
 
+    fun getCachedPreviewUrls(videoId: String): List<String>? {
+        val now = System.currentTimeMillis()
+        return synchronized(previewUrlCache) {
+            pruneExpiredCdnEntries(previewUrlCache, now)
+            previewUrlCache[videoId]?.value
+        }
+    }
+
     fun evictPreviewUrls(videoId: String) {
-        synchronized(previewUrlCache) {
-            previewUrlCache.remove(videoId)
-        }
-        synchronized(playableMediaCache) {
-            playableMediaCache.remove(videoId)
-        }
+        synchronized(previewUrlCache) { previewUrlCache.remove(videoId) }
+        synchronized(playableMediaCache) { playableMediaCache.remove(videoId) }
     }
 
     fun clearAllCaches() {
@@ -111,111 +131,160 @@ object YouTubeMusicRepository {
         synchronized(playableMediaCache) { playableMediaCache.clear() }
     }
 
+    /**
+     * Silently warms the stream extraction cache for the top search result while the user
+     * is still browsing the list. Uses in-flight dedup so tapping it immediately shares the work.
+     */
+    fun prefetchTopTrack(track: YouTubeTrack) {
+        if (!::appContext.isInitialized || !isValidVideoId(track.videoId)) return
+        val now = System.currentTimeMillis()
+        val alreadyCached = synchronized(playableMediaCache) {
+            pruneExpiredCdnEntries(playableMediaCache, now)
+            playableMediaCache.containsKey(track.videoId)
+        }
+        if (alreadyCached || inFlightExtractions.containsKey(track.videoId)) return
+        repoScope.launch {
+            extractPlayableStreams(track, forceRefresh = false, preferYtDlp = YoutubeDlStreamExtractor.isHealthy())
+        }
+    }
+
     internal suspend fun extractPlayableStreams(
         track: YouTubeTrack,
         forceRefresh: Boolean = false,
         preferYtDlp: Boolean = true
     ): YouTubeApiResult<NewPipeYouTubeClient.ExtractedPlayableMedia> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
         if (!forceRefresh) {
             synchronized(playableMediaCache) {
-                val cached = playableMediaCache[track.videoId]
-                if (cached != null && System.currentTimeMillis() - cached.timestampMs < PREVIEW_URL_CACHE_TTL_MS) {
+                pruneExpiredCdnEntries(playableMediaCache, now)
+                playableMediaCache[track.videoId]?.let { cached ->
                     return@withContext YouTubeApiResult.Success(cached.value)
                 }
             }
         }
 
-        // Try the engines in order (yt-dlp first by default), keeping the first success.
-        val order = if (preferYtDlp) listOf(ENGINE_YTDL, ENGINE_NEWPIPE) else listOf(ENGINE_NEWPIPE, ENGINE_YTDL)
+        // Per-videoId in-flight dedup (bypassed only when forceRefresh explicitly requests a fresh pull).
+        if (!forceRefresh) {
+            inFlightExtractions[track.videoId]?.let { existing ->
+                return@withContext existing.await()
+            }
+        }
+
+        val deferred = repoScope.async {
+            runEngineChain(track, forceRefresh, preferYtDlp)
+        }
+        val registered = inFlightExtractions.putIfAbsent(track.videoId, deferred)
+        if (registered != null && !forceRefresh) {
+            deferred.cancel()
+            return@withContext registered.await()
+        }
+
+        try {
+            deferred.await()
+        } finally {
+            inFlightExtractions.remove(track.videoId, deferred)
+        }
+    }
+
+    private suspend fun runEngineChain(
+        track: YouTubeTrack,
+        forceRefresh: Boolean,
+        preferYtDlp: Boolean
+    ): YouTubeApiResult<NewPipeYouTubeClient.ExtractedPlayableMedia> {
+        val useYtDlpFirst = preferYtDlp && YoutubeDlStreamExtractor.isHealthy()
+        val order = if (useYtDlpFirst) {
+            listOf(ENGINE_YTDL, ENGINE_NEWPIPE)
+        } else {
+            listOf(ENGINE_NEWPIPE, ENGINE_YTDL)
+        }
+
         var lastError: YouTubeApiResult.Error? = null
 
         for (engine in order) {
             val result: YouTubeApiResult<NewPipeYouTubeClient.ExtractedPlayableMedia> = when (engine) {
                 ENGINE_YTDL -> {
-                    if (!::appContext.isInitialized || skipYtDlp(track.videoId)) continue
-                    YoutubeDlStreamExtractor.extract(appContext, track)
-                        .also { if (it is YouTubeApiResult.Error) markYtDlpFailed(track.videoId) }
+                    if (!::appContext.isInitialized ||
+                        YoutubeDlStreamExtractor.shouldSkip(track.videoId, forceRefresh)
+                    ) {
+                        continue
+                    }
+                    YoutubeDlStreamExtractor.extractPlayableStreams(appContext, track, forceRefresh)
                 }
                 else -> NewPipeYouTubeClient.extractPlayableStreams(track, activeRegionCode)
             }
             if (result is YouTubeApiResult.Success) {
                 cacheExtracted(track, result.data)
-                return@withContext result
+                return result
             }
             if (result is YouTubeApiResult.Error) {
-                // Keep the newest message but OR-in the login-required flag from any engine,
-                // so callers (WebView hybrid fallback) still detect bot-check failures.
-                lastError = result.copy(
-                    isLoginRequired = result.isLoginRequired || (lastError?.isLoginRequired ?: false)
-                )
+                val isLogin = result.isLoginRequired ||
+                    YouTubeErrorMapper.isBotOrAuthError(result.message) ||
+                    (lastError?.isLoginRequired == true)
+                lastError = result.copy(isLoginRequired = isLogin)
             }
         }
-        lastError ?: YouTubeApiResult.Error("Couldn't extract a playable stream for this track.")
+
+        return lastError ?: YouTubeApiResult.Error(
+            message = "Couldn't load stream right now. Tap Retry to try again.",
+            isLoginRequired = false
+        )
+    }
+
+    private fun <T> pruneExpiredCdnEntries(map: LinkedHashMap<String, CacheEntry<T>>, nowMs: Long) {
+        val iter = map.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next().value
+            if (YouTubeErrorMapper.isCacheExpired(entry.timestampMs, nowMs, PREVIEW_URL_CACHE_TTL_MS)) {
+                iter.remove()
+            }
+        }
     }
 
     private fun cacheExtracted(
         track: YouTubeTrack,
         media: NewPipeYouTubeClient.ExtractedPlayableMedia
     ) {
+        val now = System.currentTimeMillis()
         synchronized(playableMediaCache) {
-            playableMediaCache[track.videoId] = CacheEntry(System.currentTimeMillis(), media)
+            pruneExpiredCdnEntries(playableMediaCache, now)
+            playableMediaCache[track.videoId] = CacheEntry(now, media)
             if (playableMediaCache.size > MAX_CACHE_ENTRIES) {
-                val firstKey = playableMediaCache.keys.firstOrNull()
-                if (firstKey != null) playableMediaCache.remove(firstKey)
+                playableMediaCache.keys.firstOrNull()?.let { playableMediaCache.remove(it) }
             }
         }
-        val urls = media.audioCandidates.mapNotNull { candidate ->
+        val urls = extractAudioUrls(media)
+        if (urls.isNotEmpty()) {
+            synchronized(previewUrlCache) {
+                pruneExpiredCdnEntries(previewUrlCache, now)
+                previewUrlCache[track.videoId] = CacheEntry(now, urls)
+                if (previewUrlCache.size > MAX_CACHE_ENTRIES) {
+                    previewUrlCache.keys.firstOrNull()?.let { previewUrlCache.remove(it) }
+                }
+            }
+        }
+    }
+
+    private fun extractAudioUrls(media: NewPipeYouTubeClient.ExtractedPlayableMedia): List<String> =
+        media.audioCandidates.mapNotNull { candidate ->
             when (candidate) {
                 is NewPipeYouTubeClient.PlayableStreamCandidate.AudioOnly -> candidate.url
                 is NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo -> candidate.url
                 is NewPipeYouTubeClient.PlayableStreamCandidate.AdaptiveMerged -> candidate.audioUrl
             }
         }.distinct()
-        if (urls.isNotEmpty()) {
-            synchronized(previewUrlCache) {
-                previewUrlCache[track.videoId] = CacheEntry(System.currentTimeMillis(), urls)
-            }
-        }
-    }
-
-    private val ytdlFailureCache = LinkedHashMap<String, Long>(16, 0.75f, true)
-    private const val YTDL_FAILURE_TTL_MS = 5 * 60 * 1000L
-
-    private fun markYtDlpFailed(videoId: String) = synchronized(ytdlFailureCache) {
-        ytdlFailureCache[videoId] = System.currentTimeMillis()
-    }
-
-    private fun skipYtDlp(videoId: String): Boolean = synchronized(ytdlFailureCache) {
-        val ts = ytdlFailureCache[videoId] ?: return false
-        (System.currentTimeMillis() - ts) < YTDL_FAILURE_TTL_MS
-    }
-
-    private const val ENGINE_YTDL = 0
-    private const val ENGINE_NEWPIPE = 1
 
     suspend fun extractAudioStreamUrls(
         track: YouTubeTrack,
         forceRefresh: Boolean = false
     ): YouTubeApiResult<List<String>> = withContext(Dispatchers.IO) {
         if (!forceRefresh) {
-            synchronized(previewUrlCache) {
-                val cached = previewUrlCache[track.videoId]
-                if (cached != null && System.currentTimeMillis() - cached.timestampMs < PREVIEW_URL_CACHE_TTL_MS) {
-                    return@withContext YouTubeApiResult.Success(cached.value)
-                }
+            getCachedPreviewUrls(track.videoId)?.let { cached ->
+                return@withContext YouTubeApiResult.Success(cached)
             }
         }
-        // Previews favor the fast keyless NewPipeExtractor path; full playback (see
-        // extractPlayableStreams default) prefers the poToken-free yt-dlp android client.
         when (val mediaRes = extractPlayableStreams(track, forceRefresh, preferYtDlp = false)) {
             is YouTubeApiResult.Success -> {
-                val urls = mediaRes.data.audioCandidates.mapNotNull { candidate ->
-                    when (candidate) {
-                        is NewPipeYouTubeClient.PlayableStreamCandidate.AudioOnly -> candidate.url
-                        is NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo -> candidate.url
-                        is NewPipeYouTubeClient.PlayableStreamCandidate.AdaptiveMerged -> candidate.audioUrl
-                    }
-                }.distinct()
+                val urls = extractAudioUrls(mediaRes.data)
                 if (urls.isEmpty()) {
                     YouTubeApiResult.Error("No playable audio preview available for this track.")
                 } else {

@@ -27,6 +27,7 @@ import com.example.data.youtube.LibrarySearchFilter
 import com.example.data.youtube.NewPipeOkHttpDownloader
 import com.example.data.youtube.NewPipeYouTubeClient
 import com.example.data.youtube.YouTubeApiResult
+import com.example.data.youtube.YouTubeErrorMapper
 import com.example.data.youtube.YouTubeMusicRepository
 import com.example.data.youtube.YouTubeRelatedContent
 import com.example.data.youtube.YouTubeRepeatMode
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.random.Random
 
 sealed interface YouTubeSearchState {
@@ -75,6 +77,13 @@ sealed interface YouTubePreviewState {
         val elapsedMs: Long,
         val durationMs: Long
     ) : YouTubePreviewState
+}
+
+sealed interface WebPlayerCommand {
+    data object Play : WebPlayerCommand
+    data object Pause : WebPlayerCommand
+    data class SeekTo(val seconds: Float) : WebPlayerCommand
+    data class SetVolume(val volume: Int) : WebPlayerCommand
 }
 
 @OptIn(UnstableApi::class)
@@ -152,6 +161,12 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
     private val _nativePlayerFlow = MutableStateFlow<ExoPlayer?>(null)
     val nativePlayer: StateFlow<ExoPlayer?> = _nativePlayerFlow.asStateFlow()
 
+    private val _useWebFallback = MutableStateFlow(false)
+    val useWebFallback: StateFlow<Boolean> = _useWebFallback.asStateFlow()
+
+    private val _webPlayerCommand = MutableSharedFlow<WebPlayerCommand>(extraBufferCapacity = 16)
+    val webPlayerCommand: SharedFlow<WebPlayerCommand> = _webPlayerCommand.asSharedFlow()
+
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
@@ -172,6 +187,7 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
     private var activeCandidateIndex: Int = 0
     private var didRetryFreshExtract: Boolean = false
     private var pendingResumePositionMs: Long = 0L
+    private var webFallbackDisabledForSession: Boolean = false
 
     private var previewJob: Job? = null
     private var previewTickerJob: Job? = null
@@ -394,9 +410,10 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
             return
         }
 
-        // One fresh re-extract in case the signed CDN URL expired (HTTP 403/410)
+        // One fresh re-extract in case the signed CDN URL expired (ExoPlayer 2003 / HTTP 403 / 410)
         val errText = "${error.errorCodeName} ${error.message.orEmpty()}"
-        val looksAuthOrForbidden = errText.contains("403") ||
+        val looksExpiredCdn = YouTubeErrorMapper.isExpiredCdnError(error.errorCode, errText)
+        val looksAuthOrForbidden = YouTubeErrorMapper.isBotOrAuthError(errText) ||
             NewPipeYouTubeClient.isLoginRequiredMessage(errText)
         if (looksAuthOrForbidden) {
             NewPipeYouTubeClient.invalidatePoTokenCache()
@@ -404,19 +421,28 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         if (!didRetryFreshExtract) {
             didRetryFreshExtract = true
             YouTubeMusicRepository.evictPreviewUrls(track.videoId)
+            _activeQualityLabel.value = when {
+                looksAuthOrForbidden -> "Bot check — trying another engine…"
+                looksExpiredCdn -> "Refreshing stream link…"
+                else -> "Refreshing stream…"
+            }
             extractAndPlayTrack(track, forceRefresh = true, resumePositionMs = resumeMs)
             return
         }
 
         _isPlaying.value = false
         _isBuffering.value = false
-        _isLoginRequiredError.value = looksAuthOrForbidden
         galaApp.bassHapticsEngine.setPlaying(false)
         galaApp.visualizerProcessor.decayToSilence()
-        _embedError.value = if (looksAuthOrForbidden) {
-            "Stream unavailable / Sign in required (${error.errorCodeName}). Sign in to YouTube or tap Retry."
+        if (looksAuthOrForbidden && !webFallbackDisabledForSession) {
+            activateWebFallback(track)
         } else {
-            "Couldn't stream this track natively (${error.errorCodeName}). Tap Retry or open it on YouTube."
+            _isLoginRequiredError.value = looksAuthOrForbidden
+            _activeQualityLabel.value = "Unavailable"
+            _embedError.value = YouTubeErrorMapper.toFriendlyErrorMessage(
+                rawMessage = errText,
+                isLoginRequired = looksAuthOrForbidden
+            )
         }
     }
 
@@ -474,6 +500,7 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
                         nextPageToken = res.data.nextPageToken,
                         isLoadingMore = false
                     )
+                    res.data.items.firstOrNull()?.let { YouTubeMusicRepository.prefetchTopTrack(it) }
                 }
                 is YouTubeApiResult.Error -> {
                     _searchState.value = YouTubeSearchState.Error(res.message, res.isQuotaExceeded)
@@ -611,6 +638,7 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         _positionSec.value = 0f
         _durationSec.value = 0f
         _embedError.value = null
+        _useWebFallback.value = false
         _relatedState.value = YouTubeRelatedState.Idle
         galaApp.bassHapticsEngine.setPlaying(false)
         galaApp.visualizerProcessor.decayToSilence()
@@ -690,6 +718,16 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
 
     fun togglePlayPause() {
         val track = _currentTrack.value ?: return
+        if (_useWebFallback.value) {
+            if (_isPlaying.value) {
+                _webPlayerCommand.tryEmit(WebPlayerCommand.Pause)
+            } else {
+                stopPreview()
+                onRequestPauseLocalAudio?.invoke()
+                _webPlayerCommand.tryEmit(WebPlayerCommand.Play)
+            }
+            return
+        }
         val player = mainPlayer
         if (player == null || player.playbackState == Player.STATE_IDLE) {
             onRequestPauseLocalAudio?.invoke()
@@ -713,6 +751,9 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
 
     fun pauseFromLocalPlayback() {
         stopPreview()
+        if (_useWebFallback.value) {
+            _webPlayerCommand.tryEmit(WebPlayerCommand.Pause)
+        }
         mainPlayer?.let { p ->
             if (p.isPlaying || p.playWhenReady) {
                 p.pause()
@@ -923,12 +964,19 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
     fun seekTo(seconds: Float) {
         val safeSec = seconds.coerceAtLeast(0f)
         _positionSec.value = safeSec
-        mainPlayer?.seekTo((safeSec * 1000f).toLong())
+        if (_useWebFallback.value) {
+            _webPlayerCommand.tryEmit(WebPlayerCommand.SeekTo(safeSec))
+        } else {
+            mainPlayer?.seekTo((safeSec * 1000f).toLong())
+        }
     }
 
     fun setVolume(vol: Int) {
         val clamped = vol.coerceIn(0, 100)
         _volume.value = clamped
+        if (_useWebFallback.value) {
+            _webPlayerCommand.tryEmit(WebPlayerCommand.SetVolume(clamped))
+        }
         mainPlayer?.volume = clamped / 100f
     }
 
@@ -944,6 +992,7 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         val t = _currentTrack.value ?: return
         _embedError.value = null
         _isLoginRequiredError.value = false
+        _useWebFallback.value = false
         didRetryFreshExtract = false
         syncHttpDataSourceHeaders()
         YouTubeMusicRepository.evictPreviewUrls(t.videoId)
@@ -965,18 +1014,16 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         syncHttpDataSourceHeaders()
         _showSignInDialog.value = false
         _isLoginRequiredError.value = false
+        _useWebFallback.value = false
         _toastEvents.tryEmit("Signed in to YouTube. Retrying stream…")
         val current = _currentTrack.value
         if (current != null) {
-            NewPipeYouTubeClient.warmPoTokenInBackground(current.videoId)
             didRetryFreshExtract = false
             extractAndPlayTrack(
                 current,
                 forceRefresh = true,
                 resumePositionMs = (_positionSec.value * 1000f).toLong()
             )
-        } else {
-            NewPipeYouTubeClient.warmPoTokenInBackground()
         }
     }
 
@@ -986,6 +1033,86 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         YouTubeMusicRepository.clearAllCaches()
         syncHttpDataSourceHeaders()
         _toastEvents.tryEmit("Signed out and cleared YouTube cookies.")
+    }
+
+    fun onWebPlayerReady() {
+        if (!_useWebFallback.value) return
+        _isBuffering.value = false
+        _embedError.value = null
+    }
+
+    fun onWebPlayerStateChanged(isPlaying: Boolean, isBuffering: Boolean, isEnded: Boolean) {
+        if (!_useWebFallback.value) return
+        _isBuffering.value = isBuffering
+        _isPlaying.value = isPlaying
+        if (isPlaying) {
+            stopPreview()
+            onRequestPauseLocalAudio?.invoke()
+            _activeQualityLabel.value = "Web Player"
+        }
+        if (isEnded) {
+            _isPlaying.value = false
+            _isBuffering.value = false
+            skipNext(autoEnded = true)
+        }
+    }
+
+    fun onWebPlayerProgress(posSec: Float, durSec: Float) {
+        if (!_useWebFallback.value) return
+        _positionSec.value = posSec.coerceAtLeast(0f)
+        if (durSec > 0f) {
+            _durationSec.value = durSec
+        }
+    }
+
+    fun onWebPlayerFatalError(message: String) {
+        if (!_useWebFallback.value) return
+        _isPlaying.value = false
+        _isBuffering.value = false
+        _useWebFallback.value = false
+        _isLoginRequiredError.value = true
+        _activeQualityLabel.value = "Unavailable"
+        _embedError.value = YouTubeErrorMapper.toFriendlyErrorMessage(
+            rawMessage = message,
+            isLoginRequired = true
+        )
+    }
+
+    fun onWebRendererExhausted() {
+        webFallbackDisabledForSession = true
+        _useWebFallback.value = false
+        _isPlaying.value = false
+        _isBuffering.value = false
+        _isLoginRequiredError.value = false
+        _activeQualityLabel.value = "Unavailable"
+        _embedError.value = "Web player unavailable on this device. Tap Retry for native stream."
+        _toastEvents.tryEmit("Web player paused after repeated crashes on this device.")
+    }
+
+    private fun activateWebFallback(track: YouTubeTrack) {
+        if (webFallbackDisabledForSession) {
+            _isPlaying.value = false
+            _isBuffering.value = false
+            _useWebFallback.value = false
+            _isLoginRequiredError.value = true
+            _activeQualityLabel.value = "Unavailable"
+            _embedError.value = "Web player unavailable on this device. Tap Retry for native stream."
+            return
+        }
+        stopPreview()
+        mainPlayer?.let { p ->
+            p.playWhenReady = false
+            p.stop()
+            p.clearMediaItems()
+        }
+        _embedError.value = null
+        _isLoginRequiredError.value = false
+        _useWebFallback.value = true
+        _isBuffering.value = true
+        _isPlaying.value = false
+        _activeQualityLabel.value = "Web Player"
+        onRequestPauseLocalAudio?.invoke()
+        _toastEvents.tryEmit("Switched to Web Player for \"${track.title}\"")
     }
 
     private fun syncHttpDataSourceHeaders() {
@@ -1001,6 +1128,12 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
     private fun startTrack(track: YouTubeTrack, expand: Boolean) {
         stopPreview()
         extractJob?.cancel()
+        relatedJob?.cancel()
+        mainPlayer?.let { p ->
+            p.playWhenReady = false
+            p.stop()
+            p.clearMediaItems()
+        }
         _currentTrack.value = track
         _positionSec.value = 0f
         _durationSec.value = (track.durationMs / 1000f).coerceAtLeast(0f)
@@ -1008,7 +1141,9 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         _isPlaying.value = false
         _hasVideoStream.value = false
         _embedError.value = null
-        _activeQualityLabel.value = "Extracting…"
+        _isLoginRequiredError.value = false
+        _useWebFallback.value = false
+        _activeQualityLabel.value = "Extracting stream…"
         activeMediaBundle = null
         activeCandidateList = emptyList()
         activeCandidateIndex = 0
@@ -1016,14 +1151,14 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         pendingResumePositionMs = 0L
 
         if (expand) _isPlayerExpanded.value = true
-        extractAndPlayTrack(track, forceRefresh = false, resumePositionMs = 0L)
-        loadRelatedFor(track)
+        extractAndPlayTrack(track, forceRefresh = false, resumePositionMs = 0L, triggerRelated = true)
     }
 
     private fun extractAndPlayTrack(
         track: YouTubeTrack,
         forceRefresh: Boolean,
-        resumePositionMs: Long
+        resumePositionMs: Long,
+        triggerRelated: Boolean = false
     ) {
         extractJob?.cancel()
         _isBuffering.value = true
@@ -1031,9 +1166,22 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
         _isLoginRequiredError.value = false
         _activeQualityLabel.value = "Extracting stream…"
         extractJob = viewModelScope.launch {
-            when (val res = YouTubeMusicRepository.extractPlayableStreams(track, forceRefresh = forceRefresh)) {
+            val res = withTimeoutOrNull(22_000L) {
+                YouTubeMusicRepository.extractPlayableStreams(track, forceRefresh = forceRefresh)
+            }
+            if (_currentTrack.value?.videoId != track.videoId) return@launch
+
+            if (res == null) {
+                _isPlaying.value = false
+                _isBuffering.value = false
+                _activeQualityLabel.value = "Timed out"
+                _embedError.value = "Couldn't load stream in time. Tap Retry to try again."
+                if (triggerRelated) loadRelatedFor(track)
+                return@launch
+            }
+
+            when (res) {
                 is YouTubeApiResult.Success -> {
-                    if (_currentTrack.value?.videoId != track.videoId) return@launch
                     val bundle = res.data
                     activeMediaBundle = bundle
                     if (bundle.durationSec > 0f && _durationSec.value <= 0f) {
@@ -1050,20 +1198,36 @@ class YouTubeMusicViewModel(application: Application) : AndroidViewModel(applica
                     }
                     if (list.isEmpty()) {
                         _isBuffering.value = false
-                        _embedError.value = "No playable stream available for this track."
+                        _activeQualityLabel.value = "Unavailable"
+                        _embedError.value = YouTubeErrorMapper.toFriendlyErrorMessage(
+                            rawMessage = "No playable stream available",
+                            isLoginRequired = false
+                        )
+                        if (triggerRelated) loadRelatedFor(track)
                         return@launch
                     }
                     activeCandidateList = list
                     activeCandidateIndex = 0
                     playCandidate(list.first(), startPositionMs = resumePositionMs, autoPlay = true)
+                    if (triggerRelated) loadRelatedFor(track)
                 }
                 is YouTubeApiResult.Error -> {
-                    if (_currentTrack.value?.videoId != track.videoId) return@launch
-                    _isPlaying.value = false
-                    _isBuffering.value = false
-                    _isLoginRequiredError.value = res.isLoginRequired
-                    _activeQualityLabel.value = if (res.isLoginRequired) "Sign in required" else "Unavailable"
-                    _embedError.value = res.message
+                    val isBlocked = res.isLoginRequired ||
+                        NewPipeYouTubeClient.isLoginRequiredMessage(res.message) ||
+                        YouTubeErrorMapper.isBotOrAuthError(res.message)
+                    if (isBlocked) {
+                        activateWebFallback(track)
+                    } else {
+                        _isPlaying.value = false
+                        _isBuffering.value = false
+                        _isLoginRequiredError.value = false
+                        _activeQualityLabel.value = "Unavailable"
+                        _embedError.value = YouTubeErrorMapper.toFriendlyErrorMessage(
+                            rawMessage = res.message,
+                            isLoginRequired = false
+                        )
+                    }
+                    if (triggerRelated) loadRelatedFor(track)
                 }
             }
         }

@@ -1,11 +1,9 @@
 package com.example.data.youtube
 
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -16,55 +14,49 @@ import org.schabi.newpipe.extractor.services.youtube.PoTokenResult
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * NewPipeExtractor v0.27.1-compatible Web client [PoTokenProvider].
+ * Non-blocking NewPipeExtractor v0.27.1-compatible Web client [PoTokenProvider].
  *
- * Design goals (vs. the previous per-call WebView approach):
- *   - NEVER blocks the playback hot path. [getWebClientPoToken] returns a cached, real
- *     poToken if we have one, otherwise returns null immediately and warms one in the
- *     background. Blocking WebView creation on NewPipe's network thread was a primary
- *     cause of the `aw_browser_terminator.cc(154)` renderer crashes.
- *   - Reuses [GalaWebViewPool] (a single, long-lived WebView) instead of creating and
- *     destroying a fresh WebView for every extraction. This eliminates renderer churn.
- *
- * Important reality: a genuine BotGuard poToken cannot be reliably read from
- * `window.ytcfg.get('PO_TOKEN')` (that field is not populated on YouTube pages). The
- * reliable, production path for native ExoPlayer playback is [YoutubeDlStreamExtractor]
- * (android player client, poToken-free). This provider is best-effort and only returns a
- * [PoTokenResult] when a REAL non-blank poToken was captured, so we never feed NewPipe a
- * fake empty poToken (which is worse than none).
+ * Invariants:
+ * - Never blocks the calling thread or extraction hot path.
+ * - Never feeds or caches an empty `poToken` (sending an empty token triggers rejection
+ *   before cookies are evaluated). Returns a real cached token pair or `null` immediately.
+ * - Warms opportunistically via the single reusable [GalaWebViewPool] using [SupervisorJob].
  */
 internal class WebClientPoTokenProvider(
     context: Context
 ) : PoTokenProvider {
 
-    private val appContext = context.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val ioScope = CoroutineScope(Dispatchers.IO + Job())
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshInFlight = AtomicBoolean(false)
     private val fetchMutex = Mutex()
+
+    init {
+        GalaWebViewPool.init(context.applicationContext)
+    }
 
     override fun getWebClientPoToken(videoId: String): PoTokenResult? {
         val cleanId = videoId.trim().takeIf { YouTubeMusicRepository.isValidVideoId(it) }.orEmpty()
 
-        // Only return when we have a genuine poToken; otherwise let NewPipe proceed without one.
         YouTubeSessionStore.getPoTokenCache()?.let { cached ->
             if (cached.visitorData.isNotBlank() && cached.poToken.isNotBlank()) {
                 return PoTokenResult(cached.visitorData, cached.poToken, cached.poToken)
             }
         }
 
-        // Warm opportunistically without blocking playback.
         triggerBackgroundWarmup(cleanId)
         return null
     }
 
     /**
-     * Proactively warms the cached visitorData / poToken on a background coroutine using the
-     * shared [GalaWebViewPool]. Single-flight guarded so sign-in + auto-warm don't collide.
+     * Proactively warms visitorData and poToken via the shared [GalaWebViewPool] without
+     * blocking playback. Single-flight guarded so sign-in + auto-warm don't collide.
      */
     fun triggerBackgroundWarmup(videoId: String = "") {
-        if (YouTubeSessionStore.getPoTokenCache() != null) return
+        val cached = YouTubeSessionStore.getPoTokenCache()
+        if (cached != null && cached.visitorData.isNotBlank() && cached.poToken.isNotBlank()) return
+        if (!GalaWebViewPool.isAvailable()) return
         if (!refreshInFlight.compareAndSet(false, true)) return
+
         ioScope.launch {
             try {
                 captureViaPool(videoId)
@@ -86,12 +78,16 @@ internal class WebClientPoTokenProvider(
             } else {
                 "https://m.youtube.com/?app=m&persist_app=1"
             }
-            GalaWebViewPool.loadUrl(target)
-            // Give YouTube's inline ytcfg / integrity script a moment to execute.
+            val loaded = GalaWebViewPool.loadUrl(target, timeoutMs = 8_000L)
+            if (!loaded) {
+                GalaWebViewPool.clear()
+                return
+            }
             delay(JS_SETTLE_DELAY_MS)
-            val raw = GalaWebViewPool.evaluateJs(EXTRACT_TOKENS_JS) ?: return
+            val raw = GalaWebViewPool.evaluateJs(EXTRACT_TOKENS_JS, timeoutMs = 3_500L)
             val (visitor, po) = parseExtractionResult(raw)
-            if (visitor.isNotBlank() || po.isNotBlank()) {
+            // Only cache when we obtain a genuine non-empty poToken so we never poison the cache.
+            if (visitor.isNotBlank() && po.isNotBlank()) {
                 YouTubeSessionStore.savePoTokenCache(visitor, po, videoId)
             }
             GalaWebViewPool.clear()
@@ -101,7 +97,6 @@ internal class WebClientPoTokenProvider(
     private fun parseExtractionResult(raw: String?): Pair<String, String> {
         if (raw.isNullOrBlank() || raw == "null") return "" to ""
         return runCatching {
-            // evaluateJavascript returns a JSON-quoted string literal for object results.
             val unwrapped = if (raw.startsWith("\"") && raw.endsWith("\"")) {
                 JSONObject("{\"v\":$raw}").optString("v")
             } else {
@@ -137,9 +132,11 @@ internal class WebClientPoTokenProvider(
                   var m = document.cookie.match(/(?:^|;\s*)VISITOR_INFO1_LIVE=([^;]+)/);
                   if (m && m[1]) visitorData = decodeURIComponent(m[1]);
                 }
-                if (window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.streamingData) {
-                  var sd = window.ytInitialPlayerResponse.streamingData;
+                if (window.ytInitialPlayerResponse) {
+                  var sd = window.ytInitialPlayerResponse.streamingData || {};
                   if (sd.playerPoToken) poToken = String(sd.playerPoToken);
+                  var cfg = window.ytInitialPlayerResponse.webPlayerContextConfig || {};
+                  if (!poToken && cfg.poToken) poToken = String(cfg.poToken);
                 }
                 if (!poToken && window.__ytPoToken) {
                   poToken = String(window.__ytPoToken);

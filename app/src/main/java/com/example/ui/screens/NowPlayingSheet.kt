@@ -693,81 +693,6 @@ fun NowPlayingOverlay(
                             visualizerStyle == VisualizerStyle.NEON_MATRIX ||
                             visualizerStyle == VisualizerStyle.IRIS_PULSE
 
-                        val presetChipBar: @Composable () -> Unit = {
-                            LazyRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                // Theme Color Mode toggle pill: App Cyan Accent (#00E5FF) vs Album Art Palette
-                                item(key = "color_mode_toggle") {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = if (dynamicArtEnabled) atm.primary.copy(alpha = 0.18f) else Color(0xFF00E5FF).copy(alpha = 0.18f),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (dynamicArtEnabled) atm.primary else Color(0xFF00E5FF)
-                                        ),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(50))
-                                            .clickable { onToggleDynamicArt(!dynamicArtEnabled) }
-                                            .testTag("visualizer_color_mode_toggle")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Palette,
-                                                contentDescription = "Toggle color mode",
-                                                tint = studioAccent,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = if (dynamicArtEnabled) "Album Art" else "Cyan",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                color = studioAccent,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
-                                lazyItems(VisualizerStyle.entries, key = { it.name }) { style ->
-                                    val selected = style == visualizerStyle
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = if (selected) studioAccent else atm.surfaceCard,
-                                        border = BorderStroke(
-                                            0.8.dp,
-                                            if (selected) studioAccent else atm.hairline
-                                        ),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(50))
-                                            .clickable {
-                                                showVisualizerList = false
-                                                onSelectVisualizerStyle(style)
-                                            }
-                                            .testTag("visualizer_chip_${style.name.lowercase()}")
-                                    ) {
-                                        Text(
-                                            text = style.displayName,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                            ),
-                                            color = if (selected) Color(0xFF04080C) else atm.textSecondary,
-                                            maxLines = 1,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         val stageSwipeModifier = Modifier.pointerInput(visualizerStyle) {
                             var dragTotal = 0f
                             detectHorizontalDragGestures(
@@ -792,7 +717,6 @@ fun NowPlayingOverlay(
                                     .padding(vertical = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                presetChipBar()
                                 Crossfade(
                                     targetState = visualizerStyle,
                                     animationSpec = tween(300),
@@ -839,7 +763,6 @@ fun NowPlayingOverlay(
                             }
                         } else if (isLandscape) {
                             Column(modifier = Modifier.fillMaxSize()) {
-                                presetChipBar()
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
@@ -881,7 +804,6 @@ fun NowPlayingOverlay(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.SpaceBetween
                             ) {
-                                presetChipBar()
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -1177,15 +1099,54 @@ fun NowPlayingOverlay(
                         modifier = Modifier.widthIn(min = 210.dp, max = 260.dp)
                     ) {
                         Column(modifier = Modifier.padding(vertical = 6.dp, horizontal = 6.dp)) {
-                            Text(
-                                text = "VISUALIZER",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    letterSpacing = 1.2.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = atm.primary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "VISUALIZER",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        letterSpacing = 1.2.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = atm.primary
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (dynamicArtEnabled) atm.primary.copy(alpha = 0.18f) else Color(0xFF00E5FF).copy(alpha = 0.18f),
+                                    border = BorderStroke(
+                                        0.8.dp,
+                                        if (dynamicArtEnabled) atm.primary else Color(0xFF00E5FF)
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { onToggleDynamicArt(!dynamicArtEnabled) }
+                                        .testTag("visualizer_color_mode_toggle")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Palette,
+                                            contentDescription = "Toggle color mode",
+                                            tint = studioAccent,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = if (dynamicArtEnabled) "Album Art" else "Cyan",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = studioAccent,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                             VisualizerStyle.entries.forEach { style ->
                                 val selected = style == visualizerStyle
                                 Row(

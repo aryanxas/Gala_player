@@ -5,134 +5,207 @@ import com.example.browser.YoutubeDlInitializer
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * PRIMARY YouTube stream-extraction engine for native Media3 / ExoPlayer playback.
  *
- * Why this exists: NewPipeExtractor v0.27.1's WEB InnerTube client requires a genuine
- * BotGuard `poToken` for many tracks (especially official music videos). Generating that
- * poToken inside an Android WebView is unreliable, and without it YouTube returns
- * `LOGIN_REQUIRED` ("Sign in to confirm you're not a bot").
+ * Uses bundled `youtubedl-android 0.18.1` with poToken-free signed clients
+ * (`web_signed,tv_signed,android,android_vr,tv`) so ExoPlayer plays directly with
+ * Equalizer / BassBoost / Virtualizer and the zero-permission PCM visualizer.
  *
- * yt-dlp (already bundled via youtubedl-android 0.18.1) sidesteps the entire problem: the
- * `android` / `android_vr` / `tv` player clients are the same ones the official YouTube
- * app and Android TV use, and the newer `web_signed` / `tv_signed` clients return
- * **pre-signed, poToken-free** stream URLs. That means:
- *   - No WebView / BotGuard dance is needed for the common case.
- *   - ExoPlayer plays the returned googlevideo URL directly, so Equalizer / BassBoost /
- *     the PCM Visualizer all work.
- *   - It degrades gracefully: NewPipeExtractor remains the automatic fallback in
- *     [YouTubeMusicRepository.extractPlayableStreams].
- *
- * Performance caveats:
- *   - yt-dlp spawns a short-lived native subprocess; cold extraction is ~1-4s.
- *   - Extractions are serialized with a Mutex to avoid memory pressure on emulators.
- *   - A video that just failed is short-circuited for 5 minutes so playback falls back
- *     to NewPipeExtractor quickly instead of paying the subprocess cost every retry.
- *   - youtubedl-android's getInfo() adds --dump-json itself; do NOT pass `-f` here or the
- *     parsed `formats` list collapses to a single entry.
+ * Invariants:
+ * - Never passes `-f` or `--dump-json` to `YoutubeDL.getInfo()` (`getInfo` injects
+ *   `--dump-json` itself and `-f` collapses `formats` down to one entry).
+ * - Serialized via [extractMutex] (one subprocess at a time).
+ * - Protected by [healthTracker] circuit breaker (3 consecutive timeouts -> skip for 10 min)
+ *   and per-video exponential backoff (5 -> 10 -> 20 -> 30 min).
  */
 internal object YoutubeDlStreamExtractor {
 
-    private val extractMutex = Mutex()
     private const val EXTRACT_TIMEOUT_MS = 15_000L
-    private const val YTDL_FAILURE_TTL_MS = 5 * 60_000L
+    private const val PLAYER_CLIENTS = "youtube:player_client=web_signed,tv_signed,android,android_vr,tv"
 
-    @Volatile
-    private var lastFailureByVideoId = LinkedHashMap<String, Long>(16, 0.75f, true)
+    private val extractMutex = Mutex()
+    val healthTracker = ExtractionHealthTracker(
+        timeoutThreshold = 3,
+        openDurationMs = 10 * 60 * 1000L,
+        baseVideoBackoffMs = 5 * 60 * 1000L,
+        maxVideoBackoffMs = 30 * 60 * 1000L
+    )
 
-    private fun markFailed(videoId: String) {
-        synchronized(lastFailureByVideoId) {
-            lastFailureByVideoId[videoId] = System.currentTimeMillis()
-        }
+    fun isHealthy(): Boolean = !healthTracker.isCircuitOpen()
+
+    fun shouldSkip(videoId: String, forceRefresh: Boolean): Boolean {
+        if (healthTracker.isCircuitOpen()) return true
+        return !forceRefresh && healthTracker.shouldSkipVideo(videoId)
     }
 
-    private fun recentlyFailed(videoId: String): Boolean = synchronized(lastFailureByVideoId) {
-        val ts = lastFailureByVideoId[videoId] ?: return false
-        (System.currentTimeMillis() - ts) < YTDL_FAILURE_TTL_MS
+    fun resetHealth() {
+        healthTracker.reset()
     }
 
-    /**
-     * Extracts direct, playable stream candidates for [track] using the bundled yt-dlp.
-     */
     suspend fun extract(
         context: Context,
-        track: YouTubeTrack
+        track: YouTubeTrack,
+        forceRefresh: Boolean = false
+    ): YouTubeApiResult<NewPipeYouTubeClient.ExtractedPlayableMedia> =
+        extractPlayableStreams(context, track, forceRefresh)
+
+    suspend fun extractPlayableStreams(
+        context: Context,
+        track: YouTubeTrack,
+        forceRefresh: Boolean = false
     ): YouTubeApiResult<NewPipeYouTubeClient.ExtractedPlayableMedia> = withContext(Dispatchers.IO) {
-        if (recentlyFailed(track.videoId)) {
-            return@withContext YouTubeApiResult.Error("Stream extractor skipped after a recent failure.")
+        if (shouldSkip(track.videoId, forceRefresh)) {
+            val msg = if (healthTracker.isCircuitOpen()) {
+                "Bot check — trying another engine…"
+            } else {
+                "Skipped recently failed yt-dlp extraction."
+            }
+            return@withContext YouTubeApiResult.Error(msg, isLoginRequired = false)
         }
-        // Only one yt-dlp subprocess at a time to keep memory pressure low on emulators.
+
+        val initRes = YoutubeDlInitializer.ensureInitialized(context)
+        if (initRes.isFailure) {
+            healthTracker.recordFailure(track.videoId, isTimeoutOrUnhealthy = true)
+            return@withContext YouTubeApiResult.Error(
+                message = "Native extractor unavailable — trying another engine…",
+                isLoginRequired = false
+            )
+        }
+
         extractMutex.withLock {
-            val initRes = YoutubeDlInitializer.ensureInitialized(context)
-            if (initRes.isFailure) {
-                markFailed(track.videoId)
-                return@withContext YouTubeApiResult.Error(
-                    "Stream extractor engine unavailable: ${initRes.exceptionOrNull()?.message.orEmpty()}"
+            if (shouldSkip(track.videoId, forceRefresh)) {
+                return@withLock YouTubeApiResult.Error(
+                    message = "Bot check — trying another engine…",
+                    isLoginRequired = false
                 )
             }
+
             try {
-                withTimeout(EXTRACT_TIMEOUT_MS) {
-                    val watchUrl = "https://www.youtube.com/watch?v=${track.videoId}"
-                    val request = YoutubeDLRequest(watchUrl).apply {
+                val info = withTimeoutOrNull(EXTRACT_TIMEOUT_MS) {
+                    val request = YoutubeDLRequest(track.watchUrl).apply {
                         addOption("--no-playlist")
                         addOption("--no-warnings")
                         addOption("--no-cache-dir")
-                        // web_signed / tv_signed are the poToken-free signed clients in newer
-                        // yt-dlp builds; android / android_vr / tv are the classic app clients.
-                        // Unsupported clients (on older bundled builds) are skipped by yt-dlp
-                        // with a warning, so this list is safe for either vintage.
-                        addOption(
-                            "--extractor-args",
-                            "youtube:player_client=web_signed,tv_signed,android,android_vr,tv"
-                        )
+                        addOption("--socket-timeout", "10")
+                        addOption("--extractor-args", PLAYER_CLIENTS)
+                        // IMPORTANT: Never pass -f or --dump-json to YoutubeDL.getInfo().
                     }
-                    val info = YoutubeDL.getInstance().getInfo(request)
-                    val bestSingleUrl = info.url?.takeIf { it.startsWith("http") }
-                    val durationSec = info.duration.toDouble().takeIf { it > 0.0 }
-                        ?: (track.durationMs / 1000.0).takeIf { it > 0.0 }
-                        ?: 0.0
-                    parse(info.formats.orEmpty(), durationSec.toFloat(), bestSingleUrl)
+                    YoutubeDL.getInstance().getInfo(request)
                 }
+
+                if (info == null) {
+                    healthTracker.recordFailure(track.videoId, isTimeoutOrUnhealthy = true)
+                    return@withLock YouTubeApiResult.Error(
+                        message = "Bot check — trying another engine…",
+                        isLoginRequired = false
+                    )
+                }
+
+                val bestSingleUrl = info.url?.takeIf { it.startsWith("http", ignoreCase = true) }
+                val durationSec = info.duration.toDouble().takeIf { it > 0.0 }
+                    ?: (track.durationMs / 1000.0).takeIf { it > 0.0 }
+                    ?: 0.0
+
+                val result = parseFormats(
+                    formats = info.formats.orEmpty(),
+                    durationSec = durationSec.toFloat(),
+                    bestSingleUrl = bestSingleUrl
+                )
+                if (result is YouTubeApiResult.Success) {
+                    healthTracker.recordSuccess(track.videoId)
+                } else {
+                    healthTracker.recordFailure(track.videoId, isTimeoutOrUnhealthy = false)
+                }
+                result
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                markFailed(track.videoId)
+                val rawMsg = e.localizedMessage?.trim().orEmpty()
+                val isAuth = YouTubeErrorMapper.isBotOrAuthError(rawMsg)
+                val isTimeout = rawMsg.contains("timeout", ignoreCase = true) ||
+                    rawMsg.contains("timed out", ignoreCase = true)
+                healthTracker.recordFailure(track.videoId, isTimeoutOrUnhealthy = isTimeout)
                 YouTubeApiResult.Error(
-                    "Stream extraction failed: ${e.message?.take(160).orEmpty()}".trim()
+                    message = YouTubeErrorMapper.toFriendlyErrorMessage(rawMsg, isLoginRequired = isAuth),
+                    isLoginRequired = isAuth
                 )
             }
         }
     }
 
-    private fun parse(
+    private fun parseFormats(
         formats: List<VideoFormat>,
         durationSec: Float,
         bestSingleUrl: String?
     ): YouTubeApiResult<NewPipeYouTubeClient.ExtractedPlayableMedia> {
-        val audioOnly = formats.filter { isAudioOnly(it) }.sortedByDescending { it.abr }
-        val muxed = formats.filter { isMuxed(it) }.sortedByDescending { it.height }
-        val videoOnly = formats.filter { isVideoOnly(it) }.sortedByDescending { it.height }
+        val valid = formats.filter { it.url.orEmpty().startsWith("http", ignoreCase = true) }
+
+        val audioOnly = valid.filter { isAudioOnly(it) }
+        val aacAudio = audioOnly.filter {
+            val ext = it.ext.orEmpty().lowercase(Locale.US)
+            val acodec = it.acodec.orEmpty().lowercase(Locale.US)
+            ext in setOf("m4a", "aac") || acodec.contains("mp4a") || acodec.contains("aac")
+        }.sortedByDescending { it.abr.takeIf { b -> b > 0 } ?: 0 }
+        val otherAudio = audioOnly.filterNot { it in aacAudio }
+            .sortedByDescending { it.abr.takeIf { b -> b > 0 } ?: 0 }
+        val orderedAudio = aacAudio + otherAudio
+        val bestAudioForMerge = aacAudio.firstOrNull() ?: otherAudio.firstOrNull()
+
+        val muxed = valid.filter { isMuxed(it) }.sortedBy { fmt ->
+            val h = fmt.height.takeIf { it > 0 } ?: 720
+            abs(h - 480)
+        }
+        val videoOnly = valid.filter { fmt ->
+            isVideoOnly(fmt) && (fmt.height in 144..1080 || fmt.height <= 0)
+        }.sortedWith(
+            compareByDescending<VideoFormat> { fmt ->
+                val ext = fmt.ext.orEmpty().lowercase(Locale.US)
+                val vcodec = fmt.vcodec.orEmpty().lowercase(Locale.US)
+                ext == "mp4" || vcodec.contains("avc")
+            }.thenBy { fmt ->
+                val h = fmt.height.takeIf { it > 0 } ?: 720
+                abs(h - 480)
+            }
+        )
 
         val audioSeen = HashSet<String>()
         val audioCandidates = buildList {
-            audioOnly.forEach { fmt ->
+            orderedAudio.forEach { fmt ->
                 val url = fmt.url ?: return@forEach
                 if (!audioSeen.add(url)) return@forEach
+                val kbps = fmt.abr.takeIf { it > 0 } ?: 0
                 add(
                     NewPipeYouTubeClient.PlayableStreamCandidate.AudioOnly(
                         url = url,
                         mimeType = mimeFor(fmt.ext),
-                        bitrateKbps = fmt.abr.toInt(),
-                        label = audioLabel(fmt)
+                        bitrateKbps = kbps,
+                        label = audioLabel(fmt, kbps)
                     )
                 )
             }
-            // Some extractor versions resolve only the single best format; use its url.
+            muxed.forEach { fmt ->
+                val url = fmt.url ?: return@forEach
+                if (!audioSeen.add(url)) return@forEach
+                val h = fmt.height.takeIf { it > 0 } ?: 0
+                add(
+                    NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo(
+                        url = url,
+                        height = h,
+                        label = if (h > 0) "${h}p Stream" else "Progressive Stream"
+                    )
+                )
+            }
+            // Fallback for extractor builds that return only a top-level URL.
             if (isEmpty() && bestSingleUrl != null) {
                 add(
                     NewPipeYouTubeClient.PlayableStreamCandidate.AudioOnly(
@@ -145,35 +218,33 @@ internal object YoutubeDlStreamExtractor {
             }
         }
 
-        val bestAudioUrl = audioOnly.firstOrNull()?.url
-
         val videoSeen = HashSet<String>()
         val videoCandidates = buildList {
-            // Adaptive: pair each video-only stream with the best audio stream
-            // (Media3 MergingMediaSource joins them; sync happens in the player layer).
-            if (bestAudioUrl != null) {
+            val mergeAudioUrl = bestAudioForMerge?.url
+            if (!mergeAudioUrl.isNullOrBlank()) {
                 videoOnly.take(5).forEach { v ->
                     val vUrl = v.url ?: return@forEach
-                    if (!videoSeen.add("am:$vUrl|$bestAudioUrl")) return@forEach
+                    if (!videoSeen.add("am:$vUrl|$mergeAudioUrl")) return@forEach
+                    val h = v.height.takeIf { it > 0 } ?: 0
                     add(
                         NewPipeYouTubeClient.PlayableStreamCandidate.AdaptiveMerged(
                             videoUrl = vUrl,
-                            audioUrl = bestAudioUrl,
-                            height = v.height,
-                            label = if (v.height > 0) "${v.height}p · Adaptive" else "Adaptive Video"
+                            audioUrl = mergeAudioUrl,
+                            height = h,
+                            label = if (h > 0) "${h}p · Adaptive" else "Adaptive Video"
                         )
                     )
                 }
             }
-            // Muxed progressive streams (universal fallback).
             muxed.forEach { fmt ->
                 val url = fmt.url ?: return@forEach
                 if (!videoSeen.add("mx:$url")) return@forEach
+                val h = fmt.height.takeIf { it > 0 } ?: 0
                 add(
                     NewPipeYouTubeClient.PlayableStreamCandidate.MuxedVideo(
                         url = url,
-                        height = fmt.height,
-                        label = if (fmt.height > 0) "${fmt.height}p Stream" else "Video"
+                        height = h,
+                        label = if (h > 0) "${h}p · Video" else "Video Stream"
                     )
                 )
             }
@@ -189,7 +260,7 @@ internal object YoutubeDlStreamExtractor {
         }
 
         if (audioCandidates.isEmpty() && videoCandidates.isEmpty()) {
-            return YouTubeApiResult.Error("Stream extractor returned no playable formats.")
+            return YouTubeApiResult.Error("No playable stream found for this track.")
         }
 
         return YouTubeApiResult.Success(
@@ -204,7 +275,10 @@ internal object YoutubeDlStreamExtractor {
     private fun isAudioOnly(f: VideoFormat): Boolean {
         val v = f.vcodec.orEmpty()
         val a = f.acodec.orEmpty()
-        return (v.isBlank() || v == "none") && a.isNotBlank() && a != "none"
+        val ext = f.ext.orEmpty().lowercase(Locale.US)
+        val noVideo = v.isBlank() || v == "none"
+        val hasAudio = a.isNotBlank() && a != "none"
+        return noVideo && (hasAudio || ext in setOf("m4a", "mp3", "opus", "aac", "webm"))
     }
 
     private fun isMuxed(f: VideoFormat): Boolean {
@@ -220,11 +294,9 @@ internal object YoutubeDlStreamExtractor {
     }
 
     private fun mimeFor(ext: String?): String = when (ext?.lowercase(Locale.US)) {
-        "m4a" -> "audio/mp4"
-        "aac" -> "audio/aac"
+        "m4a", "aac" -> "audio/mp4"
         "mp3" -> "audio/mpeg"
-        "opus" -> "audio/ogg"
-        "ogg" -> "audio/ogg"
+        "opus", "ogg" -> "audio/ogg"
         "webm" -> "audio/webm"
         else -> "audio/mp4"
     }
@@ -234,8 +306,12 @@ internal object YoutubeDlStreamExtractor {
         return clean.substringAfterLast('.', "").takeIf { it.length in 2..4 }
     }
 
-    private fun audioLabel(f: VideoFormat): String {
-        val ext = f.ext?.uppercase(Locale.US).orEmpty().ifBlank { "AUDIO" }
-        return if (f.abr > 0) "$ext · ${f.abr.toInt()}k" else ext
+    private fun audioLabel(f: VideoFormat, kbps: Int): String {
+        val ext = when (f.ext?.lowercase(Locale.US)) {
+            "m4a", "aac" -> "AAC"
+            "opus" -> "Opus"
+            else -> f.ext?.uppercase(Locale.US).orEmpty().ifBlank { "Audio" }
+        }
+        return if (kbps > 0) "$ext · ${kbps}k" else ext
     }
 }
