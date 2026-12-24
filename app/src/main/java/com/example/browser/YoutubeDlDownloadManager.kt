@@ -10,8 +10,6 @@ import android.webkit.MimeTypeMap
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -26,20 +24,12 @@ data class DownloadedMediaResult(
 
 class YoutubeDlDownloadManager(private val context: Context) {
 
-    private val initMutex = Mutex()
-
     @Volatile
     private var initialized = false
 
     private suspend fun ensureInitialized(): Result<Unit> = withContext(Dispatchers.IO) {
-        if (initialized) return@withContext Result.success(Unit)
-        initMutex.withLock {
-            if (initialized) return@withLock Result.success(Unit)
-            runCatching {
-                // Uses strictly bundled native binaries inside the signed APK (no remote self-update)
-                YoutubeDL.getInstance().init(context)
-                initialized = true
-            }
+        YoutubeDlInitializer.ensureInitialized(context).also { result ->
+            if (result.isSuccess) initialized = true
         }
     }
 

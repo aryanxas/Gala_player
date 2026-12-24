@@ -1,33 +1,37 @@
 package com.example.data.youtube
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.webkit.CookieManager
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.services.youtube.PoTokenProvider
 import org.schabi.newpipe.extractor.services.youtube.PoTokenResult
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * NewPipeExtractor v0.27.1-compatible Web client [PoTokenProvider].
- * Strictly implements only [getWebClientPoToken] returning a [PoTokenResult] containing
- * `visitorData`, `playerRequestPoToken`, and `streamingDataPoToken`.
  *
- * Uses a lightweight, off-screen Android [WebView] on the main thread (never blocking the main
- * looper) to load https://m.youtube.com/ or https://www.youtube.com/embed/{videoId}, read active
- * `VISITOR_DATA`, and capture a matching BotGuard `poToken`. Cached in memory and encrypted
- * SharedPreferences via [YouTubeSessionStore], with automatic invalidation on 403 / LOGIN_REQUIRED.
+ * Design goals (vs. the previous per-call WebView approach):
+ *   - NEVER blocks the playback hot path. [getWebClientPoToken] returns a cached, real
+ *     poToken if we have one, otherwise returns null immediately and warms one in the
+ *     background. Blocking WebView creation on NewPipe's network thread was a primary
+ *     cause of the `aw_browser_terminator.cc(154)` renderer crashes.
+ *   - Reuses [GalaWebViewPool] (a single, long-lived WebView) instead of creating and
+ *     destroying a fresh WebView for every extraction. This eliminates renderer churn.
+ *
+ * Important reality: a genuine BotGuard poToken cannot be reliably read from
+ * `window.ytcfg.get('PO_TOKEN')` (that field is not populated on YouTube pages). The
+ * reliable, production path for native ExoPlayer playback is [YoutubeDlStreamExtractor]
+ * (android player client, poToken-free). This provider is best-effort and only returns a
+ * [PoTokenResult] when a REAL non-blank poToken was captured, so we never feed NewPipe a
+ * fake empty poToken (which is worse than none).
  */
 internal class WebClientPoTokenProvider(
     context: Context
@@ -35,215 +39,69 @@ internal class WebClientPoTokenProvider(
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioScope = CoroutineScope(Dispatchers.IO + Job())
     private val refreshInFlight = AtomicBoolean(false)
+    private val fetchMutex = Mutex()
 
     override fun getWebClientPoToken(videoId: String): PoTokenResult? {
         val cleanId = videoId.trim().takeIf { YouTubeMusicRepository.isValidVideoId(it) }.orEmpty()
+
+        // Only return when we have a genuine poToken; otherwise let NewPipe proceed without one.
         YouTubeSessionStore.getPoTokenCache()?.let { cached ->
-            if (cached.visitorData.isNotBlank()) {
-                return PoTokenResult(
-                    cached.visitorData,
-                    cached.poToken,
-                    cached.poToken
-                )
+            if (cached.visitorData.isNotBlank() && cached.poToken.isNotBlank()) {
+                return PoTokenResult(cached.visitorData, cached.poToken, cached.poToken)
             }
         }
 
-        // Never block the main thread with a latch.
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            triggerBackgroundWarmup(cleanId)
-            return null
-        }
-
-        val fetched = fetchPoTokenViaWebView(cleanId)
-        return fetched?.let {
-            PoTokenResult(
-                it.visitorData,
-                it.poToken,
-                it.poToken
-            )
-        }
+        // Warm opportunistically without blocking playback.
+        triggerBackgroundWarmup(cleanId)
+        return null
     }
 
     /**
-     * Proactively warms the cached visitorData / poToken on a background thread.
+     * Proactively warms the cached visitorData / poToken on a background coroutine using the
+     * shared [GalaWebViewPool]. Single-flight guarded so sign-in + auto-warm don't collide.
      */
     fun triggerBackgroundWarmup(videoId: String = "") {
         if (YouTubeSessionStore.getPoTokenCache() != null) return
         if (!refreshInFlight.compareAndSet(false, true)) return
-        mainHandler.post {
-            loadAndExtract(videoId) { visitorData, poToken ->
-                if (visitorData.isNotBlank() || poToken.isNotBlank()) {
-                    YouTubeSessionStore.savePoTokenCache(visitorData, poToken, videoId)
-                }
+        ioScope.launch {
+            try {
+                captureViaPool(videoId)
+            } finally {
                 refreshInFlight.set(false)
             }
         }
     }
 
-    /**
-     * Forces cache invalidation after an HTTP 403 or LOGIN_REQUIRED response.
-     */
+    /** Forces cache invalidation after an HTTP 403 or LOGIN_REQUIRED response. */
     fun invalidateCache() {
         YouTubeSessionStore.invalidatePoTokenCache()
     }
 
-    private fun fetchPoTokenViaWebView(videoId: String): YouTubeSessionStore.CachedPoToken? {
-        val latch = CountDownLatch(1)
-        val resultRef = AtomicReference<YouTubeSessionStore.CachedPoToken?>(null)
-
-        mainHandler.post {
-            loadAndExtract(videoId) { visitorData, poToken ->
-                if (visitorData.isNotBlank() || poToken.isNotBlank()) {
-                    YouTubeSessionStore.savePoTokenCache(visitorData, poToken, videoId)
-                    resultRef.set(
-                        YouTubeSessionStore.CachedPoToken(
-                            visitorData = visitorData,
-                            poToken = poToken,
-                            videoId = videoId,
-                            createdAtMs = System.currentTimeMillis()
-                        )
-                    )
-                }
-                latch.countDown()
-            }
-        }
-
-        runCatching { latch.await(FETCH_TIMEOUT_SECONDS, TimeUnit.SECONDS) }
-        return resultRef.get()
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun loadAndExtract(
-        videoId: String,
-        onComplete: (visitorData: String, poToken: String) -> Unit
-    ) {
-        val finished = AtomicBoolean(false)
-        var webView: WebView? = null
-        var settleRunnable: Runnable? = null
-        lateinit var timeoutRunnable: Runnable
-
-        fun destroySafely(wv: WebView?) {
-            if (wv == null) return
-            runCatching {
-                wv.stopLoading()
-                wv.webViewClient = WebViewClient()
-                wv.webChromeClient = null
-                wv.removeAllViews()
-            }
-            // Defer native Chromium teardown to a later message so JS/renderer callbacks complete cleanly.
-            mainHandler.post {
-                runCatching { wv.destroy() }
-            }
-        }
-
-        fun finish(visitorData: String, poToken: String) {
-            if (!finished.compareAndSet(false, true)) return
-            mainHandler.removeCallbacks(timeoutRunnable)
-            settleRunnable?.let { mainHandler.removeCallbacks(it) }
-            settleRunnable = null
-            val wv = webView
-            webView = null
-            destroySafely(wv)
-            onComplete(visitorData, poToken)
-        }
-
-        timeoutRunnable = Runnable { finish("", "") }
-        mainHandler.postDelayed(timeoutRunnable, WEBVIEW_TIMEOUT_MS)
-
-        runCatching {
-            val wv = WebView(appContext)
-            webView = wv
-
-            with(wv.settings) {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                loadsImagesAutomatically = false
-                blockNetworkImage = true
-                allowFileAccess = false
-                allowContentAccess = false
-                javaScriptCanOpenWindowsAutomatically = false
-                mediaPlaybackRequiresUserGesture = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                cacheMode = WebSettings.LOAD_DEFAULT
-                val defaultUa = userAgentString
-                if (defaultUa.contains("; wv")) {
-                    userAgentString = defaultUa.replace("; wv", "")
-                }
-            }
-
-            runCatching {
-                val cm = CookieManager.getInstance()
-                cm.setAcceptCookie(true)
-                cm.setAcceptThirdPartyCookies(wv, false)
-                val stored = YouTubeSessionStore.getCookieHeader()
-                if (!stored.isNullOrBlank()) {
-                    stored.split(";").forEach { part ->
-                        val trimmed = part.trim()
-                        if (trimmed.contains("=")) {
-                            cm.setCookie("https://m.youtube.com", "$trimmed; Domain=.youtube.com; Path=/; Secure")
-                        }
-                    }
-                }
-            }
-
-            wv.webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?
-                ): Boolean {
-                    val uri = request?.url ?: return true
-                    val scheme = uri.scheme?.lowercase()
-                    if (scheme != "https") return true
-                    return !YouTubeSessionStore.isYouTubeHost(uri.host)
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    if (finished.get() || view == null) return
-                    val currentHost = runCatching { Uri.parse(url.orEmpty()).host }.getOrNull()
-                    if (!YouTubeSessionStore.isYouTubeHost(currentHost)) return
-
-                    settleRunnable?.let { mainHandler.removeCallbacks(it) }
-                    val runnable = Runnable {
-                        if (finished.get() || webView == null) return@Runnable
-                        runCatching {
-                            view.evaluateJavascript(EXTRACT_TOKENS_JS) { rawJson ->
-                                val (visitorData, poToken) = parseExtractionResult(rawJson)
-                                finish(visitorData, poToken)
-                            }
-                        }.onFailure {
-                            finish("", "")
-                        }
-                    }
-                    settleRunnable = runnable
-                    // Delay briefly so YouTube's inline ytcfg and BotGuard integrity script execute.
-                    mainHandler.postDelayed(runnable, JS_SETTLE_DELAY_MS)
-                }
-
-                override fun onRenderProcessGone(
-                    view: WebView?,
-                    detail: RenderProcessGoneDetail?
-                ): Boolean {
-                    finish("", "")
-                    return true
-                }
-            }
-
-            val targetUrl = if (videoId.isNotBlank()) {
+    private suspend fun captureViaPool(videoId: String) {
+        fetchMutex.withLock {
+            val target = if (videoId.isNotBlank()) {
                 "https://www.youtube.com/embed/$videoId?hl=en&rel=0"
             } else {
                 "https://m.youtube.com/?app=m&persist_app=1"
             }
-            wv.loadUrl(targetUrl)
-        }.onFailure {
-            finish("", "")
+            GalaWebViewPool.loadUrl(target)
+            // Give YouTube's inline ytcfg / integrity script a moment to execute.
+            delay(JS_SETTLE_DELAY_MS)
+            val raw = GalaWebViewPool.evaluateJs(EXTRACT_TOKENS_JS) ?: return
+            val (visitor, po) = parseExtractionResult(raw)
+            if (visitor.isNotBlank() || po.isNotBlank()) {
+                YouTubeSessionStore.savePoTokenCache(visitor, po, videoId)
+            }
+            GalaWebViewPool.clear()
         }
     }
 
     private fun parseExtractionResult(raw: String?): Pair<String, String> {
         if (raw.isNullOrBlank() || raw == "null") return "" to ""
         return runCatching {
-            // evaluateJavascript returns a JSON-quoted string literal for object.toString() results.
+            // evaluateJavascript returns a JSON-quoted string literal for object results.
             val unwrapped = if (raw.startsWith("\"") && raw.endsWith("\"")) {
                 JSONObject("{\"v\":$raw}").optString("v")
             } else {
@@ -257,8 +115,6 @@ internal class WebClientPoTokenProvider(
     }
 
     private companion object {
-        const val FETCH_TIMEOUT_SECONDS = 9L
-        const val WEBVIEW_TIMEOUT_MS = 8_500L
         const val JS_SETTLE_DELAY_MS = 1_200L
 
         val EXTRACT_TOKENS_JS = """
@@ -273,8 +129,6 @@ internal class WebClientPoTokenProvider(
                   if (!visitorData && service && service.client && service.client.visitorData) {
                     visitorData = service.client.visitorData;
                   }
-                  var pot = window.ytcfg.get('PO_TOKEN') || '';
-                  if (pot) poToken = String(pot);
                 }
                 if (!visitorData && window.yt && window.yt.config_) {
                   visitorData = window.yt.config_.VISITOR_DATA || '';
@@ -283,10 +137,9 @@ internal class WebClientPoTokenProvider(
                   var m = document.cookie.match(/(?:^|;\s*)VISITOR_INFO1_LIVE=([^;]+)/);
                   if (m && m[1]) visitorData = decodeURIComponent(m[1]);
                 }
-                if (!poToken && window.ytInitialPlayerResponse &&
-                    window.ytInitialPlayerResponse.serviceTrackingParams) {
-                  var cfg = window.ytInitialPlayerResponse.webPlayerContextConfig || {};
-                  if (cfg.poToken) poToken = String(cfg.poToken);
+                if (window.ytInitialPlayerResponse && window.ytInitialPlayerResponse.streamingData) {
+                  var sd = window.ytInitialPlayerResponse.streamingData;
+                  if (sd.playerPoToken) poToken = String(sd.playerPoToken);
                 }
                 if (!poToken && window.__ytPoToken) {
                   poToken = String(window.__ytPoToken);
