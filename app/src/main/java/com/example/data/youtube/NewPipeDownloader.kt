@@ -148,7 +148,11 @@ internal class NewPipeOkHttpDownloader(
     }
 
     companion object {
+        // NewPipeExtractor v0.27.1 issues its InnerTube player request using the WEB client,
+        // which expects a desktop Chrome User-Agent. A mobile or Firefox UA mismatch is a common
+        // trigger for bot/LOGIN_REQUIRED responses and broken client version negotiation.
         const val DEFAULT_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 }

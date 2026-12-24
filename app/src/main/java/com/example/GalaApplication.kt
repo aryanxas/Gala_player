@@ -12,7 +12,9 @@ import com.example.data.preferences.AppPreferencesRepository
 import com.example.data.preferences.TrackOverridesStore
 import com.example.data.repository.GalaRepository
 import com.example.data.scanner.MediaStoreScanner
+import com.example.data.youtube.GalaWebViewPool
 import com.example.data.youtube.NewPipeYouTubeClient
+import com.example.data.youtube.YouTubeMusicRepository
 import com.example.feedback.BassHapticsEngine
 import com.example.feedback.UiFeedbackManager
 import com.example.playback.AudioEffectsController
@@ -60,6 +62,9 @@ class GalaApplication : Application() {
         analyzer = OnDeviceAudioAnalyzer(this)
         repository = GalaRepository(this, database.galaDao(), scanner, analyzer)
         NewPipeYouTubeClient.initialize(this)
+        YouTubeMusicRepository.init(this)
+        // Single, reused off-screen WebView for token extraction (kills renderer churn).
+        GalaWebViewPool.init(this)
         visualizerProcessor = PcmVisualizerProcessor()
         effectsController = AudioEffectsController()
         playbackClient = PlaybackControllerClient(this)
