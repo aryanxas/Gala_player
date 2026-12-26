@@ -111,6 +111,23 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private val _upNextState = MutableStateFlow(UpNextQueueState())
     val upNextState: StateFlow<UpNextQueueState> = _upNextState.asStateFlow()
 
+    private val _activeQueueSource = MutableStateFlow(QueueSource.YT)
+    val activeQueueSource: StateFlow<QueueSource> = _activeQueueSource.asStateFlow()
+
+    private val _asQueueState = MutableStateFlow(AsQueueState())
+    val asQueueState: StateFlow<AsQueueState> = _asQueueState.asStateFlow()
+
+    private data class CachedAsPlaylist(
+        val tracks: List<OnlineTrack>,
+        val seedTitle: String,
+        val seedArtist: String,
+        val seedMatchedLabel: String
+    )
+    private val asPlaylistCache = object : LinkedHashMap<String, CachedAsPlaylist>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedAsPlaylist>?): Boolean = size > 30
+    }
+    private val resolvedYtMatchCache = java.util.concurrent.ConcurrentHashMap<String, OnlineTrack>()
+
     private var searchJob: Job? = null
     private var liveSearchJob: Job? = null
     private var homeJob: Job? = null
@@ -122,6 +139,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private var loadMoreJob: Job? = null
     private var quickSearchJob: Job? = null
     private var librarySearchJob: Job? = null
+    private var chosicGenerateJob: Job? = null
+    private var asPreResolveJob: Job? = null
+    private var asTapResolveJob: Job? = null
     private var lastQueryUsed: String = ""
     private var activeStyleProfile: StyleProfile? = null
     private var loadMoreVariantIndex = 0
@@ -253,9 +273,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         librarySearchJob?.cancel()
         libraryRelatedJob?.cancel()
         adaptHomeJob?.cancel()
+        chosicGenerateJob?.cancel()
+        asPreResolveJob?.cancel()
+        asTapResolveJob?.cancel()
 
         preloadedStreams.clear()
         preloadedAudioFallbacks.clear()
+        synchronized(asPlaylistCache) { asPlaylistCache.clear() }
+        resolvedYtMatchCache.clear()
         sessionPlayedUrls.clear()
         lastQueryUsed = ""
         activeStyleProfile = null
@@ -265,6 +290,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         homeLoadedOnce = false
 
         _upNextState.value = UpNextQueueState()
+        _activeQueueSource.value = QueueSource.YT
+        _asQueueState.value = AsQueueState()
         _uiState.update { state ->
             state.copy(
                 query = "",
@@ -1143,6 +1170,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     fun resolveForPlayback(
         track: OnlineTrack,
         keepExistingQueue: Boolean = false,
+        fromAsQueue: Boolean = false,
+        asStableKey: String? = null,
         onReady: (ResolvedAudioStream) -> Unit
     ) {
         if (!_uiState.value.onlineEnabled) return
@@ -1163,7 +1192,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     genreHint = _uiState.value.selectedGenre.label
                 )
                 galaPreferStore?.recordPlayPreference(
-                    trackId = "sc:${track.pageUrl.ifBlank { cachedStream.streamUrl }}",
+                    trackId = "yt:${track.pageUrl.ifBlank { cachedStream.streamUrl }}",
                     genre = enrichedGenre,
                     artist = cachedStream.artist,
                     weightDelta = 1.2f
@@ -1176,20 +1205,34 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 genreHint = enrichedGenre
             )
             _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null, errorMessage = null) }
-            _upNextState.update {
-                it.copy(
-                    activePageUrl = track.pageUrl,
-                    resolvingPageUrl = null,
-                    errorMessage = null,
-                    fallbackMessage = when {
-                        cachedStream.isFallback && isYtMusicTrack -> "Audio mode · YT Music"
-                        cachedStream.isFallback -> "Playing YT Music audio"
-                        else -> null
-                    }
-                )
+            if (fromAsQueue) {
+                _asQueueState.update {
+                    it.copy(
+                        activeTrackKey = asStableKey ?: it.activeTrackKey,
+                        resolvingTrackKey = null,
+                        errorMessage = null
+                    )
+                }
+            } else {
+                _upNextState.update {
+                    it.copy(
+                        activePageUrl = track.pageUrl,
+                        resolvingPageUrl = null,
+                        errorMessage = null,
+                        fallbackMessage = when {
+                            cachedStream.isFallback && isYtMusicTrack -> "Audio mode · YT Music"
+                            cachedStream.isFallback -> "Playing YT Music audio"
+                            else -> null
+                        }
+                    )
+                }
             }
             onReady(cachedStream)
-            schedulePreloadNextFive(track.pageUrl)
+            if (fromAsQueue) {
+                schedulePreResolveNextThreeAs()
+            } else {
+                schedulePreloadNextFive(track.pageUrl)
+            }
             return
         }
 
@@ -1199,13 +1242,23 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(isResolvingStream = true, resolvingPageUrl = track.pageUrl, errorMessage = null)
             }
             val isYtMusicTrack = NewPipeService.isYouTubeUrl(track.pageUrl)
-            _upNextState.update {
-                it.copy(
-                    activePageUrl = if (keepExistingQueue) track.pageUrl else it.activePageUrl,
-                    resolvingPageUrl = track.pageUrl,
-                    errorMessage = null,
-                    fallbackMessage = if (isYtMusicTrack) "Opening YouTube player…" else null
-                )
+            if (fromAsQueue) {
+                _asQueueState.update {
+                    it.copy(
+                        activeTrackKey = asStableKey ?: it.activeTrackKey,
+                        resolvingTrackKey = asStableKey ?: it.resolvingTrackKey,
+                        errorMessage = null
+                    )
+                }
+            } else {
+                _upNextState.update {
+                    it.copy(
+                        activePageUrl = if (keepExistingQueue) track.pageUrl else it.activePageUrl,
+                        resolvingPageUrl = track.pageUrl,
+                        errorMessage = null,
+                        fallbackMessage = if (isYtMusicTrack) "Opening YouTube player…" else null
+                    )
+                }
             }
             when (val result = NewPipeService.resolveWithSoundCloudFallback(track, getApplication())) {
                 is OnlineResult.Success -> {
@@ -1226,7 +1279,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                         sessionPlayedUrls.add(track.pageUrl)
                     }
                     galaPreferStore?.recordPlayPreference(
-                        trackId = "sc:${track.pageUrl.ifBlank { stream.streamUrl }}",
+                        trackId = "yt:${track.pageUrl.ifBlank { stream.streamUrl }}",
                         genre = enrichedGenre,
                         artist = stream.artist,
                         weightDelta = 1.2f
@@ -1238,35 +1291,54 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                         genreHint = enrichedGenre
                     )
                     _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null) }
-                    _upNextState.update {
-                        it.copy(
-                            activePageUrl = track.pageUrl,
-                            resolvingPageUrl = null,
-                            fallbackMessage = when {
-                                stream.isFallback && isYtMusicTrack -> "Audio mode · YT Music"
-                                stream.isFallback -> "Playing YT Music audio"
-                                else -> null
-                            }
-                        )
+                    if (fromAsQueue) {
+                        _asQueueState.update {
+                            it.copy(
+                                activeTrackKey = asStableKey ?: it.activeTrackKey,
+                                resolvingTrackKey = null
+                            )
+                        }
+                    } else {
+                        _upNextState.update {
+                            it.copy(
+                                activePageUrl = track.pageUrl,
+                                resolvingPageUrl = null,
+                                fallbackMessage = when {
+                                    stream.isFallback && isYtMusicTrack -> "Audio mode · YT Music"
+                                    stream.isFallback -> "Playing YT Music audio"
+                                    else -> null
+                                }
+                            )
+                        }
                     }
                     onReady(stream)
-                    schedulePreloadNextFive(track.pageUrl)
+                    if (fromAsQueue) {
+                        schedulePreResolveNextThreeAs()
+                    } else {
+                        schedulePreloadNextFive(track.pageUrl)
+                    }
                 }
-                is OnlineResult.Disabled -> handleResolveFailure(result.message)
-                is OnlineResult.Unavailable -> handleResolveFailure(result.message)
-                is OnlineResult.RateLimited -> handleResolveFailure(result.message)
-                is OnlineResult.Error -> handleResolveFailure(result.message)
+                is OnlineResult.Disabled -> handleResolveFailure(result.message, fromAsQueue)
+                is OnlineResult.Unavailable -> handleResolveFailure(result.message, fromAsQueue)
+                is OnlineResult.RateLimited -> handleResolveFailure(result.message, fromAsQueue)
+                is OnlineResult.Error -> handleResolveFailure(result.message, fromAsQueue)
             }
         }
     }
 
-    private fun handleResolveFailure(message: String) {
-        AppDiagnostics.error("SoundCloud", "Stream resolve failed: $message", code = "RESOLVE_ERR")
+    private fun handleResolveFailure(message: String, fromAsQueue: Boolean = false) {
+        AppDiagnostics.error("YTMusic", "Stream resolve failed: $message", code = "RESOLVE_ERR")
         _uiState.update {
             it.copy(isResolvingStream = false, resolvingPageUrl = null, errorMessage = message)
         }
-        _upNextState.update {
-            it.copy(resolvingPageUrl = null, errorMessage = message)
+        if (fromAsQueue) {
+            _asQueueState.update {
+                it.copy(resolvingTrackKey = null, errorMessage = message)
+            }
+        } else {
+            _upNextState.update {
+                it.copy(resolvingPageUrl = null, errorMessage = message)
+            }
         }
     }
 
@@ -1394,6 +1466,23 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         val cleanTitle = title.trim()
         val cleanArtist = artist.trim()
         if (cleanTitle.isBlank()) return
+
+        // When navigating inside the AS (Chosic) queue, keep the YT queue completely untouched
+        if (!forceRefresh && _activeQueueSource.value == QueueSource.AS && sourcePageUrl.isNotBlank()) {
+            val ytId = SnapWcMp4Extractor.extractYouTubeVideoId(sourcePageUrl)
+            val asMatch = if (!ytId.isNullOrBlank()) {
+                _asQueueState.value.tracks.firstOrNull { it.resolvedVideoId == ytId }
+            } else {
+                _asQueueState.value.tracks.firstOrNull { it.pageUrl == sourcePageUrl }
+            }
+            if (asMatch != null) {
+                if (_asQueueState.value.activeTrackKey != asMatch.pageUrl) {
+                    _asQueueState.update { it.copy(activeTrackKey = asMatch.pageUrl) }
+                }
+                schedulePreResolveNextThreeAs()
+                return
+            }
+        }
 
         val current = _upNextState.value
 
@@ -1664,8 +1753,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         upNextJob?.cancel()
         loadMoreJob?.cancel()
         quickSearchJob?.cancel()
+        chosicGenerateJob?.cancel()
+        asPreResolveJob?.cancel()
+        asTapResolveJob?.cancel()
         _upNextState.update {
             it.copy(isLoadingInitial = false, isLoadingMore = false, isQuickSearching = false)
+        }
+        _asQueueState.update {
+            it.copy(isGenerating = false, resolvingTrackKey = null, preResolvingKeys = emptySet(), progressStage = "")
         }
     }
 
@@ -1756,6 +1851,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearActiveOnlineMarker() {
         _upNextState.update { it.copy(activePageUrl = null, fallbackMessage = null) }
+        _asQueueState.update { it.copy(activeTrackKey = null) }
     }
 
     fun skipInUpNext(
@@ -1765,6 +1861,23 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         userInitiatedSkip: Boolean = false,
         onReady: (ResolvedAudioStream) -> Unit
     ): Boolean {
+        if (_activeQueueSource.value == QueueSource.AS) {
+            val asState = _asQueueState.value
+            val asList = asState.tracks
+            if (asList.isNotEmpty()) {
+                val curIdx = asState.activeTrackKey?.let { key -> asList.indexOfFirst { it.pageUrl == key } } ?: -1
+                val nextAsTrack = if (curIdx == -1) {
+                    if (forward) asList.first() else asList.last()
+                } else if (forward) {
+                    asList[(curIdx + 1) % asList.size]
+                } else {
+                    asList[(curIdx - 1 + asList.size) % asList.size]
+                }
+                playAsTrack(nextAsTrack, onReady = onReady)
+                return true
+            }
+        }
+
         val state = _upNextState.value
         val activeUrl = state.activePageUrl
         if (forward && userInitiatedSkip && !activeUrl.isNullOrBlank()) {
@@ -1781,7 +1894,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             resolveJob?.cancel()
             resolveJob = viewModelScope.launch {
                 _uiState.update { it.copy(isResolvingStream = true, errorMessage = null) }
-                when (val res = NewPipeService.search(query)) {
+                when (val res = NewPipeService.searchYouTubeMusic(query, limit = 30)) {
                     is OnlineResult.Success -> {
                         val cleaned = NewPipeService.deduplicateTracks(res.data, excludeSeedTitle = cleanTitle)
                         _upNextState.update {
@@ -1820,6 +1933,463 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
         resolveForPlayback(nextTrack, keepExistingQueue = true, onReady = onReady)
         return true
+    }
+
+    /**
+     * Switches between "YT" (YouTube Music suggestions) and "AS" (Chosic ~100 similar songs).
+     * Never interrupts the currently playing track — only switches what appears under UP NEXT
+     * and what plays next.
+     */
+    fun selectQueueSource(
+        source: QueueSource,
+        seedTrackId: String,
+        seedTitle: String,
+        seedArtist: String
+    ) {
+        _activeQueueSource.value = source
+        if (source == QueueSource.AS) {
+            ensureAsQueueForSeed(
+                seedTrackId = seedTrackId,
+                seedTitle = seedTitle,
+                seedArtist = seedArtist,
+                forceRefresh = false
+            )
+        }
+    }
+
+    /**
+     * Loads the cached AS (Chosic) playlist for [seedTrackId] immediately if available,
+     * otherwise kicks off the offscreen WebView automation engine without touching the YT queue.
+     */
+    fun ensureAsQueueForSeed(
+        seedTrackId: String,
+        seedTitle: String,
+        seedArtist: String,
+        forceRefresh: Boolean = false
+    ) {
+        if (!NewPipeConfig.ONLINE_ENABLED) {
+            _asQueueState.update {
+                it.copy(isGenerating = false, errorMessage = "Online features are disabled.")
+            }
+            return
+        }
+        val cleanTitle = seedTitle.trim()
+        val cleanArtist = seedArtist.trim()
+        if (cleanTitle.isBlank()) return
+
+        val cacheKey = ChosicSeedCleaner.buildSeedCacheKey(seedTrackId, cleanTitle, cleanArtist)
+        val seedQuery = ChosicSeedCleaner.buildSeedQuery(cleanTitle, cleanArtist)
+        val current = _asQueueState.value
+
+        if (!forceRefresh) {
+            if (current.seedCacheKey == cacheKey && current.tracks.isNotEmpty()) {
+                schedulePreResolveNextThreeAs()
+                return
+            }
+            val cached = synchronized(asPlaylistCache) { asPlaylistCache[cacheKey] }
+            if (cached != null && cached.tracks.isNotEmpty()) {
+                val hydrated = cached.tracks.map { hydrateFromResolvedYtCache(it) }
+                _asQueueState.update {
+                    it.copy(
+                        seedCacheKey = cacheKey,
+                        seedTitle = cached.seedTitle,
+                        seedArtist = cached.seedArtist,
+                        seedQuery = seedQuery,
+                        seedMatchedLabel = cached.seedMatchedLabel,
+                        tracks = hydrated,
+                        activeTrackKey = if (it.seedCacheKey == cacheKey) it.activeTrackKey else null,
+                        isGenerating = false,
+                        progressStage = "",
+                        errorMessage = null,
+                        isCaptchaError = false,
+                        isFromCache = true,
+                        failedTrackErrors = emptyMap()
+                    )
+                }
+                schedulePreResolveNextThreeAs()
+                return
+            }
+            if (current.seedCacheKey == cacheKey && current.isGenerating) {
+                return
+            }
+        }
+
+        chosicGenerateJob?.cancel()
+        asPreResolveJob?.cancel()
+        chosicGenerateJob = viewModelScope.launch {
+            _asQueueState.update {
+                it.copy(
+                    seedCacheKey = cacheKey,
+                    seedTitle = cleanTitle,
+                    seedArtist = cleanArtist,
+                    seedQuery = seedQuery,
+                    seedMatchedLabel = if (forceRefresh || it.seedCacheKey != cacheKey) "" else it.seedMatchedLabel,
+                    tracks = if (forceRefresh || it.seedCacheKey != cacheKey) emptyList() else it.tracks,
+                    activeTrackKey = if (forceRefresh || it.seedCacheKey != cacheKey) null else it.activeTrackKey,
+                    isGenerating = true,
+                    progressStage = "Loading Chosic…",
+                    errorMessage = null,
+                    isCaptchaError = false,
+                    isFromCache = false,
+                    preResolvingKeys = emptySet(),
+                    failedTrackErrors = emptyMap()
+                )
+            }
+
+            when (
+                val result = ChosicPlaylistGenerator.generateSimilarPlaylist(
+                    context = getApplication(),
+                    seedTitle = cleanTitle,
+                    seedArtist = cleanArtist,
+                    onProgress = { stage ->
+                        _asQueueState.update { st ->
+                            if (st.seedCacheKey == cacheKey && st.isGenerating) {
+                                st.copy(progressStage = stage)
+                            } else st
+                        }
+                    }
+                )
+            ) {
+                is ChosicFetchResult.Success -> {
+                    val hydrated = result.tracks.map { hydrateFromResolvedYtCache(it) }
+                    synchronized(asPlaylistCache) {
+                        asPlaylistCache[cacheKey] = CachedAsPlaylist(
+                            tracks = hydrated,
+                            seedTitle = cleanTitle,
+                            seedArtist = cleanArtist,
+                            seedMatchedLabel = result.seedMatchedLabel
+                        )
+                    }
+                    _asQueueState.update {
+                        if (it.seedCacheKey != cacheKey) it else it.copy(
+                            tracks = hydrated,
+                            seedMatchedLabel = result.seedMatchedLabel,
+                            isGenerating = false,
+                            progressStage = "",
+                            errorMessage = null,
+                            isCaptchaError = false,
+                            isFromCache = false
+                        )
+                    }
+                    schedulePreResolveNextThreeAs()
+                }
+                is ChosicFetchResult.CaptchaRequired -> {
+                    _asQueueState.update {
+                        if (it.seedCacheKey != cacheKey) it else it.copy(
+                            isGenerating = false,
+                            progressStage = "",
+                            errorMessage = result.message,
+                            isCaptchaError = true
+                        )
+                    }
+                }
+                is ChosicFetchResult.Timeout -> {
+                    _asQueueState.update {
+                        if (it.seedCacheKey != cacheKey) it else it.copy(
+                            isGenerating = false,
+                            progressStage = "",
+                            errorMessage = result.message,
+                            isCaptchaError = false
+                        )
+                    }
+                }
+                is ChosicFetchResult.Error -> {
+                    _asQueueState.update {
+                        if (it.seedCacheKey != cacheKey) it else it.copy(
+                            isGenerating = false,
+                            progressStage = "",
+                            errorMessage = result.message,
+                            isCaptchaError = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openAsInteractiveFallback() {
+        _asQueueState.update { it.copy(showInteractiveFallback = true) }
+    }
+
+    fun dismissAsInteractiveFallback() {
+        _asQueueState.update { it.copy(showInteractiveFallback = false) }
+    }
+
+    fun applyInteractiveAsTracks(
+        seedTrackId: String,
+        seedTitle: String,
+        seedArtist: String,
+        tracksJson: String,
+        seedMatchedLabel: String
+    ): Boolean {
+        val candidates = ChosicSeedCleaner.parseChosicCandidatesJson(tracksJson)
+        val built = ChosicSeedCleaner.buildAsTracks(
+            candidates = candidates,
+            seedTitle = seedTitle,
+            seedArtist = seedArtist,
+            limit = ChosicSeedCleaner.MAX_AS_TRACKS
+        )
+        if (built.isEmpty()) return false
+
+        val cacheKey = ChosicSeedCleaner.buildSeedCacheKey(seedTrackId, seedTitle, seedArtist)
+        val hydrated = built.map { hydrateFromResolvedYtCache(it) }
+        synchronized(asPlaylistCache) {
+            asPlaylistCache[cacheKey] = CachedAsPlaylist(
+                tracks = hydrated,
+                seedTitle = seedTitle.trim(),
+                seedArtist = seedArtist.trim(),
+                seedMatchedLabel = seedMatchedLabel.trim()
+            )
+        }
+        chosicGenerateJob?.cancel()
+        _asQueueState.update {
+            it.copy(
+                seedCacheKey = cacheKey,
+                seedTitle = seedTitle.trim(),
+                seedArtist = seedArtist.trim(),
+                seedQuery = ChosicSeedCleaner.buildSeedQuery(seedTitle, seedArtist),
+                seedMatchedLabel = seedMatchedLabel.trim(),
+                tracks = hydrated,
+                activeTrackKey = null,
+                isGenerating = false,
+                progressStage = "",
+                errorMessage = null,
+                isCaptchaError = false,
+                isFromCache = false,
+                showInteractiveFallback = false,
+                failedTrackErrors = emptyMap()
+            )
+        }
+        schedulePreResolveNextThreeAs()
+        return true
+    }
+
+    private fun schedulePreResolveNextThreeAs() {
+        if (!_uiState.value.onlineEnabled) return
+        val state = _asQueueState.value
+        val queue = state.tracks
+        if (queue.isEmpty()) return
+
+        val curIdx = state.activeTrackKey?.let { key ->
+            queue.indexOfFirst { it.pageUrl == key }
+        } ?: -1
+        val startIdx = (curIdx + 1).coerceAtLeast(0)
+        if (startIdx >= queue.size) return
+
+        val nextThree = queue.subList(startIdx, minOf(startIdx + 3, queue.size))
+            .filter { it.resolvedVideoId.isBlank() }
+        if (nextThree.isEmpty()) return
+
+        asPreResolveJob?.cancel()
+        asPreResolveJob = viewModelScope.launch {
+            val seedKeyAtStart = state.seedCacheKey
+            for (candidate in nextThree) {
+                if (!_uiState.value.onlineEnabled) break
+                val cachedMatch = resolvedYtMatchCache[candidate.pageUrl]
+                if (cachedMatch != null && cachedMatch.resolvedVideoId.isNotBlank()) {
+                    applyResolvedMatchToAsTrack(seedKeyAtStart, candidate.pageUrl, cachedMatch)
+                    continue
+                }
+                _asQueueState.update { st ->
+                    if (st.seedCacheKey != seedKeyAtStart) st else st.copy(
+                        preResolvingKeys = st.preResolvingKeys + candidate.pageUrl
+                    )
+                }
+                when (val res = NewPipeService.resolveYouTubeMusicVideoMatch(candidate.title, candidate.artist)) {
+                    is OnlineResult.Success -> {
+                        if (res.data.resolvedVideoId.isNotBlank()) {
+                            resolvedYtMatchCache[candidate.pageUrl] = res.data
+                            applyResolvedMatchToAsTrack(seedKeyAtStart, candidate.pageUrl, res.data)
+                        }
+                    }
+                    is OnlineResult.Unavailable -> markAsTrackResolveError(seedKeyAtStart, candidate.pageUrl, res.message)
+                    is OnlineResult.Error -> markAsTrackResolveError(seedKeyAtStart, candidate.pageUrl, res.message)
+                    is OnlineResult.RateLimited -> markAsTrackResolveError(seedKeyAtStart, candidate.pageUrl, res.message)
+                    is OnlineResult.Disabled -> break
+                }
+                _asQueueState.update { st ->
+                    st.copy(preResolvingKeys = st.preResolvingKeys - candidate.pageUrl)
+                }
+            }
+        }
+    }
+
+    fun playAsTrack(
+        track: OnlineTrack,
+        onReady: (ResolvedAudioStream) -> Unit
+    ) {
+        if (!_uiState.value.onlineEnabled) return
+        val stableKey = track.pageUrl
+        val cachedMatch = resolvedYtMatchCache[stableKey]
+        val existingVidId = track.resolvedVideoId.ifBlank { cachedMatch?.resolvedVideoId.orEmpty() }
+
+        if (existingVidId.isNotBlank()) {
+            val resolvedTrack = track.copy(
+                pageUrl = "https://music.youtube.com/watch?v=$existingVidId",
+                service = OnlineService.YOUTUBE_MUSIC,
+                durationSeconds = if (track.durationSeconds > 0L) track.durationSeconds else (cachedMatch?.durationSeconds ?: 0L),
+                thumbnailUrl = track.thumbnailUrl.ifBlank { cachedMatch?.thumbnailUrl.orEmpty() },
+                resolvedVideoId = existingVidId
+            )
+            _asQueueState.update {
+                it.copy(
+                    activeTrackKey = stableKey,
+                    resolvingTrackKey = null,
+                    errorMessage = null,
+                    failedTrackErrors = it.failedTrackErrors - stableKey
+                )
+            }
+            resolveForPlayback(
+                track = resolvedTrack,
+                keepExistingQueue = true,
+                fromAsQueue = true,
+                asStableKey = stableKey,
+                onReady = onReady
+            )
+            return
+        }
+
+        asTapResolveJob?.cancel()
+        asTapResolveJob = viewModelScope.launch {
+            val seedKeyAtStart = _asQueueState.value.seedCacheKey
+            _asQueueState.update {
+                it.copy(
+                    resolvingTrackKey = stableKey,
+                    errorMessage = null,
+                    failedTrackErrors = it.failedTrackErrors - stableKey
+                )
+            }
+            when (val res = NewPipeService.resolveYouTubeMusicVideoMatch(track.title, track.artist)) {
+                is OnlineResult.Success -> {
+                    val matched = res.data
+                    val vidId = matched.resolvedVideoId
+                    if (vidId.isBlank()) {
+                        markAsTrackResolveError(seedKeyAtStart, stableKey, "No playable YouTube Music ID found.")
+                        _asQueueState.update { it.copy(resolvingTrackKey = null) }
+                        return@launch
+                    }
+                    resolvedYtMatchCache[stableKey] = matched
+                    applyResolvedMatchToAsTrack(seedKeyAtStart, stableKey, matched)
+                    val playbackTrack = track.copy(
+                        pageUrl = "https://music.youtube.com/watch?v=$vidId",
+                        service = OnlineService.YOUTUBE_MUSIC,
+                        durationSeconds = if (track.durationSeconds > 0L) track.durationSeconds else matched.durationSeconds,
+                        thumbnailUrl = track.thumbnailUrl.ifBlank { matched.thumbnailUrl },
+                        resolvedVideoId = vidId
+                    )
+                    _asQueueState.update {
+                        it.copy(
+                            activeTrackKey = stableKey,
+                            resolvingTrackKey = null,
+                            errorMessage = null
+                        )
+                    }
+                    resolveForPlayback(
+                        track = playbackTrack,
+                        keepExistingQueue = true,
+                        fromAsQueue = true,
+                        asStableKey = stableKey,
+                        onReady = onReady
+                    )
+                }
+                is OnlineResult.Unavailable -> {
+                    markAsTrackResolveError(seedKeyAtStart, stableKey, res.message)
+                    _asQueueState.update { it.copy(resolvingTrackKey = null, errorMessage = res.message) }
+                }
+                is OnlineResult.Error -> {
+                    markAsTrackResolveError(seedKeyAtStart, stableKey, res.message)
+                    _asQueueState.update { it.copy(resolvingTrackKey = null, errorMessage = res.message) }
+                }
+                is OnlineResult.RateLimited -> {
+                    markAsTrackResolveError(seedKeyAtStart, stableKey, res.message)
+                    _asQueueState.update { it.copy(resolvingTrackKey = null, errorMessage = res.message) }
+                }
+                is OnlineResult.Disabled -> {
+                    _asQueueState.update { it.copy(resolvingTrackKey = null, errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
+    fun moveAsTrack(fromIndex: Int, toIndex: Int) {
+        _asQueueState.update { state ->
+            val list = state.tracks.toMutableList()
+            if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) {
+                return@update state
+            }
+            val item = list.removeAt(fromIndex)
+            list.add(toIndex, item)
+            synchronized(asPlaylistCache) {
+                asPlaylistCache[state.seedCacheKey]?.let { cached ->
+                    asPlaylistCache[state.seedCacheKey] = cached.copy(tracks = list)
+                }
+            }
+            state.copy(tracks = list)
+        }
+        schedulePreResolveNextThreeAs()
+    }
+
+    fun removeAsTrack(stableKey: String) {
+        _asQueueState.update { state ->
+            val updated = state.tracks.filterNot { it.pageUrl == stableKey }
+            synchronized(asPlaylistCache) {
+                asPlaylistCache[state.seedCacheKey]?.let { cached ->
+                    asPlaylistCache[state.seedCacheKey] = cached.copy(tracks = updated)
+                }
+            }
+            state.copy(
+                tracks = updated,
+                activeTrackKey = if (state.activeTrackKey == stableKey) null else state.activeTrackKey,
+                failedTrackErrors = state.failedTrackErrors - stableKey
+            )
+        }
+        schedulePreResolveNextThreeAs()
+    }
+
+    private fun hydrateFromResolvedYtCache(track: OnlineTrack): OnlineTrack {
+        val cached = resolvedYtMatchCache[track.pageUrl] ?: return track
+        if (cached.resolvedVideoId.isBlank()) return track
+        return track.copy(
+            resolvedVideoId = track.resolvedVideoId.ifBlank { cached.resolvedVideoId },
+            durationSeconds = if (track.durationSeconds > 0L) track.durationSeconds else cached.durationSeconds,
+            thumbnailUrl = track.thumbnailUrl.ifBlank { cached.thumbnailUrl }
+        )
+    }
+
+    private fun applyResolvedMatchToAsTrack(
+        seedCacheKey: String,
+        stableKey: String,
+        matched: OnlineTrack
+    ) {
+        _asQueueState.update { state ->
+            if (state.seedCacheKey != seedCacheKey) return@update state
+            val updated = state.tracks.map { item ->
+                if (item.pageUrl == stableKey) {
+                    item.copy(
+                        resolvedVideoId = matched.resolvedVideoId,
+                        durationSeconds = if (item.durationSeconds > 0L) item.durationSeconds else matched.durationSeconds,
+                        thumbnailUrl = item.thumbnailUrl.ifBlank { matched.thumbnailUrl }
+                    )
+                } else item
+            }
+            synchronized(asPlaylistCache) {
+                asPlaylistCache[seedCacheKey]?.let { cached ->
+                    asPlaylistCache[seedCacheKey] = cached.copy(tracks = updated)
+                }
+            }
+            state.copy(
+                tracks = updated,
+                failedTrackErrors = state.failedTrackErrors - stableKey
+            )
+        }
+    }
+
+    private fun markAsTrackResolveError(seedCacheKey: String, stableKey: String, message: String) {
+        _asQueueState.update { state ->
+            if (state.seedCacheKey != seedCacheKey) state else state.copy(
+                failedTrackErrors = state.failedTrackErrors + (stableKey to message)
+            )
+        }
     }
 
     private fun pickDistinctTrack(tracks: List<OnlineTrack>, currentTitle: String?): OnlineTrack? {

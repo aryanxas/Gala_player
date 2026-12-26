@@ -737,6 +737,136 @@ object NewPipeService {
         OnlineResult.Success(collected.distinctBy { it.pageUrl }.take(limit))
     }
 
+    /**
+     * Lazily resolves a single song (e.g. a Chosic AS queue item) to its best matching
+     * YouTube Music audio/video entry using InnerTube WEB_REMIX `/search` (with broad
+     * WEB_REMIX and NewPipeExtractor YouTube fallbacks).
+     * Returns the matched [OnlineTrack] with [OnlineTrack.resolvedVideoId] populated.
+     */
+    suspend fun resolveYouTubeMusicVideoMatch(
+        title: String,
+        artist: String = ""
+    ): OnlineResult<OnlineTrack> = withContext(Dispatchers.IO) {
+        if (!NewPipeConfig.ONLINE_ENABLED) return@withContext OnlineResult.Disabled()
+        val query = ChosicSeedCleaner.buildSeedQuery(title, artist)
+        if (query.isBlank()) {
+            return@withContext OnlineResult.Unavailable("Missing title for YouTube Music lookup.")
+        }
+
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val clientContext = JSONObject().put(
+            "client",
+            JSONObject()
+                .put("clientName", "WEB_REMIX")
+                .put("clientVersion", "1.20250101.01.00")
+                .put("hl", "en")
+                .put("gl", "US")
+        )
+        val candidates = ArrayList<OnlineTrack>()
+
+        fun queryInnerTube(params: String?) {
+            val payload = JSONObject()
+                .put("context", clientContext)
+                .put("query", query)
+            if (!params.isNullOrBlank()) {
+                payload.put("params", params)
+            }
+            val req = Request.Builder()
+                .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+                .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .header("Accept-Language", NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE)
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+            val body = probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return
+                resp.body?.string().orEmpty()
+            }
+            if (body.isNotBlank()) {
+                collectYtMusicListItems(JSONObject(body), candidates, maxItems = 15)
+            }
+        }
+
+        try {
+            withTimeout(10_000L) {
+                runCatching { queryInnerTube("EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D") }
+                    .onFailure { Log.w(TAG, "YT Music lazy match (songs) failed for '$query': ${it.message}") }
+
+                var bestSoFar = candidates
+                    .filter { extractYouTubeVideoId(it.pageUrl).length >= 6 }
+                    .maxByOrNull { ChosicSeedCleaner.scoreYouTubeCandidate(title, artist, it) }
+                var bestScore = bestSoFar?.let { ChosicSeedCleaner.scoreYouTubeCandidate(title, artist, it) } ?: Int.MIN_VALUE
+
+                if (bestSoFar == null || bestScore < 60) {
+                    runCatching { queryInnerTube(null) }
+                        .onFailure { Log.w(TAG, "YT Music lazy match (broad) failed for '$query': ${it.message}") }
+                    bestSoFar = candidates
+                        .filter { extractYouTubeVideoId(it.pageUrl).length >= 6 }
+                        .maxByOrNull { ChosicSeedCleaner.scoreYouTubeCandidate(title, artist, it) }
+                    bestScore = bestSoFar?.let { ChosicSeedCleaner.scoreYouTubeCandidate(title, artist, it) } ?: Int.MIN_VALUE
+                }
+
+                if (bestSoFar == null || bestScore < 35) {
+                    runCatching {
+                        ensureInitialized()
+                        val extractor = ServiceList.YouTube.getSearchExtractor(query)
+                        extractor.fetchPage()
+                        extractor.initialPage.items
+                            .filterIsInstance<StreamInfoItem>()
+                            .take(10)
+                            .forEach { item ->
+                                val url = item.url ?: return@forEach
+                                val vidId = extractYouTubeVideoId(url)
+                                if (vidId.length < 6) return@forEach
+                                val itemTitle = item.name.orEmpty().trim()
+                                val itemArtist = item.uploaderName.orEmpty()
+                                    .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+                                    .trim()
+                                    .ifBlank { "YT Music" }
+                                if (itemTitle.isBlank() || isNonMusicVideo(itemTitle, itemArtist)) return@forEach
+                                candidates.add(
+                                    OnlineTrack(
+                                        title = itemTitle,
+                                        artist = itemArtist,
+                                        pageUrl = "https://music.youtube.com/watch?v=$vidId",
+                                        durationSeconds = item.duration.coerceAtLeast(0L),
+                                        thumbnailUrl = item.thumbnails.lastOrNull()?.url.orEmpty(),
+                                        service = OnlineService.YOUTUBE_MUSIC,
+                                        viewCount = item.viewCount.coerceAtLeast(0L)
+                                    )
+                                )
+                            }
+                    }.onFailure {
+                        Log.w(TAG, "NewPipe YT lazy match fallback failed for '$query': ${it.message}")
+                    }
+                }
+
+                val winner = candidates
+                    .distinctBy { extractYouTubeVideoId(it.pageUrl).ifBlank { it.pageUrl } }
+                    .filter { extractYouTubeVideoId(it.pageUrl).length >= 6 }
+                    .maxByOrNull { ChosicSeedCleaner.scoreYouTubeCandidate(title, artist, it) }
+                    ?: return@withTimeout OnlineResult.Unavailable("No YouTube Music match found for '$title'.")
+
+                val vidId = SnapWcMp4Extractor.extractYouTubeVideoId(winner.pageUrl)
+                    ?: extractYouTubeVideoId(winner.pageUrl)
+                OnlineResult.Success(
+                    winner.copy(
+                        pageUrl = "https://music.youtube.com/watch?v=$vidId",
+                        service = OnlineService.YOUTUBE_MUSIC,
+                        resolvedVideoId = vidId
+                    )
+                )
+            }
+        } catch (_: TimeoutCancellationException) {
+            OnlineResult.Error("YouTube Music lookup timed out for '$title'.")
+        } catch (e: IOException) {
+            OnlineResult.Error("Network error finding '$title' on YouTube Music.", e)
+        } catch (e: Exception) {
+            OnlineResult.Error("Could not match '$title' on YouTube Music.", e)
+        }
+    }
+
     suspend fun fetchYouTubeMusicTrendingSongs(
         genreQuery: String = "",
         limit: Int = 35

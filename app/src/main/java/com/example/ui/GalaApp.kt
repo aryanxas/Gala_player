@@ -136,6 +136,7 @@ import com.example.model.VisualizerStyle
 import androidx.compose.ui.res.painterResource
 import com.example.R
 import com.example.online.OnlineViewModel
+import com.example.online.QueueSource
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.EnergyOriginMode
 import com.example.ui.components.FloatingMiniPlayer
@@ -149,6 +150,9 @@ import com.example.ui.components.OnlineMiniPlayerBar
 import com.example.ui.components.ThemeEnergyBackdropCanvas
 import com.example.ui.components.ThemeEnergyWaveOverlay
 import com.example.ui.components.YouTubeIframeController
+import com.example.ui.components.YouTubeIframePlayerView
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.zIndex
 import com.example.ui.components.rememberThemeRippleController
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.TextFields
@@ -266,6 +270,8 @@ fun GalaApp(
     val showUpdateDialog by appUpdateViewModel.showDialog.collectAsStateWithLifecycle()
     val onlineUiState by onlineViewModel.uiState.collectAsStateWithLifecycle()
     val upNextState by onlineViewModel.upNextState.collectAsStateWithLifecycle()
+    val queueSource by onlineViewModel.activeQueueSource.collectAsStateWithLifecycle()
+    val asQueueState by onlineViewModel.asQueueState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -319,6 +325,30 @@ fun GalaApp(
 
     // Active YouTube IFrame player handle bridged to GalaViewModel transport controls
     val activeYtControllerRef = remember { mutableStateOf<YouTubeIframeController?>(null) }
+    var ytVideoSlotRect by remember { mutableStateOf<Rect?>(null) }
+    var isYtVideoSlotVisible by remember { mutableStateOf(false) }
+
+    // Keep CPU awake while YouTube IFrame video continues playing audio in background / screen-off
+    val ytBgContext = LocalContext.current.applicationContext
+    val isYtIframePlaying = activeOnlineStream?.isYouTubeIframe == true && playbackSnapshot.isPlaying
+    DisposableEffect(ytBgContext, isYtIframePlaying) {
+        val wakeLock = if (isYtIframePlaying) {
+            runCatching {
+                val pm = ytBgContext.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "GalaPlayer:YtBgPlayback")?.apply {
+                    setReferenceCounted(false)
+                    acquire(3L * 60L * 60L * 1000L)
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+        onDispose {
+            runCatching {
+                if (wakeLock?.isHeld == true) wakeLock.release()
+            }
+        }
+    }
 
     // Auto-advance to the next suggestion when an online stream finishes
     DisposableEffect(viewModel, onlineViewModel) {
@@ -955,6 +985,24 @@ fun GalaApp(
                                 currentTrack = currentTrack,
                                 activeOnlineStream = activeOnlineStream,
                                 isPlaying = playbackSnapshot.isPlaying,
+                                positionMs = playbackSnapshot.positionMs,
+                                durationMs = playbackSnapshot.durationMs,
+                                isBuffering = isPlaybackBuffering,
+                                onSkipNext = {
+                                    val curStream = activeOnlineStream
+                                    if (curStream != null) {
+                                        onlineViewModel.skipInUpNext(
+                                            forward = true,
+                                            currentTitle = curStream.title,
+                                            currentArtist = curStream.artist,
+                                            userInitiatedSkip = true
+                                        ) { nextStream ->
+                                            viewModel.playOnlineStream(nextStream)
+                                        }
+                                    } else {
+                                        viewModel.skipNext()
+                                    }
+                                },
                                 onGoOnline = { viewModel.setOfflineMode(false) },
                                 onOpenStudio = {
                                     uiFeedback?.buttonTap()
@@ -1870,9 +1918,150 @@ fun GalaApp(
                                         if (added) "Added to Up Next Mix" else "Already in Up Next Mix"
                                     )
                                 }
+                            },
+                            queueSource = queueSource,
+                            asQueueState = asQueueState,
+                            onSelectQueueSource = { source: QueueSource ->
+                                uiFeedback?.tabSwitch()
+                                val seedId = activeOnlineStream?.sourcePageUrl?.takeIf { it.isNotBlank() }
+                                    ?: track.fingerprint
+                                onlineViewModel.selectQueueSource(
+                                    source = source,
+                                    seedTrackId = seedId,
+                                    seedTitle = track.title,
+                                    seedArtist = track.artist
+                                )
+                            },
+                            onPlayAsTrack = { asTrack ->
+                                uiFeedback?.buttonTap()
+                                onlineViewModel.playAsTrack(asTrack) { stream ->
+                                    viewModel.playOnlineStream(stream)
+                                }
+                            },
+                            onRetryAsQueue = {
+                                val seedId = activeOnlineStream?.sourcePageUrl?.takeIf { it.isNotBlank() }
+                                    ?: track.fingerprint
+                                onlineViewModel.ensureAsQueueForSeed(
+                                    seedTrackId = seedId,
+                                    seedTitle = track.title,
+                                    seedArtist = track.artist,
+                                    forceRefresh = true
+                                )
+                            },
+                            onOpenAsInteractiveFallback = onlineViewModel::openAsInteractiveFallback,
+                            onDismissAsInteractiveFallback = onlineViewModel::dismissAsInteractiveFallback,
+                            onApplyInteractiveAsTracks = { tracksJson, seedMatchedLabel ->
+                                val seedId = activeOnlineStream?.sourcePageUrl?.takeIf { it.isNotBlank() }
+                                    ?: track.fingerprint
+                                onlineViewModel.applyInteractiveAsTracks(
+                                    seedTrackId = seedId,
+                                    seedTitle = track.title,
+                                    seedArtist = track.artist,
+                                    tracksJson = tracksJson,
+                                    seedMatchedLabel = seedMatchedLabel
+                                )
+                            },
+                            onMoveAsTrack = onlineViewModel::moveAsTrack,
+                            onRemoveAsTrack = onlineViewModel::removeAsTrack,
+                            onYtVideoSlotChanged = { rect, visible ->
+                                ytVideoSlotRect = rect
+                                isYtVideoSlotVisible = visible
                             }
                         )
                     }
+                }
+            }
+
+            // Persistent background-capable YouTube IFrame player: sits pixel-aligned inside
+            // Now Playing's 1:1 rounded video frame when visible, and shrinks to 1dp behind the UI
+            // (never disposed/paused) when collapsed, in Lyrics/Queue/Browser, or screen-off.
+            val persistentYtStream = activeOnlineStream?.takeIf {
+                it.isYouTubeIframe && it.youtubeVideoId.isNotBlank()
+            }
+            if (persistentYtStream != null) {
+                val slot = ytVideoSlotRect
+                val origin = themeRipple.rootOriginInWindow
+                val localDensity = LocalDensity.current
+                val canDisplayYtInline = isNowPlayingExpanded &&
+                    isYtVideoSlotVisible &&
+                    slot != null &&
+                    slot.width > 1f &&
+                    slot.height > 1f &&
+                    !showEqualizerOverlay &&
+                    !showStudioOverlay &&
+                    !showGlassStudioOverlay &&
+                    !showFontSelectorOverlay &&
+                    !asQueueState.showInteractiveFallback
+                val ytContainerModifier = if (canDisplayYtInline && slot != null) {
+                    val slotW = with(localDensity) { slot.width.toDp() }
+                    val slotH = with(localDensity) { slot.height.toDp() }
+                    val offX = (slot.left - origin.x).roundToInt()
+                    val offY = (slot.top - origin.y).roundToInt()
+                    Modifier
+                        .offset { IntOffset(offX, offY) }
+                        .size(slotW, slotH)
+                        .clip(RoundedCornerShape(18.dp))
+                        .zIndex(2f)
+                } else {
+                    Modifier
+                        .offset { IntOffset(0, 0) }
+                        .size(1.dp)
+                        .graphicsLayer { alpha = 0.01f }
+                        .zIndex(-10f)
+                }
+                Box(modifier = ytContainerModifier) {
+                    YouTubeIframePlayerView(
+                        videoId = persistentYtStream.youtubeVideoId,
+                        startSeconds = (playbackSnapshot.positionMs / 1000f).coerceAtLeast(0f),
+                        isVisibleInStage = canDisplayYtInline,
+                        backgroundPlayback = true,
+                        onControllerReady = { ctrl ->
+                            activeYtControllerRef.value = ctrl
+                        },
+                        onControllerDisposed = {
+                            activeYtControllerRef.value = null
+                            viewModel.updateExternalPlaybackState(isPlaying = false, isBuffering = false)
+                        },
+                        onStateChanged = viewModel::updateExternalPlaybackState,
+                        onProgressChanged = viewModel::updateExternalProgress,
+                        onDurationChanged = viewModel::updateExternalDuration,
+                        onEnded = {
+                            if (!preferences.offlineMode) {
+                                val cur = viewModel.activeOnlineStream.value
+                                onlineViewModel.skipInUpNext(
+                                    forward = true,
+                                    currentTitle = cur?.title,
+                                    currentArtist = cur?.artist
+                                ) { nextStream ->
+                                    viewModel.playOnlineStream(nextStream)
+                                }
+                            }
+                        },
+                        onError = {
+                            if (!preferences.offlineMode) {
+                                val failedStream = viewModel.activeOnlineStream.value ?: persistentYtStream
+                                onlineViewModel.fallbackToSoundCloudAudio(
+                                    stream = failedStream,
+                                    positionMs = playbackSnapshot.positionMs,
+                                    reasonLabel = "Audio mode · YT Music"
+                                ) { audioStream, resumePos ->
+                                    viewModel.playOnlineStream(
+                                        stream = audioStream,
+                                        seekPositionMs = resumePos,
+                                        isRetry = true
+                                    )
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                if (canDisplayYtInline) {
+                                    scaleX = 1.78f
+                                    scaleY = 1.78f
+                                }
+                            }
+                    )
                 }
             }
 

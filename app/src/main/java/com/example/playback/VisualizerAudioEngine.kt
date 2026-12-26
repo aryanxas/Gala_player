@@ -40,7 +40,8 @@ fun rememberStudioVisualizerFrame(
     liveFrame: VisualizerFrame,
     isPlaying: Boolean,
     audioSessionId: Int,
-    sensitivity: Float = 1.25f
+    sensitivity: Float = 1.25f,
+    bpm: Int? = null
 ): State<VisualizerFrame> {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -146,7 +147,7 @@ fun rememberStudioVisualizerFrame(
     }
 
     // Lifecycle-safe feed switcher & calm harmonic fallback generator
-    LaunchedEffect(isForeground, isPlaying, liveFrame, fxFrame.value) {
+    LaunchedEffect(isForeground, isPlaying, liveFrame, fxFrame.value, bpm) {
         if (!isForeground) return@LaunchedEffect
 
         val activeLive = when {
@@ -160,12 +161,13 @@ fun rememberStudioVisualizerFrame(
             return@LaunchedEffect
         }
 
-        // Smooth ambient harmonic motion when paused or awaiting live PCM buffers
+        // Smooth ambient tempo-synced motion when paused, awaiting live PCM buffers, or in WebView/IFrame playback
+        val beatFreqHz = ((bpm?.takeIf { it in 55..210 } ?: 115) / 60.0)
         var phase = (System.nanoTime() / 1_000_000_000.0) % 100.0
-        val energyScale = if (isPlaying) 0.58f else 0.16f
+        val energyScale = if (isPlaying) 0.62f else 0.14f
         while (true) {
             phase += 0.016
-            val beatWave = max(0.0, sin(phase * 2.0 * PI * 1.92)).let { it * it * it }.toFloat()
+            val beatWave = max(0.0, sin(phase * 2.0 * PI * beatFreqHz)).let { it * it * it }.toFloat()
             val beatPulse = (beatWave * energyScale * 1.15f).coerceIn(0f, 1f)
             var bassSum = 0f
             var trebleSum = 0f

@@ -64,10 +64,12 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -126,7 +128,7 @@ private const val DESKTOP_USER_AGENT =
 /**
  * Clean, extractor-free in-app web browser matching the original Gala Browser UI.
  * Pure black start page, circular cyan-ringed Speed Dial grid, scrollable 17-item overflow menu,
- * full-screen tab switcher, Browser Settings modal sheet, and floating draggable album-art button.
+ * full-screen tab switcher, Browser Settings modal sheet, and collapsible frosted-glass song bar.
  * Contains zero video/audio extractors, sniffers, or bypass scripts.
  */
 @Composable
@@ -143,6 +145,10 @@ fun BrowserScreen(
     onCloseOnlineStream: () -> Unit,
     onShowMessage: (String) -> Unit,
     onExitBrowser: () -> Unit,
+    positionMs: Long = 0L,
+    durationMs: Long = 0L,
+    isBuffering: Boolean = false,
+    onSkipNext: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(),
     modifier: Modifier = Modifier
 ) {
@@ -305,7 +311,7 @@ fun BrowserScreen(
                             .padding(start = 2.dp, end = 2.dp, top = statusBarTop + 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Gala glowing logo button (exits Browser back to Home)
+                        // Gala white transparent logo button (exits Browser back to Home)
                         IconButton(
                             onClick = {
                                 feedback?.buttonTap()
@@ -316,14 +322,14 @@ fun BrowserScreen(
                                 .testTag("browser_exit_logo_button")
                         ) {
                             Image(
-                                painter = painterResource(R.drawable.gala_app_logo),
+                                painter = painterResource(R.drawable.gala_app_logo_white),
                                 contentDescription = "Back to Gala Player",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.size(28.dp)
                             )
                         }
 
-                        // Translucent glass pill address bar with cyan border & galaxy swirl icon
+                        // Translucent glass pill address bar with cyan border & white G logo
                         Surface(
                             shape = RoundedCornerShape(26.dp),
                             color = glassTokens.searchFill.copy(alpha = maxOf(glassTokens.searchFill.alpha, 0.44f)),
@@ -347,9 +353,10 @@ fun BrowserScreen(
                                     )
                                 } else {
                                     Image(
-                                        painter = painterResource(R.drawable.ic_gala_browser_color),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(22.dp)
+                                        painter = painterResource(R.drawable.ic_gala_browser_g),
+                                        contentDescription = "Gala Browser",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(10.dp))
@@ -676,6 +683,39 @@ fun BrowserScreen(
                 }
             }
             }
+
+            // Docked non-overlapping frosted-glass song bar for both local and online tracks
+            if (!isFullscreen && !showOnlineBubbleControls && (currentTrack != null || activeOnlineStream != null)) {
+                BrowserDockedSongBar(
+                    currentTrack = currentTrack,
+                    activeOnlineStream = activeOnlineStream,
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    accentColor = chromeAccent,
+                    onExpandNowPlaying = {
+                        feedback?.buttonTap()
+                        onOpenNowPlaying()
+                    },
+                    onTogglePlayPause = {
+                        feedback?.buttonTap()
+                        onTogglePlayPause()
+                    },
+                    onSkipNext = {
+                        feedback?.trackChange(forward = true)
+                        onSkipNext()
+                    },
+                    onCloseOnlineStream = {
+                        feedback?.buttonTap()
+                        onCloseOnlineStream()
+                    },
+                    onCollapse = {
+                        feedback?.buttonTap()
+                        showOnlineBubbleControls = true
+                    }
+                )
+            }
         }
 
         // Software dimmer scrim (works cleanly alongside window screenBrightness)
@@ -719,7 +759,7 @@ fun BrowserScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 26.dp)
+                .padding(bottom = if (!showOnlineBubbleControls && (currentTrack != null || activeOnlineStream != null)) 78.dp else 26.dp)
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -762,110 +802,50 @@ fun BrowserScreen(
             )
         }
 
-        // Bottom-left draggable floating circular album-art mini-player button (Screenshot 1)
-        if (currentTrack != null || activeOnlineStream != null) {
+        // Compact bottom-left album-art bubble when user collapses the docked song bar (or in fullscreen)
+        if ((isFullscreen || showOnlineBubbleControls) && (currentTrack != null || activeOnlineStream != null)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 18.dp, bottom = 52.dp)
-                    .offset { IntOffset(bubbleOffsetX.roundToInt(), bubbleOffsetY.roundToInt()) }
-                    .pointerInput(Unit) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            bubbleOffsetX += dragAmount.x
-                            bubbleOffsetY += dragAmount.y
+                    .padding(start = 16.dp, bottom = 18.dp)
+                    .size(50.dp)
+                    .clip(CircleShape)
+                    .background(com.example.ui.theme.LocalGlassTokens.current.dockFill)
+                    .border(
+                        width = 1.4.dp,
+                        color = if (isPlaying) chromeAccent else Color.White.copy(alpha = 0.35f),
+                        shape = CircleShape
+                    )
+                    .clickable {
+                        feedback?.buttonTap()
+                        if (isFullscreen) {
+                            onOpenNowPlaying()
+                        } else {
+                            showOnlineBubbleControls = false
                         }
                     }
+                    .testTag("browser_floating_player_bubble"),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(com.example.ui.theme.LocalGlassTokens.current.dockFill)
-                            .border(
-                                width = 1.4.dp,
-                                color = if (isPlaying) GalaBrowserCyan else Color.White.copy(alpha = 0.35f),
-                                shape = CircleShape
-                            )
-                            .clickable {
-                                feedback?.buttonTap()
-                                if (currentTrack != null && activeOnlineStream == null) {
-                                    onOpenNowPlaying()
-                                } else {
-                                    showOnlineBubbleControls = !showOnlineBubbleControls
-                                }
-                            }
-                            .testTag("browser_floating_player_bubble"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (activeOnlineStream != null) {
-                            SubcomposeAsyncImage(
-                                model = activeOnlineStream.thumbnailUrl,
-                                contentDescription = activeOnlineStream.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                                error = {
-                                    Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = GalaBrowserCyan)
-                                }
-                            )
-                        } else if (currentTrack != null) {
-                            TrackArtwork(
-                                albumId = currentTrack.albumId,
-                                title = currentTrack.title,
-                                isCircle = true,
-                                ringColor = if (isPlaying) GalaBrowserCyan else Color.White.copy(alpha = 0.35f),
-                                fingerprint = currentTrack.fingerprint,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                if (activeOnlineStream != null) {
+                    SubcomposeAsyncImage(
+                        model = activeOnlineStream.thumbnailUrl,
+                        contentDescription = activeOnlineStream.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        error = {
+                            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = chromeAccent)
                         }
-                    }
-
-                    // Compact online mini control pill when online stream is active & bubble tapped
-                    AnimatedVisibility(visible = activeOnlineStream != null && showOnlineBubbleControls) {
-                        activeOnlineStream?.let { stream ->
-                            Surface(
-                                shape = RoundedCornerShape(24.dp),
-                                color = GalaBrowserSurface.copy(alpha = 0.96f),
-                                border = BorderStroke(1.dp, GalaBrowserCyan.copy(alpha = 0.55f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = stream.title,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.width(120.dp)
-                                    )
-                                    IconButton(onClick = onTogglePlayPause) {
-                                        Icon(
-                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (isPlaying) "Pause" else "Play",
-                                            tint = GalaBrowserCyan
-                                        )
-                                    }
-                                    IconButton(onClick = {
-                                        showOnlineBubbleControls = false
-                                        onCloseOnlineStream()
-                                    }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Close online player",
-                                            tint = GalaBrowserTextMuted,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    )
+                } else if (currentTrack != null) {
+                    TrackArtwork(
+                        albumId = currentTrack.albumId,
+                        title = currentTrack.title,
+                        isCircle = true,
+                        ringColor = if (isPlaying) chromeAccent else Color.White.copy(alpha = 0.35f),
+                        fingerprint = currentTrack.fingerprint,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }
@@ -919,7 +899,7 @@ fun BrowserScreen(
             onClearBrowsingData = { showClearDataDialog = true },
             onGoStartPage = { browserViewModel.goHome() },
             onOpenNowPlaying = {
-                if (currentTrack != null) {
+                if (currentTrack != null || activeOnlineStream != null) {
                     onOpenNowPlaying()
                 } else {
                     onShowMessage("No track playing right now")
@@ -1270,6 +1250,168 @@ private fun BrowserWebViewPane(
         },
         modifier = modifier
     )
+}
+
+@Composable
+private fun BrowserDockedSongBar(
+    currentTrack: TrackEntity?,
+    activeOnlineStream: ResolvedAudioStream?,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    accentColor: Color,
+    onExpandNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onCloseOnlineStream: () -> Unit,
+    onCollapse: () -> Unit
+) {
+    val title = activeOnlineStream?.title ?: currentTrack?.title.orEmpty()
+    val artist = activeOnlineStream?.let {
+        listOfNotNull(it.artist.takeIf { a -> a.isNotBlank() }, it.providerLabel.takeIf { p -> p.isNotBlank() })
+            .joinToString(" · ")
+    } ?: currentTrack?.artist.orEmpty()
+    val totalMs = durationMs.coerceAtLeast(
+        activeOnlineStream?.let { it.durationSeconds * 1000L } ?: currentTrack?.durationMs ?: 0L
+    )
+    val progress = if (totalMs > 0L) (positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF0A0E14).copy(alpha = 0.92f))
+            .testTag("browser_docked_song_bar")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(Color.White.copy(alpha = 0.12f))
+        ) {
+            if (progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .height(2.dp)
+                        .background(accentColor)
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .clickable(onClick = onExpandNowPlaying)
+                .padding(start = 10.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(0.8.dp, if (isPlaying) accentColor.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (activeOnlineStream != null) {
+                    SubcomposeAsyncImage(
+                        model = activeOnlineStream.thumbnailUrl,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        error = {
+                            Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = accentColor, modifier = Modifier.size(20.dp))
+                        }
+                    )
+                } else if (currentTrack != null) {
+                    TrackArtwork(
+                        albumId = currentTrack.albumId,
+                        title = currentTrack.title,
+                        cornerRadius = 10.dp,
+                        fingerprint = currentTrack.fingerprint,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title.ifBlank { "Now Playing" },
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (artist.isNotBlank()) {
+                    Text(
+                        text = artist,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = Color.White.copy(alpha = 0.66f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            IconButton(
+                onClick = onTogglePlayPause,
+                modifier = Modifier.testTag("browser_song_bar_play_pause")
+            ) {
+                if (isBuffering) {
+                    CircularProgressIndicator(
+                        color = accentColor,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = accentColor,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onSkipNext,
+                modifier = Modifier.testTag("browser_song_bar_next")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = "Next track",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            if (activeOnlineStream != null) {
+                IconButton(
+                    onClick = onCloseOnlineStream,
+                    modifier = Modifier.testTag("browser_song_bar_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close online player",
+                        tint = GalaBrowserTextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onCollapse,
+                modifier = Modifier.testTag("browser_song_bar_collapse")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Collapse song bar",
+                    tint = GalaBrowserTextMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

@@ -15,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.diagnostics.AppDiagnostics
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
@@ -76,6 +75,8 @@ class YouTubeIframeController {
 fun YouTubeIframePlayerView(
     videoId: String,
     startSeconds: Float = 0f,
+    isVisibleInStage: Boolean = true,
+    backgroundPlayback: Boolean = true,
     onControllerReady: (YouTubeIframeController) -> Unit,
     onControllerDisposed: () -> Unit,
     onStateChanged: (isPlaying: Boolean, isBuffering: Boolean) -> Unit,
@@ -86,7 +87,6 @@ fun YouTubeIframePlayerView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val safeVideoId = remember(videoId) {
         videoId.trim().takeIf { YOUTUBE_VIDEO_ID_REGEX.matches(it) }
     }
@@ -136,10 +136,9 @@ fun YouTubeIframePlayerView(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(Unit) {
         onDispose {
             playerViewRef?.let { view ->
-                runCatching { lifecycleOwner.lifecycle.removeObserver(view) }
                 runCatching { view.release() }
             }
             playerViewRef = null
@@ -151,11 +150,18 @@ fun YouTubeIframePlayerView(
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
+            update = { view ->
+                view.keepScreenOn = isVisibleInStage
+                view.enableBackgroundPlayback(backgroundPlayback)
+            },
             factory = { ctx ->
                 YouTubePlayerView(ctx).apply {
-                    keepScreenOn = true
+                    keepScreenOn = isVisibleInStage
                     enableAutomaticInitialization = false
-                    lifecycleOwner.lifecycle.addObserver(this)
+                    // Do NOT attach lifecycleOwner observer when backgroundPlayback is enabled:
+                    // LegacyYouTubePlayerView.onStop$core_release() unconditionally calls pause().
+                    // Instead, keep playback alive in background/lock-screen and release in onDispose().
+                    enableBackgroundPlayback(backgroundPlayback)
                     playerViewRef = this
 
                     val listener = object : AbstractYouTubePlayerListener() {

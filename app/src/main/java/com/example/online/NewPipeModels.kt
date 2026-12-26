@@ -11,7 +11,8 @@ data class OnlineTrack(
     val service: OnlineService,
     val viewCount: Long = -1L,
     val genre: String = "",
-    val uploaderUrl: String = ""
+    val uploaderUrl: String = "",
+    val resolvedVideoId: String = ""
 )
 
 data class OnlinePlaylist(

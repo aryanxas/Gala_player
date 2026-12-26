@@ -175,22 +175,36 @@ import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.material.icons.rounded.Palette
 import com.example.playback.rememberStudioVisualizerFrame
 import com.example.ui.components.NeonMatrixLiquidFloorVisualizer
+import androidx.compose.runtime.CompositionLocalProvider
+import com.example.online.AsQueueState
 import com.example.online.OnlineTrack
+import com.example.online.QueueSource
 import com.example.online.ResolvedAudioStream
+import com.example.online.SnapWcMp4Extractor
 import com.example.online.UpNextFilter
 import com.example.online.UpNextQueueState
+import com.example.ui.components.ChosicInteractiveFallbackDialog
+import com.example.ui.components.FullQueueOverlay
 import com.example.ui.components.UpNextMixDrawer
+import com.example.ui.components.VideoFrameReactiveVisualizer
 import com.example.ui.components.YouTubeIframeController
 import com.example.ui.components.YouTubeIframePlayerView
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import com.example.ui.theme.FrostedGlassBackdropLayer
 import com.example.ui.theme.LocalGalaAtmosphere
+import com.example.ui.theme.LocalGlassBackdropState
+import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.OutfitFontFamily
+import com.example.ui.theme.glassBackdropSource
 import com.example.ui.theme.isBorderless
+import com.example.ui.theme.rememberGlassBackdropState
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 private enum class NowPlayingTab(val label: String) {
@@ -255,6 +269,16 @@ fun NowPlayingOverlay(
     onUpNextQuickSearchChange: (String) -> Unit = {},
     onUpNextQuickSearchSubmit: () -> Unit = {},
     onAddFromUpNextQuickSearch: (OnlineTrack) -> Unit = {},
+    queueSource: QueueSource = QueueSource.YT,
+    asQueueState: AsQueueState = AsQueueState(),
+    onSelectQueueSource: (QueueSource) -> Unit = {},
+    onPlayAsTrack: (OnlineTrack) -> Unit = {},
+    onRetryAsQueue: () -> Unit = {},
+    onOpenAsInteractiveFallback: () -> Unit = {},
+    onDismissAsInteractiveFallback: () -> Unit = {},
+    onApplyInteractiveAsTracks: (tracksJson: String, seedMatchedLabel: String) -> Boolean = { _, _ -> false },
+    onMoveAsTrack: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveAsTrack: (String) -> Unit = {},
     eyeLayoutModeName: String = "AUTO",
     eyeSpinIntensityName: String = "SYNC",
     onSelectEyeLayoutMode: (String) -> Unit = {},
@@ -270,6 +294,7 @@ fun NowPlayingOverlay(
     onYouTubeEnded: () -> Unit = {},
     onYouTubeError: (ResolvedAudioStream, Long) -> Unit = { _, _ -> },
     onSwitchToAudioFallback: (ResolvedAudioStream, Long) -> Unit = { _, _ -> },
+    onYtVideoSlotChanged: (rectInRoot: androidx.compose.ui.geometry.Rect?, isVisible: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var isLandscapeFullscreen by remember { mutableStateOf(false) }
@@ -321,7 +346,8 @@ fun NowPlayingOverlay(
         liveFrame = visualizerFrame,
         isPlaying = snapshot.isPlaying,
         audioSessionId = snapshot.audioSessionId,
-        sensitivity = visualizerSettings.sensitivity
+        sensitivity = visualizerSettings.sensitivity,
+        bpm = track.bpm
     )
     // Theme Color Mode: App Cyan Accent (#00E5FF) vs Dynamic Album Art Palette
     val studioAccent = if (dynamicArtEnabled) atm.primary else Color(0xFF00E5FF)
@@ -387,108 +413,122 @@ fun NowPlayingOverlay(
             )
         } else {
 
-        // Full-bleed track thumbnail background with subtle 3px/3dp blur
-        val backdropTarget = remember(activeOnlineStream?.thumbnailUrl, track.albumId, track.title, track.fingerprint) {
-            listOf(
-                activeOnlineStream?.thumbnailUrl?.takeIf { it.isNotBlank() }.orEmpty(),
-                track.albumId.toString(),
-                track.title,
-                track.fingerprint
-            )
-        }
-        Crossfade(
-            targetState = backdropTarget,
-            animationSpec = tween(durationMillis = 420),
-            label = "npBlurredBackdrop",
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    // Slight overscan avoids softened seam edges during blur
-                    scaleX = 1.04f
-                    scaleY = 1.04f
-                }
-                .blur(radius = 3.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-        ) { target ->
-            val onlineThumb = target[0]
-            val albumId = target[1].toLongOrNull() ?: -1L
-            val title = target[2]
-            val fingerprint = target[3]
-            if (onlineThumb.isNotEmpty()) {
-                AsyncImage(
-                    model = onlineThumb,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                TrackArtwork(
-                    albumId = albumId,
-                    title = title,
-                    cornerRadius = 0.dp,
-                    fingerprint = fingerprint,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
+        val npGlassTokens = LocalGlassTokens.current
+        val npBackdropState = rememberGlassBackdropState()
 
-        // Smooth adaptive vertical artwork-to-background scrim (keeps blurred artwork visible & controls crisp)
-        val smoothFadeTint by animateColorAsState(
-            targetValue = atm.primary,
-            animationSpec = tween(durationMillis = 480),
-            label = "npAdaptiveFadeTint"
-        )
-        val isOledMode = atm.mode == AtmosphereMode.OLED_NEON
-        val npGlassTokens = com.example.ui.theme.LocalGlassTokens.current
-        val dimBoost = npGlassTokens.config.wallpaperDimAlpha.coerceIn(0f, 0.45f) * 0.42f
+        // Full-bleed blurred & darkened album artwork captured into npBackdropState
+        // (strictly separate from any WebView/TextureView stage -> zero crash/recursion)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to if (isOledMode) Color.Black.copy(alpha = (0.42f + dimBoost).coerceAtMost(0.75f)) else smoothFadeTint.copy(alpha = 0.16f),
-                        0.36f to Color(
-                            red = if (isOledMode) 0f else smoothFadeTint.red * 0.22f,
-                            green = if (isOledMode) 0f else smoothFadeTint.green * 0.22f,
-                            blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.22f,
-                            alpha = ((if (isOledMode) 0.62f else 0.42f) + dimBoost).coerceAtMost(0.84f)
-                        ),
-                        0.68f to Color(
-                            red = if (isOledMode) 0f else smoothFadeTint.red * 0.11f,
-                            green = if (isOledMode) 0f else smoothFadeTint.green * 0.11f,
-                            blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.11f,
-                            alpha = ((if (isOledMode) 0.78f else 0.62f) + dimBoost).coerceAtMost(0.90f)
-                        ),
-                        1.0f to Color.Black.copy(alpha = ((if (isOledMode) 0.90f else 0.84f) + dimBoost * 0.5f).coerceAtMost(0.95f))
-                    )
+                .glassBackdropSource(
+                    state = npBackdropState,
+                    enabled = npGlassTokens.effectiveBlurEnabled
                 )
-        )
-        if (!isOledMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                atm.glowPrimary.copy(
-                                    alpha = ((0.14f + visualizerFrame.beatPulse * 0.12f) * visualizerSettings.glow)
-                                        .coerceIn(0.03f, 0.30f)
-                                ),
-                                atm.glowSecondary.copy(alpha = 0.03f),
-                                Color.Transparent
-                            ),
-                            radius = 900f
-                        )
+        ) {
+            CompositionLocalProvider(LocalGlassBackdropState provides null) {
+                val backdropTarget = remember(activeOnlineStream?.thumbnailUrl, track.albumId, track.title, track.fingerprint) {
+                    listOf(
+                        activeOnlineStream?.thumbnailUrl?.takeIf { it.isNotBlank() }.orEmpty(),
+                        track.albumId.toString(),
+                        track.title,
+                        track.fingerprint
                     )
-            )
+                }
+                Crossfade(
+                    targetState = backdropTarget,
+                    animationSpec = tween(durationMillis = 420),
+                    label = "npBlurredBackdrop",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.04f
+                            scaleY = 1.04f
+                        }
+                        .blur(radius = 3.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                ) { target ->
+                    val onlineThumb = target[0]
+                    val albumId = target[1].toLongOrNull() ?: -1L
+                    val title = target[2]
+                    val fingerprint = target[3]
+                    if (onlineThumb.isNotEmpty()) {
+                        AsyncImage(
+                            model = onlineThumb,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        TrackArtwork(
+                            albumId = albumId,
+                            title = title,
+                            cornerRadius = 0.dp,
+                            fingerprint = fingerprint,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                // Smooth adaptive vertical artwork-to-background scrim
+                val smoothFadeTint by animateColorAsState(
+                    targetValue = atm.primary,
+                    animationSpec = tween(durationMillis = 480),
+                    label = "npAdaptiveFadeTint"
+                )
+                val isOledMode = atm.mode == AtmosphereMode.OLED_NEON
+                val dimBoost = npGlassTokens.config.wallpaperDimAlpha.coerceIn(0f, 0.45f) * 0.42f
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to if (isOledMode) Color.Black.copy(alpha = (0.42f + dimBoost).coerceAtMost(0.75f)) else smoothFadeTint.copy(alpha = 0.16f),
+                                0.36f to Color(
+                                    red = if (isOledMode) 0f else smoothFadeTint.red * 0.22f,
+                                    green = if (isOledMode) 0f else smoothFadeTint.green * 0.22f,
+                                    blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.22f,
+                                    alpha = ((if (isOledMode) 0.62f else 0.42f) + dimBoost).coerceAtMost(0.84f)
+                                ),
+                                0.68f to Color(
+                                    red = if (isOledMode) 0f else smoothFadeTint.red * 0.11f,
+                                    green = if (isOledMode) 0f else smoothFadeTint.green * 0.11f,
+                                    blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.11f,
+                                    alpha = ((if (isOledMode) 0.78f else 0.62f) + dimBoost).coerceAtMost(0.90f)
+                                ),
+                                1.0f to Color.Black.copy(alpha = ((if (isOledMode) 0.90f else 0.84f) + dimBoost * 0.5f).coerceAtMost(0.95f))
+                            )
+                        )
+                )
+                if (!isOledMode) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        atm.glowPrimary.copy(
+                                            alpha = ((0.14f + visualizerFrame.beatPulse * 0.12f) * visualizerSettings.glow)
+                                                .coerceIn(0.03f, 0.30f)
+                                        ),
+                                        atm.glowSecondary.copy(alpha = 0.03f),
+                                        Color.Transparent
+                                    ),
+                                    radius = 900f
+                                )
+                            )
+                    )
+                }
+            }
         }
 
+        CompositionLocalProvider(LocalGlassBackdropState provides npBackdropState) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .windowInsetsPadding(WindowInsets.navigationBars)
         ) {
-            // Minimal Drag Header: Collapse | Player / Lyrics Pill | EQ | Info
+            // Minimal Drag Header: Collapse | Frosted Player / Lyrics Pill | Sleep | Info
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -505,7 +545,7 @@ fun NowPlayingOverlay(
                             }
                         )
                     }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -520,60 +560,69 @@ fun NowPlayingOverlay(
                     )
                 }
 
-                // Soft frosted glass Player | Lyrics pill with edge-to-edge flush active fill
+                // Soft frosted-glass Player | Lyrics capsule with flush edge-to-edge active accent fill
                 val topTabs = remember { listOf(NowPlayingTab.PLAYER, NowPlayingTab.LYRICS) }
                 val selectedTopIdx = topTabs.indexOf(activeTab).coerceAtLeast(0)
-                BoxWithConstraints(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .height(40.dp)
                         .padding(horizontal = 6.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(0.8.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                 ) {
-                    val segWidth = maxWidth / topTabs.size
-                    val indicatorOffset by animateDpAsState(
-                        targetValue = segWidth * selectedTopIdx,
-                        animationSpec = GalaMotion.dpSpring(),
-                        label = "npTopTabOffset"
+                    FrostedGlassBackdropLayer(
+                        tokens = npGlassTokens,
+                        shape = CircleShape,
+                        tintFill = Color(0xFF0A0E14).copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.22f else 0.56f),
+                        useSheen = true,
+                        blurMultiplier = 1.0f,
+                        modifier = Modifier.matchParentSize()
                     )
-                    if (activeTab != NowPlayingTab.QUEUE) {
-                        Box(
-                            modifier = Modifier
-                                .width(segWidth)
-                                .fillMaxHeight()
-                                .graphicsLayer { translationX = indicatorOffset.toPx() }
-                                .clip(CircleShape)
-                                .background(atm.primary)
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val segWidth = maxWidth / topTabs.size
+                        val indicatorOffset by animateDpAsState(
+                            targetValue = segWidth * selectedTopIdx,
+                            animationSpec = GalaMotion.dpSpring(),
+                            label = "npTopTabOffset"
                         )
-                    }
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        topTabs.forEach { tab ->
-                            val selected = activeTab == tab
-                            val pillText by animateColorAsState(
-                                if (selected) Color(0xFF060609) else Color.White,
-                                animationSpec = tween(200),
-                                label = "topTabText"
-                            )
+                        if (activeTab != NowPlayingTab.QUEUE) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .width(segWidth)
                                     .fillMaxHeight()
+                                    .graphicsLayer { translationX = indicatorOffset.toPx() }
                                     .clip(CircleShape)
-                                    .clickable {
-                                        showVisualizerList = false
-                                        activeTab = tab
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
-                                    ),
-                                    color = pillText
+                                    .background(atm.primary)
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            topTabs.forEach { tab ->
+                                val selected = activeTab == tab
+                                val pillText by animateColorAsState(
+                                    if (selected) Color(0xFF060609) else Color.White,
+                                    animationSpec = tween(200),
+                                    label = "topTabText"
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            showVisualizerList = false
+                                            activeTab = tab
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                                        ),
+                                        color = pillText
+                                    )
+                                }
                             }
                         }
                     }
@@ -768,7 +817,14 @@ fun NowPlayingOverlay(
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = "${track.artist} · ${track.album}",
+                                            text = if (activeOnlineStream != null) {
+                                                listOfNotNull(
+                                                    track.artist.takeIf { it.isNotBlank() },
+                                                    "YT Music"
+                                                ).joinToString(" · ")
+                                            } else {
+                                                "${track.artist} · ${track.album}"
+                                            },
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = atm.textSecondary,
                                             maxLines = 1,
@@ -805,27 +861,21 @@ fun NowPlayingOverlay(
                                                 Icon(
                                                     imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                                     contentDescription = "Toggle favorite",
-                                                    tint = if (track.isFavorite) atm.primary else atm.textSecondary,
+                                                    tint = if (track.isFavorite) atm.primary else Color.White,
                                                     modifier = Modifier.size(25.dp)
                                                 )
                                             }
                                         }
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(8.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     if (activeOnlineStream != null) {
-                                        FormatBadgePill(activeOnlineStream.providerLabel, highlight = true)
-                                        if (activeOnlineStream.formatName.isNotBlank() &&
-                                            !activeOnlineStream.formatName.equals("YT IFrame", ignoreCase = true)
-                                        ) {
-                                            FormatBadgePill(activeOnlineStream.formatName)
-                                        }
-                                        val plays = com.example.online.formatPlayCount(activeOnlineStream.viewCount)
-                                        if (plays.isNotBlank()) FormatBadgePill(plays)
+                                        // Show ONLY the compact "YT Music" badge (no "YT IFrame" or extra pills)
+                                        FormatBadgePill("YT Music", highlight = true)
                                     } else {
                                         FormatBadgePill(track.formatBadge, highlight = true)
                                         if (track.bpm != null) FormatBadgePill("${track.bpm} BPM", highlight = true)
@@ -864,162 +914,214 @@ fun NowPlayingOverlay(
                                 val selectedBg = atm.primary
                                 val selectedFg = Color(0xFF060609)
                                 val idleFg = Color.White
-                                Row(
+                                val selectedVideoIdx = if (isVideoModeEnabled) 0 else 1
+                                Box(
                                     modifier = Modifier
-                                        .width(236.dp)
-                                        .height(42.dp)
+                                        .width(244.dp)
+                                        .height(40.dp)
                                         .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.08f))
-                                        .border(0.8.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                                        .testTag("np_video_audio_toggle"),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                        .testTag("np_video_audio_toggle")
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .clip(CircleShape)
-                                            .background(if (isVideoModeEnabled) selectedBg else Color.Transparent)
-                                            .clickable { isVideoModeEnabled = true }
-                                            .testTag("np_mode_video_btn"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
+                                    FrostedGlassBackdropLayer(
+                                        tokens = npGlassTokens,
+                                        shape = CircleShape,
+                                        tintFill = Color(0xFF0A0E14).copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.22f else 0.56f),
+                                        useSheen = true,
+                                        blurMultiplier = 1.0f,
+                                        modifier = Modifier.matchParentSize()
+                                    )
+                                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                        val segWidth = maxWidth / 2
+                                        val indicatorOffset by animateDpAsState(
+                                            targetValue = segWidth * selectedVideoIdx,
+                                            animationSpec = GalaMotion.dpSpring(),
+                                            label = "npVideoAudioOffset"
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .width(segWidth)
+                                                .fillMaxHeight()
+                                                .graphicsLayer { translationX = indicatorOffset.toPx() }
+                                                .clip(CircleShape)
+                                                .background(selectedBg)
+                                        )
                                         Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            modifier = Modifier.fillMaxSize(),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Videocam,
-                                                contentDescription = "Video mode",
-                                                tint = if (isVideoModeEnabled) selectedFg else idleFg,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = "Video",
-                                                style = MaterialTheme.typography.labelLarge.copy(
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = if (isVideoModeEnabled) selectedFg else idleFg
-                                            )
-                                        }
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .clip(CircleShape)
-                                            .background(if (!isVideoModeEnabled) selectedBg else Color.Transparent)
-                                            .clickable {
-                                                val stream = activeOnlineStream
-                                                if (stream != null && stream.isYouTubeIframe) {
-                                                    onSwitchToAudioFallback(stream, snapshot.positionMs)
-                                                } else {
-                                                    isVideoModeEnabled = false
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight()
+                                                    .clip(CircleShape)
+                                                    .clickable { isVideoModeEnabled = true }
+                                                    .testTag("np_mode_video_btn"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Videocam,
+                                                        contentDescription = "Video mode",
+                                                        tint = if (isVideoModeEnabled) selectedFg else idleFg,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Video",
+                                                        style = MaterialTheme.typography.labelLarge.copy(
+                                                            fontWeight = FontWeight.Bold
+                                                        ),
+                                                        color = if (isVideoModeEnabled) selectedFg else idleFg
+                                                    )
                                                 }
                                             }
-                                            .testTag("np_mode_audio_btn"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.GraphicEq,
-                                                contentDescription = "Audio mode",
-                                                tint = if (!isVideoModeEnabled) selectedFg else idleFg,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = "Audio",
-                                                style = MaterialTheme.typography.labelLarge.copy(
-                                                    fontWeight = if (!isVideoModeEnabled) FontWeight.Bold else FontWeight.SemiBold
-                                                ),
-                                                color = if (!isVideoModeEnabled) selectedFg else idleFg
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight()
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        val stream = activeOnlineStream
+                                                        if (stream != null && stream.isYouTubeIframe) {
+                                                            onSwitchToAudioFallback(stream, snapshot.positionMs)
+                                                        } else {
+                                                            isVideoModeEnabled = false
+                                                        }
+                                                    }
+                                                    .testTag("np_mode_audio_btn"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.GraphicEq,
+                                                        contentDescription = "Audio mode",
+                                                        tint = if (!isVideoModeEnabled) selectedFg else idleFg,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Audio",
+                                                        style = MaterialTheme.typography.labelLarge.copy(
+                                                            fontWeight = if (!isVideoModeEnabled) FontWeight.Bold else FontWeight.SemiBold
+                                                        ),
+                                                        color = if (!isVideoModeEnabled) selectedFg else idleFg
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
 
+                        val videoVizBands = remember(studioFrame) { studioFrame.bands64.toList() }
+                        val videoVizAmp = (studioFrame.rmsEnergy * visualizerSettings.sensitivity).coerceIn(0f, 1f)
+                        val videoVizBass = (max(studioFrame.bassEnergy, studioFrame.beatPulse) * visualizerSettings.sensitivity).coerceIn(0f, 1f)
+                        val isCrimsonViz = visualizerStyle.isEyePreset()
+
                         val mp4VideoFrame: @Composable (Modifier) -> Unit = { frameMod ->
                             val stream = activeOnlineStream
-                            if (stream != null && stream.isYouTubeIframe && stream.youtubeVideoId.isNotBlank()) {
-                                Box(
-                                    modifier = frameMod
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Color.Black)
-                                        .testTag("np_yt_iframe_stage"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    YouTubeIframePlayerView(
-                                        videoId = stream.youtubeVideoId,
-                                        startSeconds = (snapshot.positionMs / 1000f).coerceAtLeast(0f),
-                                        onControllerReady = onYouTubeControllerReady,
-                                        onControllerDisposed = onYouTubeControllerDisposed,
-                                        onStateChanged = onYouTubeStateChanged,
-                                        onProgressChanged = onYouTubeProgressChanged,
-                                        onDurationChanged = onYouTubeDurationChanged,
-                                        onEnded = onYouTubeEnded,
-                                        onError = {
-                                            onYouTubeError(stream, snapshot.positionMs)
-                                        },
+                            val frameInsetDp = 16.dp
+                            Box(
+                                modifier = frameMod
+                                    .aspectRatio(1f)
+                                    .then(stageSwipeModifier),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                // Live frame & ambient reactive visualizer always active in Video mode
+                                // (blooms behind & extends outward around the sharp center 1:1 video)
+                                VideoFrameReactiveVisualizer(
+                                    amplitude = videoVizAmp,
+                                    bassBeat = videoVizBass,
+                                    fftBands = videoVizBands,
+                                    isPlaying = snapshot.isPlaying,
+                                    accentColor = studioAccent,
+                                    secondaryColor = studioSecondary,
+                                    isCrimsonEyeStyle = isCrimsonViz,
+                                    frameInset = frameInsetDp,
+                                    cornerRadius = 18.dp,
+                                    glowIntensity = visualizerSettings.glow,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                if (stream != null && stream.isYouTubeIframe && stream.youtubeVideoId.isNotBlank()) {
+                                    val shouldShowYtVideoOverlay = showVideoStage &&
+                                        activeTab == NowPlayingTab.PLAYER &&
+                                        !isMixDrawerExpanded &&
+                                        !showVisualizerList &&
+                                        !showVisualizerSettings &&
+                                        !showSleepTimerDialog &&
+                                        !showAudioInfoDialog &&
+                                        !asQueueState.showInteractiveFallback &&
+                                        !(isLandscape && isLandscapeFullscreen)
+                                    var slotRect by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+
+                                    LaunchedEffect(shouldShowYtVideoOverlay, slotRect, stream.youtubeVideoId) {
+                                        onYtVideoSlotChanged(slotRect, shouldShowYtVideoOverlay && slotRect != null)
+                                    }
+                                    DisposableEffect(Unit) {
+                                        onDispose {
+                                            onYtVideoSlotChanged(null, false)
+                                        }
+                                    }
+
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .graphicsLayer {
-                                                // Crop edge-to-edge inside 1:1 rounded frame without black bars
-                                                scaleX = 1.78f
-                                                scaleY = 1.78f
+                                            .padding(frameInsetDp)
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(Color.Black)
+                                            .onGloballyPositioned { coords ->
+                                                slotRect = coords.boundsInRoot()
                                             }
+                                            .testTag("np_yt_iframe_stage")
                                     )
-                                }
-                            } else {
-                                val rawRatio = if (videoSize.width > 0 && videoSize.height > 0) {
-                                    val pixelRatio = if (videoSize.pixelWidthHeightRatio > 0f) {
-                                        videoSize.pixelWidthHeightRatio
-                                    } else 1f
-                                    ((videoSize.width * pixelRatio) / videoSize.height.toFloat())
-                                        .coerceIn(0.75f, 2.25f)
                                 } else {
-                                    16f / 9f
-                                }
-                                var textureRef by remember { mutableStateOf<android.view.TextureView?>(null) }
-                                DisposableEffect(Unit) {
-                                    onDispose {
-                                        textureRef?.let { onClearVideoTextureView(it) }
+                                    var textureRef by remember { mutableStateOf<android.view.TextureView?>(null) }
+                                    val latestVideoSize by androidx.compose.runtime.rememberUpdatedState(videoSize)
+                                    DisposableEffect(Unit) {
+                                        onDispose {
+                                            textureRef?.let { onClearVideoTextureView(it) }
+                                        }
                                     }
-                                }
-                                Box(
-                                    modifier = frameMod
-                                        .aspectRatio(rawRatio)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(Color.Black)
-                                        .border(
-                                            1.dp,
-                                            atm.primary.copy(alpha = 0.45f),
-                                            RoundedCornerShape(20.dp)
-                                        )
-                                        .testTag("np_mp4_video_stage"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            android.view.TextureView(ctx).also { tv ->
-                                                tv.keepScreenOn = true
-                                                textureRef = tv
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(frameInsetDp)
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(Color.Black)
+                                            .testTag("np_mp4_video_stage"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AndroidView(
+                                            factory = { ctx ->
+                                                android.view.TextureView(ctx).also { tv ->
+                                                    tv.keepScreenOn = true
+                                                    textureRef = tv
+                                                    tv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                                                        applyTextureViewCenterCrop(
+                                                            v as android.view.TextureView,
+                                                            latestVideoSize
+                                                        )
+                                                    }
+                                                    onAttachVideoTextureView(tv)
+                                                }
+                                            },
+                                            update = { tv ->
+                                                if (textureRef !== tv) {
+                                                    textureRef = tv
+                                                }
+                                                applyTextureViewCenterCrop(tv, videoSize)
                                                 onAttachVideoTextureView(tv)
-                                            }
-                                        },
-                                        update = { tv ->
-                                            if (textureRef !== tv) {
-                                                textureRef = tv
-                                            }
-                                            onAttachVideoTextureView(tv)
-                                        },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                                            },
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1039,7 +1141,7 @@ fun NowPlayingOverlay(
                                             .fillMaxHeight(),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        mp4VideoFrame(Modifier.fillMaxHeight(0.94f))
+                                        mp4VideoFrame(Modifier.fillMaxHeight(0.96f))
                                     }
                                     Column(
                                         modifier = Modifier.weight(0.9f),
@@ -1054,13 +1156,19 @@ fun NowPlayingOverlay(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.SpaceEvenly
+                                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)
                                 ) {
                                     videoAudioTogglePill()
-                                    mp4VideoFrame(Modifier.fillMaxWidth())
-                                    metaBlock()
+                                    mp4VideoFrame(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f, fill = false)
+                                    )
+                                    Box(modifier = Modifier.padding(horizontal = 10.dp)) {
+                                        metaBlock()
+                                    }
                                 }
                             }
                         } else if (isStudioPreset) {
@@ -1394,21 +1502,32 @@ fun NowPlayingOverlay(
                                     )
                                 }
 
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (showVisualizerList) atm.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
-                                    border = BorderStroke(
-                                        0.8.dp,
-                                        if (showVisualizerList) atm.primary else Color.White.copy(alpha = 0.16f)
-                                    ),
+                                Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(42.dp)
-                                        .minimumInteractiveComponentSize()
+                                        .height(40.dp)
                                         .clip(CircleShape)
+                                        .border(
+                                            1.dp,
+                                            if (showVisualizerList) atm.primary else Color.White.copy(alpha = 0.18f),
+                                            CircleShape
+                                        )
                                         .clickable { showVisualizerList = !showVisualizerList }
-                                        .testTag("np_visualizer_picker_button")
+                                        .testTag("np_visualizer_picker_button"),
+                                    contentAlignment = Alignment.Center
                                 ) {
+                                    FrostedGlassBackdropLayer(
+                                        tokens = npGlassTokens,
+                                        shape = CircleShape,
+                                        tintFill = if (showVisualizerList) {
+                                            atm.primary.copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.24f else 0.42f)
+                                        } else {
+                                            Color(0xFF0A0E14).copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.22f else 0.56f)
+                                        },
+                                        useSheen = true,
+                                        blurMultiplier = 1.0f,
+                                        modifier = Modifier.matchParentSize()
+                                    )
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1438,24 +1557,31 @@ fun NowPlayingOverlay(
                                     }
                                 }
 
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color.White.copy(alpha = 0.08f),
-                                    border = BorderStroke(
-                                        0.8.dp,
-                                        Color.White.copy(alpha = 0.16f)
-                                    ),
+                                Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(42.dp)
-                                        .minimumInteractiveComponentSize()
+                                        .height(40.dp)
                                         .clip(CircleShape)
+                                        .border(
+                                            1.dp,
+                                            Color.White.copy(alpha = 0.18f),
+                                            CircleShape
+                                        )
                                         .clickable {
                                             showVisualizerList = false
                                             onOpenEqualizer()
                                         }
-                                        .testTag("now_playing_eq_button")
+                                        .testTag("now_playing_eq_button"),
+                                    contentAlignment = Alignment.Center
                                 ) {
+                                    FrostedGlassBackdropLayer(
+                                        tokens = npGlassTokens,
+                                        shape = CircleShape,
+                                        tintFill = Color(0xFF0A0E14).copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.22f else 0.56f),
+                                        useSheen = true,
+                                        blurMultiplier = 1.0f,
+                                        modifier = Modifier.matchParentSize()
+                                    )
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1617,6 +1743,8 @@ fun NowPlayingOverlay(
                 currentDurationMs = snapshot.durationMs,
                 isShuffleEnabled = snapshot.shuffleEnabled,
                 repeatMode = snapshot.repeatMode,
+                queueSource = queueSource,
+                asState = asQueueState,
                 onToggleShuffle = onToggleShuffle,
                 onCycleRepeat = onCycleRepeat,
                 onPlayPause = onPlayPause,
@@ -1642,7 +1770,69 @@ fun NowPlayingOverlay(
                 onAddFromQuickSearch = onAddFromUpNextQuickSearch
             )
         }
+
+        val activeStreamVideoId = activeOnlineStream?.youtubeVideoId?.takeIf { it.isNotBlank() }
+            ?: activeOnlineStream?.sourcePageUrl?.let { SnapWcMp4Extractor.extractYouTubeVideoId(it) }
+
+        AnimatedVisibility(
+            visible = isMixDrawerExpanded,
+            enter = slideInVertically(
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+                initialOffsetY = { it }
+            ) + fadeIn(tween(180)),
+            exit = slideOutVertically(
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMedium),
+                targetOffsetY = { it }
+            ) + fadeOut(tween(160)),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(30f)
+        ) {
+            FullQueueOverlay(
+                currentTrack = track,
+                activeOnlineThumbnailUrl = activeOnlineStream?.thumbnailUrl,
+                activeStreamVideoId = activeStreamVideoId,
+                currentDurationMs = snapshot.durationMs,
+                isPlaybackPlaying = snapshot.isPlaying,
+                isOfflineMode = isOfflineMode,
+                isShuffleEnabled = snapshot.shuffleEnabled,
+                repeatMode = snapshot.repeatMode,
+                queueSource = queueSource,
+                ytState = upNextState,
+                asState = asQueueState,
+                onSelectQueueSource = onSelectQueueSource,
+                onCollapse = { isMixDrawerExpanded = false },
+                onToggleShuffle = onToggleShuffle,
+                onCycleRepeat = onCycleRepeat,
+                onPlayPause = onPlayPause,
+                onSkipNext = onSkipNext,
+                onSelectFilter = onSelectUpNextFilter,
+                onPlayYtTrack = onPlayUpNextTrack,
+                onLoadMoreYt = onLoadMoreUpNext,
+                onRetryYt = onRetryUpNext,
+                onMoveYtTrack = onMoveUpNextTrack,
+                onRemoveYtTrack = onRemoveUpNextTrack,
+                onQuickSearchQueryChange = onUpNextQuickSearchChange,
+                onQuickSearchSubmit = onUpNextQuickSearchSubmit,
+                onAddFromQuickSearch = onAddFromUpNextQuickSearch,
+                onPlayAsTrack = onPlayAsTrack,
+                onRetryAs = onRetryAsQueue,
+                onOpenAsInteractiveFallback = onOpenAsInteractiveFallback,
+                onMoveAsTrack = onMoveAsTrack,
+                onRemoveAsTrack = onRemoveAsTrack
+            )
+        }
+        } // end CompositionLocalProvider(LocalGlassBackdropState provides npBackdropState)
         } // end else (non-fullscreen Now Playing layout)
+
+        if (asQueueState.showInteractiveFallback) {
+            ChosicInteractiveFallbackDialog(
+                seedQuery = asQueueState.seedQuery.ifBlank { "${track.title} ${track.artist}".trim() },
+                seedTitle = track.title,
+                onTracksExtracted = onApplyInteractiveAsTracks,
+                onDismiss = onDismissAsInteractiveFallback
+            )
+        }
 
         // Translucent flowing energy wave bursting out from the thumbnail disc
         if (themeRipple != null) {
@@ -2441,4 +2631,36 @@ private fun QueuePanel(
             }
         }
     }
+}
+
+/**
+ * Applies a center-crop (RESIZE_MODE_ZOOM equivalent) matrix transform on a TextureView
+ * so 16:9 / 9:16 video fills the rounded 1:1 container edge-to-edge with zero black bars.
+ */
+private fun applyTextureViewCenterCrop(
+    textureView: android.view.TextureView,
+    videoSize: androidx.media3.common.VideoSize
+) {
+    val viewW = textureView.width.toFloat()
+    val viewH = textureView.height.toFloat()
+    if (viewW <= 0f || viewH <= 0f) return
+    if (videoSize.width <= 0 || videoSize.height <= 0) {
+        textureView.setTransform(null)
+        return
+    }
+    val par = videoSize.pixelWidthHeightRatio.takeIf { it > 0f } ?: 1f
+    val videoRatio = (videoSize.width.toFloat() * par) / videoSize.height.toFloat()
+    val viewRatio = viewW / viewH
+    val scaleX: Float
+    val scaleY: Float
+    if (videoRatio > viewRatio) {
+        scaleX = videoRatio / viewRatio
+        scaleY = 1f
+    } else {
+        scaleX = 1f
+        scaleY = viewRatio / videoRatio
+    }
+    val matrix = android.graphics.Matrix()
+    matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+    textureView.setTransform(matrix)
 }
