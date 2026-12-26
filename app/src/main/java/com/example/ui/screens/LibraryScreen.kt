@@ -18,11 +18,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -36,10 +40,13 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -52,7 +59,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,30 +70,35 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TrackEntity
 import com.example.data.repository.AnalysisProgress
-import com.example.data.youtube.LibrarySearchFilter
-import com.example.data.youtube.YouTubeTrack
 import com.example.model.SortOption
 import com.example.ui.components.EmptyLibraryHero
 import com.example.ui.components.GalaMotion
 import com.example.ui.components.GalaMusicSearchField
-import com.example.ui.components.SearchScopeFilterRow
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.VinylPullToRefreshContainer
-import com.example.ui.components.youTubeResultsSection
+import com.example.ui.theme.FrostedGlassBackdropLayer
 import com.example.ui.theme.LocalGalaAtmosphere
+import com.example.ui.theme.LocalGlassBackdropState
+import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.activeOutline
+import com.example.ui.theme.crystalGlassSheet
+import com.example.ui.theme.glassBackdropSource
 import com.example.ui.theme.isBorderless
+import com.example.ui.theme.rememberGlassBackdropState
 import com.example.ui.theme.trackBackground
-import com.example.ui.viewmodel.YouTubePreviewState
-import com.example.ui.viewmodel.YouTubeSearchState
+import com.example.ui.theme.withGlassShadow
 
 private enum class LibraryTab(val label: String) {
     SONGS("Songs"),
@@ -115,26 +130,43 @@ fun LibraryScreen(
     onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
     onTrackMore: (TrackEntity) -> Unit,
     onOpenStudio: () -> Unit = {},
-    searchFilter: LibrarySearchFilter = LibrarySearchFilter.ALL,
-    youtubeSearchState: YouTubeSearchState = YouTubeSearchState.Idle,
-    currentYouTubeVideoId: String? = null,
-    isYouTubePlaying: Boolean = false,
-    onSearchFilterChange: (LibrarySearchFilter) -> Unit = {},
-    onYouTubeSearchSubmit: () -> Unit = {},
-    onYouTubeLoadMore: () -> Unit = {},
-    onPlayYouTubeTrack: (YouTubeTrack, List<YouTubeTrack>) -> Unit = { _, _ -> },
-    onPlayYouTubeNext: (YouTubeTrack) -> Unit = {},
-    onAddYouTubeToQueue: (YouTubeTrack) -> Unit = {},
-    previewState: YouTubePreviewState = YouTubePreviewState.Idle,
-    onTogglePreview: (YouTubeTrack) -> Unit = {},
+    onlineHistoryTracks: List<com.example.online.OnlineTrack> = emptyList(),
+    onlineGenreRelatedTracks: List<com.example.online.OnlineTrack> = emptyList(),
+    onlineRelatedGenreLabel: String = "",
+    isLoadingRelated: Boolean = false,
     isOfflineMode: Boolean = false,
-    onDisableOffline: (() -> Unit)? = null,
+    activeOnlineStreamTitle: String? = null,
+    activeOnlineStreamPageUrl: String? = null,
+    isOnlineStreamPlaying: Boolean = false,
+    resolvingOnlinePageUrl: String? = null,
+    onlineLikedUrls: Set<String> = emptySet(),
+    onPlayOnlineTrack: (List<com.example.online.OnlineTrack>, com.example.online.OnlineTrack) -> Unit = { _, _ -> },
+    onToggleOnlineLike: (com.example.online.OnlineTrack) -> Unit = {},
+    onAddOnlineToUpNext: (com.example.online.OnlineTrack) -> Unit = {},
+    onRefreshRelated: () -> Unit = {},
+    onlineSearchResults: List<com.example.online.OnlineTrack> = emptyList(),
+    isSearchingOnline: Boolean = false,
+    onOnlineSearchQuery: (String) -> Unit = {},
+    onOnlineSearchSubmit: (String) -> Unit = {},
+    onOpenNowPlaying: () -> Unit = {},
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
+    val glassTokens = LocalGlassTokens.current
     var activeTab by remember { mutableStateOf(LibraryTab.SONGS) }
     var showSortSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(searchQuery, isOfflineMode) {
+        if (isOfflineMode) return@LaunchedEffect
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            onOnlineSearchQuery("")
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(350L)
+        onOnlineSearchQuery(q)
+    }
 
     val pendingCount = remember(allTracks) { allTracks.count { it.bpm == null } }
     val bpmGroups = remember(filteredTracks) {
@@ -156,99 +188,51 @@ fun LibraryScreen(
         filteredTracks.groupBy { it.folderName }.entries.sortedBy { it.key.lowercase() }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(top = contentPadding.calculateTopPadding() + 8.dp)
-    ) {
-        // Pinned Library Header (no physical refresh button — pull down reveals 33 RPM vinyl)
-        Row(
+    val density = LocalDensity.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val libraryBackdrop = rememberGlassBackdropState()
+    var pinnedHeaderHeightPx by remember { mutableFloatStateOf(with(density) { 126.dp.toPx() }) }
+    val pinnedHeaderInset = with(density) { pinnedHeaderHeightPx.toDp() }
+    val libraryBarTint = lerpColor(
+        glassTokens.bottomNavFill.copy(alpha = 1f),
+        atm.primary,
+        if (atm.mode == com.example.model.AtmosphereMode.OLED_NEON) 0.10f else 0.14f
+    ).copy(alpha = glassTokens.bottomNavFill.alpha)
+
+    val localPlayedHistory = remember(allTracks) {
+        allTracks
+            .filter { it.lastPlayedMs > 0L || it.playCount > 0 }
+            .sortedWith(compareByDescending<TrackEntity> { it.lastPlayedMs }.thenByDescending { it.playCount })
+    }
+    val showOnlineLibrarySections = !isOfflineMode && (onlineHistoryTracks.isNotEmpty() || onlineGenreRelatedTracks.isNotEmpty())
+    val showLocalEmptyOnly = allTracks.isEmpty() && searchQuery.isBlank() && !showOnlineLibrarySections && localPlayedHistory.isEmpty()
+
+    Box(modifier = modifier.fillMaxSize()) {
+        // Z2 scrolling content captured into libraryBackdrop (LocalGlassBackdropState nulled inside -> zero recursion)
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(atm.backgroundTop.copy(alpha = 0.96f))
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .glassBackdropSource(
+                    state = libraryBackdrop,
+                    enabled = glassTokens.effectiveBlurEnabled
+                )
         ) {
-            Text(
-                text = "Library",
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Bold,
-                color = atm.textPrimary,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(
-                onClick = onImportFiles,
-                modifier = Modifier.testTag("library_import_button")
-            ) {
-                Icon(Icons.Rounded.FolderOpen, contentDescription = "Pick audio files", tint = atm.textPrimary, modifier = Modifier.size(22.dp))
-            }
-            IconButton(
-                onClick = { showSortSheet = true },
-                modifier = Modifier.testTag("library_sort_button")
-            ) {
-                Icon(Icons.Rounded.Sort, contentDescription = "Sort tracks", tint = atm.textPrimary, modifier = Modifier.size(22.dp))
-            }
-            IconButton(
-                onClick = onOpenStudio,
-                modifier = Modifier.testTag("library_studio_button")
-            ) {
-                Icon(Icons.Rounded.Tune, contentDescription = "Open Studio & Sync", tint = atm.textPrimary, modifier = Modifier.size(22.dp))
-            }
-        }
-
-        // Search input (always accessible for both Local & YouTube search)
-        GalaMusicSearchField(
-            query = searchQuery,
-            onQueryChange = onSearchChange,
-            onSearchSubmit = onYouTubeSearchSubmit,
-            placeholder = "Search songs, artists, albums or YouTube…",
-            tagPrefix = "library",
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-        )
-
-        // Search Scope Filter Pills: ALL | MY SONGS | YOUTUBE
-        SearchScopeFilterRow(
-            selectedFilter = searchFilter,
-            onSelectFilter = onSearchFilterChange,
-            tagPrefix = "library"
-        )
-
-        // Dedicated YouTube search view when YOUTUBE filter is selected
-        if (searchFilter == LibrarySearchFilter.YOUTUBE) {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(
-                    top = 6.dp,
-                    bottom = contentPadding.calculateBottomPadding() + 24.dp
-                )
-            ) {
-                youTubeResultsSection(
-                    searchQuery = searchQuery,
-                    youtubeSearchState = youtubeSearchState,
-                    currentYouTubeVideoId = currentYouTubeVideoId,
-                    isYouTubePlaying = isYouTubePlaying,
-                    showHeader = false,
-                    isOfflineMode = isOfflineMode,
-                    onDisableOffline = onDisableOffline,
-                    onRetry = onYouTubeSearchSubmit,
-                    onLoadMore = onYouTubeLoadMore,
-                    onPlayNow = onPlayYouTubeTrack,
-                    onPlayNext = onPlayYouTubeNext,
-                    onAddToQueue = onAddYouTubeToQueue,
-                    previewState = previewState,
-                    onTogglePreview = onTogglePreview
-                )
-            }
-            return@Column
-        }
-
-        if (allTracks.isEmpty() && searchQuery.isBlank()) {
+            CompositionLocalProvider(LocalGlassBackdropState provides null) {
+                Column(modifier = Modifier.fillMaxSize()) {
+        if (showLocalEmptyOnly) {
             VinylPullToRefreshContainer(
                 isRefreshing = isScanning,
                 onRefresh = onScanDevice,
+                topInset = pinnedHeaderInset,
                 modifier = Modifier.weight(1f)
             ) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = pinnedHeaderInset + 8.dp,
+                        bottom = contentPadding.calculateBottomPadding() + 24.dp
+                    )
+                ) {
                     item {
                         EmptyLibraryHero(
                             isScanning = isScanning,
@@ -260,9 +244,140 @@ fun LibraryScreen(
             return@Column
         }
 
+        if (allTracks.isEmpty() && searchQuery.isBlank() && (showOnlineLibrarySections || localPlayedHistory.isNotEmpty())) {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    top = pinnedHeaderInset + 8.dp,
+                    bottom = contentPadding.calculateBottomPadding() + 24.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (onlineHistoryTracks.isNotEmpty()) {
+                    item(key = "lib_only_history_hdr") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.History, contentDescription = null, tint = atm.primary, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "History",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = atm.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${onlineHistoryTracks.size} songs",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = atm.textTertiary
+                            )
+                        }
+                    }
+                    items(onlineHistoryTracks, key = { "lib_hist_only_${it.pageUrl}" }) { track ->
+                        val isCurrent = isActiveOnlineTrack(track, activeOnlineStreamPageUrl, activeOnlineStreamTitle)
+                        Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                            OnlineTrendingCleanRow(
+                                track = track,
+                                isResolving = resolvingOnlinePageUrl == track.pageUrl,
+                                isCurrent = isCurrent,
+                                isPlaying = isOnlineStreamPlaying,
+                                isLiked = track.pageUrl in onlineLikedUrls,
+                                showWaveform = true,
+                                waveformWidthDp = 48.dp,
+                                onToggleLike = { onToggleOnlineLike(track) },
+                                onAddToQueue = { onAddOnlineToUpNext(track) },
+                                onClick = {
+                                    if (isCurrent) onOpenNowPlaying()
+                                    else onPlayOnlineTrack(onlineHistoryTracks, track)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (onlineGenreRelatedTracks.isNotEmpty() || isLoadingRelated) {
+                    item(key = "lib_only_related_hdr") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "More from your genre",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = atm.textPrimary
+                                )
+                                Text(
+                                    text = if (onlineRelatedGenreLabel.isNotBlank()) {
+                                        "Random picks · $onlineRelatedGenreLabel"
+                                    } else {
+                                        "Random picks based on your history"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = atm.textSecondary
+                                )
+                            }
+                            if (isLoadingRelated) {
+                                CircularProgressIndicator(
+                                    color = atm.primary,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.padding(end = 12.dp).size(18.dp)
+                                )
+                            } else {
+                                IconButton(
+                                    onClick = onRefreshRelated,
+                                    modifier = Modifier.testTag("library_shuffle_related_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shuffle,
+                                        contentDescription = "Shuffle genre picks",
+                                        tint = atm.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    items(onlineGenreRelatedTracks, key = { "lib_rel_only_${it.pageUrl}" }) { track ->
+                        val isCurrent = isActiveOnlineTrack(track, activeOnlineStreamPageUrl, activeOnlineStreamTitle)
+                        Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                            OnlineTrendingCleanRow(
+                                track = track,
+                                isResolving = resolvingOnlinePageUrl == track.pageUrl,
+                                isCurrent = isCurrent,
+                                isPlaying = isOnlineStreamPlaying,
+                                isLiked = track.pageUrl in onlineLikedUrls,
+                                showWaveform = true,
+                                waveformWidthDp = 48.dp,
+                                onToggleLike = { onToggleOnlineLike(track) },
+                                onAddToQueue = { onAddOnlineToUpNext(track) },
+                                onClick = {
+                                    if (isCurrent) onOpenNowPlaying()
+                                    else onPlayOnlineTrack(onlineGenreRelatedTracks, track)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            return@Column
+        }
+
         // Category Tabs (Songs | BPM | Albums | Artists | Folders)
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = pinnedHeaderInset + 6.dp,
+                bottom = 6.dp
+            ),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(LibraryTab.entries) { tab ->
@@ -272,16 +387,16 @@ fun LibraryScreen(
                     onClick = { activeTab = tab },
                     label = { Text(tab.label, style = MaterialTheme.typography.labelLarge) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = atm.primary.copy(alpha = 0.22f),
-                        selectedLabelColor = atm.primary,
-                        containerColor = atm.surfaceCard,
-                        labelColor = atm.textSecondary
+                        selectedContainerColor = glassTokens.pillActiveFill,
+                        selectedLabelColor = glassTokens.accentCyan,
+                        containerColor = glassTokens.pillUnselectedFill,
+                        labelColor = glassTokens.textSecondary
                     ),
-                    border = if (atm.isBorderless) null else FilterChipDefaults.filterChipBorder(
+                    border = FilterChipDefaults.filterChipBorder(
                         enabled = true,
                         selected = selected,
-                        borderColor = atm.hairline,
-                        selectedBorderColor = atm.activeOutline(atm.primary.copy(alpha = 0.55f))
+                        borderColor = glassTokens.rimTopColor.copy(alpha = 0.45f),
+                        selectedBorderColor = glassTokens.activeRimTopColor
                     )
                 )
             }
@@ -289,14 +404,12 @@ fun LibraryScreen(
 
         // Active BPM Range pill / DSP analysis strip
         AnimatedVisibility(visible = analysisProgress.isRunning || pendingCount > 0 || bpmFilterRange != null) {
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 4.dp)
-                    .animateContentSize(animationSpec = GalaMotion.intSizeSpring()),
-                shape = RoundedCornerShape(16.dp),
-                color = atm.surfaceCard,
-                border = BorderStroke(0.6.dp, atm.hairline)
+                    .animateContentSize(animationSpec = GalaMotion.intSizeSpring())
+                    .crystalGlassSheet(glassTokens, RoundedCornerShape(16.dp))
             ) {
                 if (analysisProgress.isRunning) {
                     Column(modifier = Modifier.padding(12.dp)) {
@@ -367,6 +480,7 @@ fun LibraryScreen(
         VinylPullToRefreshContainer(
             isRefreshing = isScanning,
             onRefresh = onScanDevice,
+            topInset = pinnedHeaderInset,
             modifier = Modifier.fillMaxSize()
         ) {
             AnimatedContent(
@@ -388,12 +502,135 @@ fun LibraryScreen(
                 ) {
                     when (tab) {
                         LibraryTab.SONGS -> {
+                            val showHistoryBlock = searchQuery.isBlank() && (
+                                (!isOfflineMode && onlineHistoryTracks.isNotEmpty()) || localPlayedHistory.isNotEmpty()
+                            )
+                            if (showHistoryBlock) {
+                                item(key = "lib_history_hdr") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.History, contentDescription = null, tint = atm.primary, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "History",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = atm.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${(if (!isOfflineMode) onlineHistoryTracks.size else 0) + localPlayedHistory.size} played",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = atm.textTertiary
+                                        )
+                                    }
+                                }
+                                if (!isOfflineMode && onlineHistoryTracks.isNotEmpty()) {
+                                    items(onlineHistoryTracks, key = { "lib_hist_sc_${it.pageUrl}" }) { track ->
+                                        val isCurrent = isActiveOnlineTrack(track, activeOnlineStreamPageUrl, activeOnlineStreamTitle)
+                                        Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                            OnlineTrendingCleanRow(
+                                                track = track,
+                                                isResolving = resolvingOnlinePageUrl == track.pageUrl,
+                                                isCurrent = isCurrent,
+                                                isPlaying = isOnlineStreamPlaying,
+                                                isLiked = track.pageUrl in onlineLikedUrls,
+                                                showWaveform = true,
+                                                waveformWidthDp = 48.dp,
+                                                onToggleLike = { onToggleOnlineLike(track) },
+                                                onAddToQueue = { onAddOnlineToUpNext(track) },
+                                                onClick = {
+                                                    if (isCurrent) onOpenNowPlaying()
+                                                    else onPlayOnlineTrack(onlineHistoryTracks, track)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (localPlayedHistory.isNotEmpty()) {
+                                    items(localPlayedHistory, key = { "lib_hist_loc_${it.fingerprint}" }) { track ->
+                                        TrackRowItem(
+                                            track = track,
+                                            isCurrent = currentTrack?.fingerprint == track.fingerprint,
+                                            isPlaying = isPlaying,
+                                            onClick = { onPlayTrack(track, localPlayedHistory) },
+                                            onMoreClick = { onTrackMore(track) },
+                                            modifier = Modifier.padding(horizontal = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (searchQuery.isBlank() && !isOfflineMode && (onlineGenreRelatedTracks.isNotEmpty() || isLoadingRelated)) {
+                                item(key = "lib_related_hdr") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "More from your genre",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = atm.textPrimary
+                                            )
+                                            Text(
+                                                text = if (onlineRelatedGenreLabel.isNotBlank()) {
+                                                    "Random picks · $onlineRelatedGenreLabel"
+                                                } else {
+                                                    "Random picks based on your history"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = atm.textSecondary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = onRefreshRelated,
+                                            modifier = Modifier.testTag("library_shuffle_related_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Shuffle,
+                                                contentDescription = "Shuffle genre picks",
+                                                tint = atm.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                items(onlineGenreRelatedTracks, key = { "lib_rel_sc_${it.pageUrl}" }) { track ->
+                                    val isCurrent = isActiveOnlineTrack(track, activeOnlineStreamPageUrl, activeOnlineStreamTitle)
+                                    Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                        OnlineTrendingCleanRow(
+                                            track = track,
+                                            isResolving = resolvingOnlinePageUrl == track.pageUrl,
+                                            isCurrent = isCurrent,
+                                            isPlaying = isOnlineStreamPlaying,
+                                            isLiked = track.pageUrl in onlineLikedUrls,
+                                            showWaveform = true,
+                                            waveformWidthDp = 48.dp,
+                                            onToggleLike = { onToggleOnlineLike(track) },
+                                            onAddToQueue = { onAddOnlineToUpNext(track) },
+                                            onClick = {
+                                                if (isCurrent) onOpenNowPlaying()
+                                                else onPlayOnlineTrack(onlineGenreRelatedTracks, track)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
                             item {
                                 Text(
-                                    text = "Sorted by ${sortOption.displayName} · ${filteredTracks.size} tracks",
+                                    text = "All songs · Sorted by ${sortOption.displayName} · ${filteredTracks.size} tracks",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = atm.textTertiary,
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                                 )
                             }
                             items(filteredTracks, key = { it.fingerprint }) { track ->
@@ -476,35 +713,181 @@ fun LibraryScreen(
                         }
                     }
 
-                    // In ALL mode with active search query, show YouTube Music results right below local matches
-                    if (searchFilter == LibrarySearchFilter.ALL && searchQuery.isNotBlank()) {
-                        youTubeResultsSection(
-                            searchQuery = searchQuery,
-                            youtubeSearchState = youtubeSearchState,
-                            currentYouTubeVideoId = currentYouTubeVideoId,
-                            isYouTubePlaying = isYouTubePlaying,
-                            showHeader = true,
-                            isOfflineMode = isOfflineMode,
-                            onDisableOffline = onDisableOffline,
-                            onRetry = onYouTubeSearchSubmit,
-                            onLoadMore = onYouTubeLoadMore,
-                            onPlayNow = onPlayYouTubeTrack,
-                            onPlayNext = onPlayYouTubeNext,
-                            onAddToQueue = onAddYouTubeToQueue,
-                            previewState = previewState,
-                            onTogglePreview = onTogglePreview
-                        )
+                    // Live SoundCloud search results across ALL Library tabs when searching
+                    if (searchQuery.isNotBlank()) {
+                        val localCountForTab = when (tab) {
+                            LibraryTab.SONGS -> filteredTracks.size
+                            LibraryTab.BPM -> bpmGroups.sumOf { it.second.size }
+                            LibraryTab.ALBUMS -> groupedAlbums.size
+                            LibraryTab.ARTISTS -> groupedArtists.size
+                            LibraryTab.FOLDERS -> groupedFolders.size
+                        }
+                        if (!isOfflineMode) {
+                            if (isSearchingOnline) {
+                                item(key = "lib_online_search_loading") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = atm.primary,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Searching SoundCloud for \"${searchQuery.trim()}\"…",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = atm.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            } else if (onlineSearchResults.isNotEmpty()) {
+                                item(key = "lib_online_search_hdr") {
+                                    Text(
+                                        text = "SoundCloud results · ${onlineSearchResults.size}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = atm.primary,
+                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                                    )
+                                }
+                                items(onlineSearchResults, key = { "lib_search_sc_${it.pageUrl}" }) { track ->
+                                    val isCurrent = isActiveOnlineTrack(track, activeOnlineStreamPageUrl, activeOnlineStreamTitle)
+                                    Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                                        OnlineTrendingCleanRow(
+                                            track = track,
+                                            isResolving = resolvingOnlinePageUrl == track.pageUrl,
+                                            isCurrent = isCurrent,
+                                            isPlaying = isOnlineStreamPlaying,
+                                            isLiked = track.pageUrl in onlineLikedUrls,
+                                            showWaveform = true,
+                                            waveformWidthDp = 48.dp,
+                                            onToggleLike = { onToggleOnlineLike(track) },
+                                            onAddToQueue = { onAddOnlineToUpNext(track) },
+                                            onClick = {
+                                                onOnlineSearchSubmit(searchQuery)
+                                                if (isCurrent) onOpenNowPlaying()
+                                                else onPlayOnlineTrack(onlineSearchResults, track)
+                                            }
+                                        )
+                                    }
+                                }
+                            } else if (localCountForTab == 0) {
+                                item(key = "lib_search_empty") {
+                                    Text(
+                                        text = "No matches found for \"${searchQuery.trim()}\"",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = atm.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)
+                                    )
+                                }
+                            }
+                        } else if (localCountForTab == 0) {
+                            item(key = "lib_search_empty_offline") {
+                                Text(
+                                    text = "No local matches for \"${searchQuery.trim()}\" in ${tab.label}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = atm.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
-    }
+                } // end inner Column
+            } // end CompositionLocalProvider(LocalGlassBackdropState provides null)
+        } // end libraryBackdrop source Box
+
+        // Pinned full-width frosted glass Library Header + Search Bar (flush to top/left/right; matches bottom bar blur & opacity)
+        CompositionLocalProvider(LocalGlassBackdropState provides libraryBackdrop) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        val h = coords.size.height.toFloat()
+                        if (h > 1f && kotlin.math.abs(h - pinnedHeaderHeightPx) > 1f) {
+                            pinnedHeaderHeightPx = h
+                        }
+                    }
+            ) {
+                FrostedGlassBackdropLayer(
+                    tokens = glassTokens,
+                    shape = RectangleShape,
+                    tintFill = libraryBarTint,
+                    useSheen = true,
+                    blurMultiplier = 1.0f,
+                    modifier = Modifier.matchParentSize()
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = statusBarTop + contentPadding.calculateTopPadding() + 4.dp, bottom = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Library",
+                            style = MaterialTheme.typography.displaySmall.withGlassShadow(glassTokens),
+                            fontWeight = FontWeight.Bold,
+                            color = glassTokens.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onImportFiles,
+                            modifier = Modifier.testTag("library_import_button")
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Pick audio files", tint = atm.textPrimary, modifier = Modifier.size(22.dp))
+                        }
+                        IconButton(
+                            onClick = { showSortSheet = true },
+                            modifier = Modifier.testTag("library_sort_button")
+                        ) {
+                            Icon(Icons.Rounded.Sort, contentDescription = "Sort tracks", tint = atm.textPrimary, modifier = Modifier.size(22.dp))
+                        }
+                        IconButton(
+                            onClick = onOpenStudio,
+                            modifier = Modifier.testTag("library_studio_button")
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = "Open Studio & Sync", tint = atm.textPrimary, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    GalaMusicSearchField(
+                        query = searchQuery,
+                        onQueryChange = onSearchChange,
+                        onSearchSubmit = { onOnlineSearchSubmit(searchQuery) },
+                        placeholder = "Search songs, artists or albums…",
+                        tagPrefix = "library",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(0.75.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
+            }
+        }
+    } // end outer Box
 
     if (showSortSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSortSheet = false },
-            containerColor = atm.surfaceElevated,
-            contentColor = atm.textPrimary
+            containerColor = glassTokens.modalFill,
+            contentColor = glassTokens.textPrimary
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                 Text("Sort Library", style = MaterialTheme.typography.headlineMedium, color = atm.textPrimary)

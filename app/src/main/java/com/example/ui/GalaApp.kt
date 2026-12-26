@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -27,6 +28,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -81,6 +83,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -88,6 +91,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -101,6 +105,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -110,6 +116,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -128,9 +135,8 @@ import com.example.model.VisualizerSettings
 import com.example.model.VisualizerStyle
 import androidx.compose.ui.res.painterResource
 import com.example.R
+import com.example.online.OnlineViewModel
 import com.example.ui.components.AppUpdateDialog
-import com.example.ui.components.BrowserBeatPlayerCircle
-import com.example.ui.components.BrowserHoldToCollapseMiniBar
 import com.example.ui.components.EnergyOriginMode
 import com.example.ui.components.FloatingMiniPlayer
 import com.example.ui.components.GalaEntrySplash
@@ -139,23 +145,33 @@ import com.example.ui.components.LocalCustomAppLogo
 import com.example.ui.components.LocalCustomTrackArtwork
 import com.example.feedback.LocalUiFeedback
 import com.example.ui.components.LocalThemeRippleController
+import com.example.ui.components.OnlineMiniPlayerBar
 import com.example.ui.components.ThemeEnergyBackdropCanvas
 import com.example.ui.components.ThemeEnergyWaveOverlay
-import com.example.data.youtube.YouTubeSessionStore
-import com.example.ui.components.YouTubeFirstLaunchPromptDialog
-import com.example.ui.components.YouTubePlayerHost
-import com.example.ui.components.YouTubeSignInDialog
+import com.example.ui.components.YouTubeIframeController
 import com.example.ui.components.rememberThemeRippleController
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.TextFields
 import com.example.ui.screens.BrowserScreen
 import com.example.ui.screens.EqualizerScreen
+import com.example.ui.screens.FontSelectorScreen
+import com.example.ui.screens.GlassStudioScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingOverlay
 import com.example.ui.screens.PlaylistsScreen
 import com.example.ui.screens.SettingsSyncScreen
 import com.example.ui.theme.GalaTheme
+import com.example.ui.theme.GlassWallpaperBackdrop
 import com.example.ui.theme.LocalGalaAtmosphere
+import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.computeTargetAtmosphere
+import com.example.ui.theme.FrostedGlassBackdropLayer
+import com.example.ui.theme.LocalGlassBackdropState
+import com.example.ui.theme.crystalGlassChrome
+import com.example.ui.theme.crystalGlassRim
+import com.example.ui.theme.glassBackdropSource
+import com.example.ui.theme.rememberGlassBackdropState
 import com.example.ui.easteregg.LocalSecretEggController
 import com.example.ui.easteregg.PROTOCOL_69_SLIDES
 import com.example.ui.easteregg.Protocol69BackdropImages
@@ -167,9 +183,10 @@ import com.example.ui.easteregg.secretEggAtmosphereOverride
 import com.example.ui.viewmodel.AppUpdateViewModel
 import com.example.ui.viewmodel.BrowserViewModel
 import com.example.ui.viewmodel.GalaViewModel
-import com.example.ui.viewmodel.YouTubeMusicViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class GalaDestination(
     val label: String,
@@ -179,7 +196,6 @@ enum class GalaDestination(
     HOME("Home", Icons.Rounded.Home, Icons.Outlined.Home),
     LIBRARY("Library", Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic),
     PLAYLISTS("Playlists", Icons.Rounded.QueueMusic, Icons.Outlined.QueueMusic),
-    EQUALIZER("EQ", Icons.Rounded.Equalizer, Icons.Outlined.Equalizer),
     BROWSER("Browser", Icons.Rounded.Public, Icons.Outlined.Public)
 }
 
@@ -204,6 +220,9 @@ fun GalaApp(
     val customTrackTitles by viewModel.customTrackTitles.collectAsStateWithLifecycle()
     val filteredTracks by viewModel.filteredSortedTracks.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
+    val activeOnlineStream by viewModel.activeOnlineStream.collectAsStateWithLifecycle()
+    val videoSize by viewModel.videoSize.collectAsStateWithLifecycle()
+    val isPlaybackBuffering by viewModel.isPlaybackBuffering.collectAsStateWithLifecycle()
     val playbackSnapshot by viewModel.playbackSnapshot.collectAsStateWithLifecycle()
     val currentLyrics by viewModel.currentLyrics.collectAsStateWithLifecycle()
     val lyricsFetchState by viewModel.lyricsFetchState.collectAsStateWithLifecycle()
@@ -221,67 +240,123 @@ fun GalaApp(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val bpmRange by viewModel.bpmFilterRange.collectAsStateWithLifecycle()
     val selectedHomeMood by viewModel.selectedHomeMood.collectAsStateWithLifecycle()
+    val galaPreferState by viewModel.galaPreferState.collectAsStateWithLifecycle()
     var askedPermissionOnce by rememberSaveable { mutableStateOf(false) }
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
-    var showFirstLaunchSignInPrompt by rememberSaveable { mutableStateOf(false) }
     var destination by rememberSaveable { mutableStateOf(GalaDestination.HOME) }
     var showStudioOverlay by rememberSaveable { mutableStateOf(false) }
-    var browserChromeHidden by remember { mutableStateOf(false) }
-    var browserPlayerExpanded by rememberSaveable { mutableStateOf(false) }
-    var browserCircleX by rememberSaveable { mutableStateOf<Float?>(null) }
-    var browserCircleY by rememberSaveable { mutableStateOf<Float?>(null) }
-    var autoCollapseTick by remember { mutableStateOf(0) }
+    var showFontSelectorOverlay by rememberSaveable { mutableStateOf(false) }
+    var showGlassStudioOverlay by rememberSaveable { mutableStateOf(false) }
+    var showEqualizerOverlay by rememberSaveable { mutableStateOf(false) }
     var isNowPlayingExpanded by rememberSaveable { mutableStateOf(false) }
+    var homeFontPreviewId by remember { mutableStateOf<String?>(null) }
+    var homeFontPreviewScope by remember { mutableStateOf<com.example.ui.theme.FontScope?>(null) }
+    val customFonts by viewModel.customFonts.collectAsStateWithLifecycle()
     var trackForMenu by remember { mutableStateOf<TrackEntity?>(null) }
     var menuOpenedFromLibrary by remember { mutableStateOf(false) }
     var trackForRename by remember { mutableStateOf<TrackEntity?>(null) }
     var pendingCoverTrackFp by remember { mutableStateOf<String?>(null) }
     var trackForPlaylistAdd by remember { mutableStateOf<TrackEntity?>(null) }
 
-    val browserViewModel: BrowserViewModel = viewModel()
     val appUpdateViewModel: AppUpdateViewModel = viewModel()
-    val youtubeViewModel: YouTubeMusicViewModel = viewModel()
+    val onlineViewModel: OnlineViewModel = viewModel()
+    val browserViewModel: BrowserViewModel = viewModel()
     val updateState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
     val showUpdateDialog by appUpdateViewModel.showDialog.collectAsStateWithLifecycle()
-    val ytSearchFilter by youtubeViewModel.searchFilter.collectAsStateWithLifecycle()
-    val ytSearchState by youtubeViewModel.searchState.collectAsStateWithLifecycle()
-    val ytRelatedState by youtubeViewModel.relatedState.collectAsStateWithLifecycle()
-    val ytQueue by youtubeViewModel.queue.collectAsStateWithLifecycle()
-    val ytCurrentIndex by youtubeViewModel.currentIndex.collectAsStateWithLifecycle()
-    val ytCurrentTrack by youtubeViewModel.currentTrack.collectAsStateWithLifecycle()
-    val ytPlayerExpanded by youtubeViewModel.isPlayerExpanded.collectAsStateWithLifecycle()
-    val ytIsPlaying by youtubeViewModel.isPlaying.collectAsStateWithLifecycle()
-    val ytIsBuffering by youtubeViewModel.isBuffering.collectAsStateWithLifecycle()
-    val ytPositionSec by youtubeViewModel.positionSec.collectAsStateWithLifecycle()
-    val ytDurationSec by youtubeViewModel.durationSec.collectAsStateWithLifecycle()
-    val ytVolume by youtubeViewModel.volume.collectAsStateWithLifecycle()
-    val ytShuffleEnabled by youtubeViewModel.shuffleEnabled.collectAsStateWithLifecycle()
-    val ytRepeatMode by youtubeViewModel.repeatMode.collectAsStateWithLifecycle()
-    val ytEmbedError by youtubeViewModel.embedError.collectAsStateWithLifecycle()
-    val ytLoginRequiredError by youtubeViewModel.isLoginRequiredError.collectAsStateWithLifecycle()
-    val ytShowSignInDialog by youtubeViewModel.showSignInDialog.collectAsStateWithLifecycle()
-    val ytIsSignedIn by youtubeViewModel.isYouTubeSignedIn.collectAsStateWithLifecycle()
-    val ytAudioSessionId by youtubeViewModel.audioSessionId.collectAsStateWithLifecycle()
-    val ytIsVideoMode by youtubeViewModel.isVideoMode.collectAsStateWithLifecycle()
-    val ytHasVideoStream by youtubeViewModel.hasVideoStream.collectAsStateWithLifecycle()
-    val ytQualityLabel by youtubeViewModel.activeQualityLabel.collectAsStateWithLifecycle()
-    val ytNativePlayer by youtubeViewModel.nativePlayer.collectAsStateWithLifecycle()
-    val ytUseWebFallback by youtubeViewModel.useWebFallback.collectAsStateWithLifecycle()
-    val ytPreviewState by youtubeViewModel.previewState.collectAsStateWithLifecycle()
+    val onlineUiState by onlineViewModel.uiState.collectAsStateWithLifecycle()
+    val upNextState by onlineViewModel.upNextState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
-    LaunchedEffect(youtubeViewModel, playbackSnapshot.isPlaying) {
-        youtubeViewModel.onRequestPauseLocalAudio = {
-            if (viewModel.playbackSnapshot.value.isPlaying) {
-                viewModel.togglePlayPause()
-            }
+    // Display model so NowPlayingOverlay stays open and fluid for both local and online tracks
+    val nowPlayingDisplayTrack = remember(currentTrack, activeOnlineStream, onlineUiState.likedUrls) {
+        if (activeOnlineStream != null) {
+            val s = activeOnlineStream!!
+            val likedKey = s.sourcePageUrl.ifBlank { s.streamUrl }
+            TrackEntity(
+                fingerprint = "online:${s.sourcePageUrl.ifBlank { s.streamUrl.hashCode().toString() }}",
+                contentUri = s.streamUrl,
+                title = s.title.ifBlank { "Online Track" },
+                artist = s.artist.ifBlank { s.providerLabel },
+                album = s.providerLabel,
+                albumId = -1L,
+                durationMs = (s.durationSeconds * 1000L).coerceAtLeast(1L),
+                sizeBytes = 0L,
+                dateAddedMs = 0L,
+                mimeType = s.mimeType,
+                formatBadge = s.formatName,
+                bitrateBps = s.bitrateKbps * 1000,
+                isFavorite = likedKey in onlineUiState.likedUrls
+            )
+        } else {
+            currentTrack
         }
     }
-    LaunchedEffect(youtubeViewModel) {
-        youtubeViewModel.toastEvents.collect { message ->
-            snackbarHostState.showSnackbar(message)
+
+    // Auto-populate Up Next queue (SoundCloud related items for SC tracks, or radio search)
+    LaunchedEffect(
+        currentTrack?.fingerprint,
+        activeOnlineStream?.sourcePageUrl,
+        preferences.offlineMode
+    ) {
+        if (preferences.offlineMode) {
+            onlineViewModel.cancelUpNextForOffline()
+            return@LaunchedEffect
+        }
+        val activeStream = activeOnlineStream
+        val seedTitle = activeStream?.title ?: currentTrack?.title ?: return@LaunchedEffect
+        val seedArtist = activeStream?.artist ?: currentTrack?.artist.orEmpty()
+        val seedUrl = activeStream?.sourcePageUrl.orEmpty()
+        if (seedTitle.isNotBlank()) {
+            onlineViewModel.loadUpNextForSong(
+                title = seedTitle,
+                artist = seedArtist,
+                sourcePageUrl = seedUrl
+            )
+        }
+    }
+
+    // Active YouTube IFrame player handle bridged to GalaViewModel transport controls
+    val activeYtControllerRef = remember { mutableStateOf<YouTubeIframeController?>(null) }
+
+    // Auto-advance to the next suggestion when an online stream finishes
+    DisposableEffect(viewModel, onlineViewModel) {
+        viewModel.setOnOnlineTrackEnded {
+            if (!preferences.offlineMode) {
+                val cur = viewModel.activeOnlineStream.value
+                onlineViewModel.skipInUpNext(
+                    forward = true,
+                    currentTitle = cur?.title,
+                    currentArtist = cur?.artist
+                ) { nextStream ->
+                    viewModel.playOnlineStream(nextStream)
+                }
+            }
+        }
+        viewModel.setOnOnlineStreamAuthExpired { expiredStream, positionMs ->
+            if (!preferences.offlineMode) {
+                onlineViewModel.reResolveExpiredStream(expiredStream, positionMs) { freshStream, resumePos ->
+                    viewModel.playOnlineStream(
+                        stream = freshStream,
+                        seekPositionMs = resumePos,
+                        isRetry = true
+                    )
+                }
+            }
+        }
+        viewModel.setOnExternalPlayPause { shouldPlay ->
+            val ctrl = activeYtControllerRef.value
+            if (shouldPlay) ctrl?.play() else ctrl?.pause()
+        }
+        viewModel.setOnExternalSeekTo { positionMs ->
+            activeYtControllerRef.value?.seekTo((positionMs / 1000f).coerceAtLeast(0f))
+        }
+        onDispose {
+            viewModel.setOnOnlineTrackEnded(null)
+            viewModel.setOnOnlineStreamAuthExpired(null)
+            viewModel.setOnExternalPlayPause(null)
+            viewModel.setOnExternalSeekTo(null)
         }
     }
 
@@ -377,12 +452,6 @@ fun GalaApp(
                 askedPermissionOnce = true
                 audioPermissionLauncher.launch(audioPermission)
             }
-            if (!preferences.offlineMode && !ytIsSignedIn && !YouTubeSessionStore.hasSeenFirstLaunchSignInPrompt()) {
-                delay(650L)
-                if (!ytIsSignedIn && !YouTubeSessionStore.hasSeenFirstLaunchSignInPrompt()) {
-                    showFirstLaunchSignInPrompt = true
-                }
-            }
         }
     }
     // Silent auto-rescan & resume installer handoff whenever app returns to foreground
@@ -405,21 +474,6 @@ fun GalaApp(
         if (incomingAudioUri != null) {
             viewModel.importAudioFiles(listOf(incomingAudioUri))
             onConsumeIncomingUri()
-        }
-    }
-    // Whenever entering Browser mode, contract the music bar into the beat-bouncing circle
-    LaunchedEffect(destination) {
-        if (destination == GalaDestination.BROWSER) {
-            browserPlayerExpanded = false
-            autoCollapseTick = 0
-        }
-    }
-    // 1-second cooldown before contracting the expanded mini-player bar back into the circle on outside tap
-    LaunchedEffect(autoCollapseTick, browserPlayerExpanded) {
-        if (browserPlayerExpanded && autoCollapseTick > 0) {
-            kotlinx.coroutines.delay(1_000L)
-            browserPlayerExpanded = false
-            autoCollapseTick = 0
         }
     }
 
@@ -465,6 +519,7 @@ fun GalaApp(
         }
     }
     val activePageKey = when {
+        showEqualizerOverlay -> "EQUALIZER"
         isNowPlayingExpanded -> "NOW_PLAYING"
         showStudioOverlay -> "STUDIO"
         else -> destination.name
@@ -482,13 +537,16 @@ fun GalaApp(
         secretOverride ?: computeTargetAtmosphere(preferences.atmosphereMode, preferences.dynamicArtEnabled, artColors)
     }
 
-    LaunchedEffect(currentTrack?.fingerprint) {
+    val activeThemeTrackKey = activeOnlineStream?.sourcePageUrl?.takeIf { it.isNotBlank() }
+        ?: activeOnlineStream?.thumbnailUrl?.takeIf { it.isNotBlank() }
+        ?: currentTrack?.fingerprint
+    LaunchedEffect(activeThemeTrackKey) {
         val originMode = when {
             isNowPlayingExpanded -> EnergyOriginMode.NOW_PLAYING_DISC
             destination == GalaDestination.HOME -> EnergyOriginMode.HOME_CAPSULE
             else -> EnergyOriginMode.MINI_THUMB
         }
-        themeRipple.triggerTrackPulse(currentTrack?.fingerprint, originMode)
+        themeRipple.triggerTrackPulse(activeThemeTrackKey, originMode)
     }
 
     LaunchedEffect(targetAtm, preferences.atmosphereMode, preferences.dynamicArtEnabled, artColors, secretEgg.triggerCount) {
@@ -508,10 +566,51 @@ fun GalaApp(
         )
     }
 
+    val baseDensity = LocalDensity.current
+    val scaledRootDensity = remember(baseDensity, preferences.uiScalePreset) {
+        val clampedFontScale = baseDensity.fontScale.coerceIn(0.85f, 1.12f)
+        val effectiveDensity = (baseDensity.density * preferences.uiScalePreset.scaleFactor).coerceIn(1.0f, 5.0f)
+        Density(
+            density = effectiveDensity,
+            fontScale = clampedFontScale
+        )
+    }
+
+    val effectiveFontId = homeFontPreviewId ?: preferences.selectedFontId
+    val effectiveFontScope = homeFontPreviewScope ?: preferences.fontScope
+    val activeFontOption = remember(context, effectiveFontId, customFonts) {
+        com.example.ui.theme.GalaFontResolver.findOption(
+            context = context,
+            selectedId = effectiveFontId,
+            customFonts = customFonts,
+            fontStore = viewModel.customFontStore
+        )
+    }
+    val activeTypography = remember(activeFontOption, effectiveFontScope) {
+        com.example.ui.theme.buildGalaTypography(activeFontOption, effectiveFontScope)
+    }
+    val appliedFontOption = remember(context, preferences.selectedFontId, customFonts) {
+        com.example.ui.theme.GalaFontResolver.findOption(
+            context = context,
+            selectedId = preferences.selectedFontId,
+            customFonts = customFonts,
+            fontStore = viewModel.customFontStore
+        )
+    }
+
+    val mainBackdropState = rememberGlassBackdropState()
+
     CompositionLocalProvider(
+        LocalDensity provides scaledRootDensity,
+        com.example.ui.theme.LocalActiveFontMeta provides com.example.ui.theme.ActiveFontMeta(
+            id = activeFontOption.id,
+            displayName = activeFontOption.displayName,
+            scope = effectiveFontScope
+        ),
         LocalCustomAppLogo provides customAppLogoPath,
         LocalCustomTrackArtwork provides customTrackArtPaths,
         LocalThemeRippleController provides themeRipple,
+        LocalGlassBackdropState provides mainBackdropState,
         LocalUiFeedback provides uiFeedback,
         LocalSecretEggController provides secretEgg
     ) {
@@ -519,9 +618,12 @@ fun GalaApp(
         mode = preferences.atmosphereMode,
         dynamicArtEnabled = preferences.dynamicArtEnabled,
         artColors = artColors,
-        overrideAtmosphere = secretOverride
+        overrideAtmosphere = secretOverride,
+        typography = activeTypography,
+        glassConfig = preferences.glassConfig
     ) {
         val atm = LocalGalaAtmosphere.current
+        val glassTokens = LocalGlassTokens.current
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -530,27 +632,56 @@ fun GalaApp(
                 }
         ) {
             val isWide = maxWidth >= 600.dp
+            val inBrowser = destination == GalaDestination.BROWSER
+
+            // Recorded Z0–Z2 backdrop layer sampled & blurred by Z3 floating chrome (mini-player, nav dock, search bar)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .glassBackdropSource(
+                        state = mainBackdropState,
+                        enabled = !inBrowser && glassTokens.effectiveBlurEnabled
+                    )
+            ) {
+            CompositionLocalProvider(LocalGlassBackdropState provides null) {
+            // Z0–Z1: Custom wallpaper crossfade + dark optical scrim + edge vignette + anti-banding grain
+            if (active69Slide == null) {
+                GlassWallpaperBackdrop(
+                    wallpaperPath = preferences.glassConfig.wallpaperPath,
+                    dimAlpha = preferences.glassConfig.wallpaperDimAlpha,
+                    antiBandingGrain = preferences.glassConfig.antiBandingGrain,
+                    fallbackTop = atm.backgroundTop,
+                    fallbackBase = atm.backgroundBase
+                )
+            }
 
             // Radial theme emergence backdrop sweeping seamlessly from capsule / thumbnail
-            ThemeEnergyBackdropCanvas(
-                controller = themeRipple,
-                atm = atm
-            )
+            if (preferences.glassConfig.wallpaperPath == null && active69Slide == null) {
+                ThemeEnergyBackdropCanvas(
+                    controller = themeRipple,
+                    atm = atm
+                )
+            }
 
-            // Subtle ambient radial glow across background (skipped in OLED Neon for true #000000 black)
-            if (atm.mode != AtmosphereMode.OLED_NEON) {
-                Box(
+            // Restrained ambient radial glow across background (skipped in OLED Neon for true #000000 black)
+            if (atm.mode != AtmosphereMode.OLED_NEON && preferences.glassConfig.wallpaperPath == null && active69Slide == null) {
+                val glowColor = atm.glowPrimary
+                val glowAlpha = if (playbackSnapshot.isPlaying) 0.13f else 0.08f
+                Spacer(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    atm.glowPrimary.copy(alpha = if (playbackSnapshot.isPlaying) 0.22f else 0.14f),
-                                    Color.Transparent
-                                ),
-                                radius = 900f
+                        .graphicsLayer { alpha = glowAlpha }
+                        .drawWithCache {
+                            val radius = (maxOf(size.width, size.height) * 0.72f).coerceAtLeast(1f)
+                            val glowBrush = Brush.radialGradient(
+                                colors = listOf(glowColor.copy(alpha = 1f), Color.Transparent),
+                                center = Offset(size.width * 0.5f, size.height * 0.35f),
+                                radius = radius
                             )
-                        )
+                            onDrawBehind {
+                                drawRect(brush = glowBrush)
+                            }
+                        }
                 )
             }
 
@@ -560,9 +691,9 @@ fun GalaApp(
             }
 
             Row(modifier = Modifier.fillMaxSize()) {
-                if (isWide) {
+                if (isWide && !inBrowser) {
                     NavigationRail(
-                        containerColor = atm.surfaceCard,
+                        containerColor = glassTokens.dockFill,
                         modifier = Modifier
                             .fillMaxHeight()
                             .windowInsetsPadding(WindowInsets.statusBars)
@@ -606,11 +737,12 @@ fun GalaApp(
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    val hasAnyMiniPlayer = currentTrack != null || activeOnlineStream != null
                     val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                     val bottomReserved = if (isWide) {
-                        (if (currentTrack != null) 96.dp else 16.dp) + navBottomInset
+                        (if (hasAnyMiniPlayer) 96.dp else 16.dp) + navBottomInset
                     } else {
-                        (if (currentTrack != null) 168.dp else 88.dp) + navBottomInset
+                        (if (hasAnyMiniPlayer) 168.dp else 88.dp) + navBottomInset
                     }
                     val screenPadding = PaddingValues(top = 36.dp, bottom = bottomReserved)
 
@@ -622,9 +754,7 @@ fun GalaApp(
                             )
                         },
                         label = "navContent",
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.statusBars)
+                        modifier = Modifier.fillMaxSize()
                     ) { dest ->
                         when (dest) {
                             GalaDestination.HOME -> HomeScreen(
@@ -642,7 +772,6 @@ fun GalaApp(
                                 onImportFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                                 onPlayTrack = { t, list ->
                                     uiFeedback?.buttonTap()
-                                    youtubeViewModel.pauseFromLocalPlayback()
                                     viewModel.playTrackFromList(t, list)
                                 },
                                 onTrackMore = {
@@ -665,11 +794,15 @@ fun GalaApp(
                                 },
                                 onToggleOffline = {
                                     val nextOffline = !preferences.offlineMode
-                                    if (nextOffline) youtubeViewModel.stopPreview()
+                                    if (nextOffline) {
+                                        onlineViewModel.cancelUpNextForOffline()
+                                        onlineViewModel.clearActiveOnlineMarker()
+                                        viewModel.clearOnlineStream()
+                                    }
                                     viewModel.setOfflineMode(nextOffline)
                                 },
                                 onOpenNowPlaying = {
-                                    if (currentTrack != null) {
+                                    if (nowPlayingDisplayTrack != null) {
                                         uiFeedback?.buttonTap()
                                         isNowPlayingExpanded = true
                                     }
@@ -679,123 +812,123 @@ fun GalaApp(
                                     showStudioOverlay = true
                                 },
                                 searchQuery = searchQuery,
-                                searchFilter = ytSearchFilter,
-                                youtubeSearchState = ytSearchState,
-                                currentYouTubeVideoId = ytCurrentTrack?.videoId,
-                                isYouTubePlaying = ytIsPlaying,
                                 onSearchChange = { query ->
                                     if (secretEgg.tryLibraryCode(query)) {
                                         viewModel.updateSearchQuery("")
-                                        youtubeViewModel.onQueryChanged("")
                                     } else {
                                         viewModel.updateSearchQuery(query)
-                                        youtubeViewModel.onQueryChanged(query)
                                     }
                                 },
-                                onSearchFilterChange = { filter ->
-                                    uiFeedback?.tabSwitch()
-                                    youtubeViewModel.setSearchFilter(filter)
+                                onlineViewModel = onlineViewModel,
+                                activeOnlineStreamTitle = activeOnlineStream?.title,
+                                activeOnlineStreamPageUrl = activeOnlineStream?.sourcePageUrl,
+                                isOnlineStreamPlaying = activeOnlineStream != null && playbackSnapshot.isPlaying,
+                                onPlayResolvedOnlineStream = { resolved ->
+                                    viewModel.playOnlineStream(resolved)
                                 },
-                                onYouTubeSearchSubmit = {
-                                    if (!preferences.offlineMode) {
-                                        youtubeViewModel.triggerImmediateSearch(searchQuery)
+                                onAddOnlineToUpNext = { onlineTrack ->
+                                    val added = onlineViewModel.addTrackToUpNext(onlineTrack)
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            if (added) "Added to Up Next Mix" else "Already in Up Next Mix"
+                                        )
                                     }
-                                },
-                                onYouTubeLoadMore = youtubeViewModel::loadMoreResults,
-                                onPlayYouTubeTrack = { track, list ->
-                                    uiFeedback?.buttonTap()
-                                    if (playbackSnapshot.isPlaying) viewModel.togglePlayPause()
-                                    youtubeViewModel.playNow(track, list, expand = true)
-                                },
-                                onPlayYouTubeNext = { track ->
-                                    uiFeedback?.buttonTap()
-                                    youtubeViewModel.playNext(track)
-                                },
-                                onAddYouTubeToQueue = { track ->
-                                    uiFeedback?.buttonTap()
-                                    youtubeViewModel.addToQueue(track)
-                                },
-                                previewState = ytPreviewState,
-                                onTogglePreview = { track ->
-                                    uiFeedback?.buttonTap()
-                                    youtubeViewModel.togglePreview(track)
                                 },
                                 contentPadding = PaddingValues(bottom = bottomReserved)
                             )
 
-                            GalaDestination.LIBRARY -> LibraryScreen(
-                                allTracks = allTracks,
-                                filteredTracks = filteredTracks,
-                                currentTrack = currentTrack,
-                                isPlaying = playbackSnapshot.isPlaying,
-                                isScanning = isScanning,
-                                searchQuery = searchQuery,
-                                sortOption = preferences.sortOption,
-                                bpmFilterRange = bpmRange,
-                                analysisProgress = analysisProgress,
-                                onSearchChange = { query ->
-                                    if (secretEgg.tryLibraryCode(query)) {
-                                        viewModel.updateSearchQuery("")
-                                        youtubeViewModel.onQueryChanged("")
-                                    } else {
-                                        viewModel.updateSearchQuery(query)
-                                        youtubeViewModel.onQueryChanged(query)
+                            GalaDestination.LIBRARY -> {
+                                val onlineLibState by onlineViewModel.uiState.collectAsStateWithLifecycle()
+                                LaunchedEffect(preferences.offlineMode, onlineLibState.recentTracks.firstOrNull()?.pageUrl) {
+                                    if (!preferences.offlineMode) {
+                                        onlineViewModel.loadLibraryGenreRelated(forceRefresh = false)
                                     }
-                                },
-                                onSortChange = viewModel::setSortOption,
-                                onBpmFilterChange = viewModel::setBpmFilterRange,
-                                onScanDevice = requestScanDevice,
-                                onImportFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                                onStartAnalysis = viewModel::startAnalysis,
-                                onPauseAnalysis = viewModel::pauseAnalysis,
-                                onPlayTrack = { t, list ->
-                                    uiFeedback?.buttonTap()
-                                    youtubeViewModel.pauseFromLocalPlayback()
-                                    viewModel.playTrackFromList(t, list)
-                                },
-                                onTrackMore = {
-                                    uiFeedback?.buttonTap()
-                                    menuOpenedFromLibrary = true
-                                    trackForMenu = it
-                                },
-                                onOpenStudio = {
-                                    uiFeedback?.buttonTap()
-                                    showStudioOverlay = true
-                                },
-                                searchFilter = ytSearchFilter,
-                                youtubeSearchState = ytSearchState,
-                                currentYouTubeVideoId = ytCurrentTrack?.videoId,
-                                isYouTubePlaying = ytIsPlaying,
-                                onSearchFilterChange = { filter ->
-                                    uiFeedback?.tabSwitch()
-                                    youtubeViewModel.setSearchFilter(filter)
-                                },
-                                onYouTubeSearchSubmit = {
-                                    youtubeViewModel.triggerImmediateSearch(searchQuery)
-                                },
-                                onYouTubeLoadMore = youtubeViewModel::loadMoreResults,
-                                onPlayYouTubeTrack = { track, list ->
-                                    uiFeedback?.buttonTap()
-                                    if (playbackSnapshot.isPlaying) viewModel.togglePlayPause()
-                                    youtubeViewModel.playNow(track, list, expand = true)
-                                },
-                                onPlayYouTubeNext = { track ->
-                                    uiFeedback?.buttonTap()
-                                    youtubeViewModel.playNext(track)
-                                },
-                                onAddYouTubeToQueue = { track ->
-                                    uiFeedback?.buttonTap()
-                                    youtubeViewModel.addToQueue(track)
-                                },
-                                previewState = ytPreviewState,
-                                onTogglePreview = { track ->
-                                    uiFeedback?.buttonTap()
-                                    youtubeViewModel.togglePreview(track)
-                                },
-                                isOfflineMode = preferences.offlineMode,
-                                onDisableOffline = { viewModel.setOfflineMode(false) },
-                                contentPadding = PaddingValues(bottom = bottomReserved)
-                            )
+                                }
+                                LibraryScreen(
+                                    allTracks = allTracks,
+                                    filteredTracks = filteredTracks,
+                                    currentTrack = currentTrack,
+                                    isPlaying = playbackSnapshot.isPlaying,
+                                    isScanning = isScanning,
+                                    searchQuery = searchQuery,
+                                    sortOption = preferences.sortOption,
+                                    bpmFilterRange = bpmRange,
+                                    analysisProgress = analysisProgress,
+                                    onSearchChange = { query ->
+                                        if (secretEgg.tryLibraryCode(query)) {
+                                            viewModel.updateSearchQuery("")
+                                        } else {
+                                            viewModel.updateSearchQuery(query)
+                                        }
+                                    },
+                                    onSortChange = viewModel::setSortOption,
+                                    onBpmFilterChange = viewModel::setBpmFilterRange,
+                                    onScanDevice = requestScanDevice,
+                                    onImportFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                                    onStartAnalysis = viewModel::startAnalysis,
+                                    onPauseAnalysis = viewModel::pauseAnalysis,
+                                    onPlayTrack = { t, list ->
+                                        uiFeedback?.buttonTap()
+                                        viewModel.playTrackFromList(t, list)
+                                    },
+                                    onTrackMore = {
+                                        uiFeedback?.buttonTap()
+                                        menuOpenedFromLibrary = true
+                                        trackForMenu = it
+                                    },
+                                    onOpenStudio = {
+                                        uiFeedback?.buttonTap()
+                                        showStudioOverlay = true
+                                    },
+                                    onlineHistoryTracks = onlineLibState.recentTracks,
+                                    onlineGenreRelatedTracks = onlineLibState.libraryRelatedTracks,
+                                    onlineRelatedGenreLabel = onlineLibState.libraryRelatedGenreLabel,
+                                    isLoadingRelated = onlineLibState.isLoadingLibraryRelated,
+                                    isOfflineMode = preferences.offlineMode,
+                                    activeOnlineStreamTitle = activeOnlineStream?.title,
+                                    activeOnlineStreamPageUrl = activeOnlineStream?.sourcePageUrl,
+                                    isOnlineStreamPlaying = activeOnlineStream != null && playbackSnapshot.isPlaying,
+                                    resolvingOnlinePageUrl = onlineLibState.resolvingPageUrl,
+                                    onlineLikedUrls = onlineLibState.likedUrls,
+                                    onPlayOnlineTrack = { list, track ->
+                                        uiFeedback?.buttonTap()
+                                        onlineViewModel.setQueueAndPlay(list, track) { resolved ->
+                                            viewModel.playOnlineStream(resolved)
+                                        }
+                                    },
+                                    onToggleOnlineLike = { track ->
+                                        uiFeedback?.buttonTap()
+                                        onlineViewModel.toggleLike(track)
+                                    },
+                                    onAddOnlineToUpNext = { onlineTrack ->
+                                        val added = onlineViewModel.addTrackToUpNext(onlineTrack)
+                                        coroutineScope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                if (added) "Added to Up Next Mix" else "Already in Up Next Mix"
+                                            )
+                                        }
+                                    },
+                                    onRefreshRelated = {
+                                        uiFeedback?.buttonTap()
+                                        onlineViewModel.loadLibraryGenreRelated(forceRefresh = true)
+                                    },
+                                    onlineSearchResults = onlineLibState.librarySearchResults,
+                                    isSearchingOnline = onlineLibState.isSearchingLibrary,
+                                    onOnlineSearchQuery = { q ->
+                                        onlineViewModel.searchLibraryOnline(q, recordHistory = false)
+                                    },
+                                    onOnlineSearchSubmit = { q ->
+                                        onlineViewModel.searchLibraryOnline(q, recordHistory = true)
+                                    },
+                                    onOpenNowPlaying = {
+                                        if (nowPlayingDisplayTrack != null) {
+                                            uiFeedback?.buttonTap()
+                                            isNowPlayingExpanded = true
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(bottom = bottomReserved)
+                                )
+                            }
 
                             GalaDestination.PLAYLISTS -> PlaylistsScreen(
                                 allLibraryTracks = allTracks,
@@ -804,7 +937,6 @@ fun GalaApp(
                                 currentTrack = currentTrack,
                                 isPlaying = playbackSnapshot.isPlaying,
                                 onPlayTrackList = { t, list ->
-                                    youtubeViewModel.pauseFromLocalPlayback()
                                     viewModel.playTrackFromList(t, list)
                                 },
                                 onShufflePlaylist = viewModel::playPlaylistShuffled,
@@ -817,98 +949,101 @@ fun GalaApp(
                                 contentPadding = PaddingValues(bottom = bottomReserved)
                             )
 
-                            GalaDestination.EQUALIZER -> EqualizerScreen(
-                                eqEnabled = preferences.eqEnabled,
-                                presets = eqPresets,
-                                activePresetId = preferences.activeEqPresetId,
-                                bandLevels = draftBands,
-                                bassBoost = draftBass,
-                                virtualizer = draftVirt,
-                                reverbPreset = draftReverb,
-                                playbackSpeed = preferences.playbackSpeed,
-                                hardwareState = eqHardware,
-                                onToggleEnabled = viewModel::setEqEnabled,
-                                onSelectPreset = viewModel::selectEqPreset,
-                                onUpdateBand = viewModel::updateDraftBand,
-                                onUpdateBass = viewModel::updateDraftBass,
-                                onUpdateVirtualizer = viewModel::updateDraftVirtualizer,
-                                onUpdateReverb = viewModel::updateDraftReverb,
-                                onChangePlaybackSpeed = viewModel::setPlaybackSpeed,
-                                onSaveCustomPreset = viewModel::saveCurrentAsCustomPreset,
-                                onDeletePreset = viewModel::deleteCustomEqPreset,
-                                contentPadding = PaddingValues(bottom = bottomReserved)
-                            )
-
                             GalaDestination.BROWSER -> BrowserScreen(
                                 browserViewModel = browserViewModel,
                                 isOfflineMode = preferences.offlineMode,
-                                hasActiveTrack = currentTrack != null,
+                                currentTrack = currentTrack,
+                                activeOnlineStream = activeOnlineStream,
+                                isPlaying = playbackSnapshot.isPlaying,
                                 onGoOnline = { viewModel.setOfflineMode(false) },
+                                onOpenStudio = {
+                                    uiFeedback?.buttonTap()
+                                    showStudioOverlay = true
+                                },
                                 onOpenNowPlaying = {
-                                    if (currentTrack != null) isNowPlayingExpanded = true
-                                    else coroutineScope.launch { snackbarHostState.showSnackbar("Play a track first") }
+                                    if (nowPlayingDisplayTrack != null) {
+                                        uiFeedback?.buttonTap()
+                                        isNowPlayingExpanded = true
+                                    }
                                 },
-                                onImportDownloadedAudio = { uri ->
-                                    viewModel.importAudioFiles(listOf(uri))
+                                onTogglePlayPause = {
+                                    uiFeedback?.buttonTap()
+                                    viewModel.togglePlayPause()
                                 },
-                                onRescanLibrary = {
-                                    viewModel.syncRefreshLibrary(showToast = false)
+                                onCloseOnlineStream = {
+                                    uiFeedback?.buttonTap()
+                                    onlineViewModel.clearActiveOnlineMarker()
+                                    viewModel.clearOnlineStream()
                                 },
                                 onShowMessage = { msg ->
                                     coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                                 },
-                                onChromeHiddenChange = { hidden -> browserChromeHidden = hidden },
-                                onExitBrowser = { destination = GalaDestination.HOME },
-                                onOutsideTapMiniPlayer = {
-                                    if (browserPlayerExpanded) {
-                                        autoCollapseTick++
-                                    }
+                                onExitBrowser = {
+                                    uiFeedback?.tabSwitch()
+                                    destination = GalaDestination.HOME
                                 },
-                                onTouchInsideMiniPlayer = {
-                                    autoCollapseTick = 0
-                                },
-                                miniPlayerSlot = if (browserPlayerExpanded) {
-                                    currentTrack?.let { track ->
-                                        {
-                                            GalaVisualizerScope(viewModel.visualizerFrame) { vizFrame ->
-                                                BrowserHoldToCollapseMiniBar(
-                                                    track = track,
-                                                    isPlaying = playbackSnapshot.isPlaying,
-                                                    positionMs = playbackSnapshot.positionMs,
-                                                    durationMs = playbackSnapshot.durationMs.coerceAtLeast(track.durationMs),
-                                                    visualizerFrame = vizFrame,
-                                                    onExpandNowPlaying = { isNowPlayingExpanded = true },
-                                                    onPlayPause = viewModel::togglePlayPause,
-                                                    onSkipNext = viewModel::skipNext,
-                                                    onSkipPrevious = viewModel::skipPrevious,
-                                                    onToggleFavorite = { viewModel.toggleFavorite(track) },
-                                                    onHoldCollapseToCircle = { browserPlayerExpanded = false },
-                                                    swipeToChangeEnabled = preferences.swipeToChangeEnabled
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else null,
-                                contentPadding = PaddingValues(bottom = 0.dp)
+                                contentPadding = PaddingValues(0.dp)
                             )
                         }
                     }
 
-                    val inBrowserMode = destination == GalaDestination.BROWSER
+                    if (inBrowser) {
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .padding(top = 64.dp, start = 12.dp, end = 12.dp)
+                        ) { data ->
+                            Snackbar(
+                                containerColor = glassTokens.dockFill,
+                                contentColor = atm.textPrimary,
+                                actionContentColor = atm.primary,
+                                shape = RoundedCornerShape(16.dp),
+                                action = data.visuals.actionLabel?.let { label ->
+                                    {
+                                        TextButton(onClick = { data.performAction() }) {
+                                            Text(label, color = atm.primary)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    text = data.visuals.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } // end if (inBrowser)
+                    } // end Box(weight(1f))
+                } // end Row
+            } // end CompositionLocalProvider(LocalGlassBackdropState provides null)
+            } // end glassBackdropSource(mainBackdropState)
 
-                    // Persistent Floating Mini Player + Pill Navigation Bar (non-browser modes)
-                    if (!inBrowserMode) {
+                    // Persistent Floating Mini Player + Pill Navigation Bar (hidden in full-bleed Browser mode)
+                    if (!inBrowser) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
+                            .padding(start = if (isWide) 80.dp else 0.dp)
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        atm.backgroundBase.copy(alpha = 0.78f),
-                                        atm.backgroundBase
-                                    )
+                                    colors = if (glassTokens.effectiveBlurEnabled) {
+                                        listOf(
+                                            Color.Transparent,
+                                            atm.backgroundBase.copy(alpha = 0.34f),
+                                            atm.backgroundBase.copy(alpha = 0.62f)
+                                        )
+                                    } else {
+                                        listOf(
+                                            Color.Transparent,
+                                            atm.backgroundBase.copy(alpha = 0.78f),
+                                            atm.backgroundBase
+                                        )
+                                    }
                                 )
                             )
                     ) {
@@ -919,10 +1054,157 @@ fun GalaApp(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SnackbarHost(hostState = snackbarHostState)
+                        SnackbarHost(hostState = snackbarHostState) { data ->
+                            Snackbar(
+                                containerColor = glassTokens.dockFill,
+                                contentColor = atm.textPrimary,
+                                actionContentColor = atm.primary,
+                                shape = RoundedCornerShape(16.dp),
+                                action = data.visuals.actionLabel?.let { label ->
+                                    {
+                                        TextButton(onClick = { data.performAction() }) {
+                                            Text(label, color = atm.primary)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = data.visuals.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
 
                         AnimatedVisibility(
-                            visible = currentTrack != null,
+                            visible = homeFontPreviewId != null && !showFontSelectorOverlay && !showGlassStudioOverlay && !showStudioOverlay,
+                            enter = slideInVertically { it / 2 } + fadeIn(),
+                            exit = slideOutVertically { it / 2 } + fadeOut()
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = atm.surfaceElevated,
+                                border = BorderStroke(1.dp, atm.primary.copy(alpha = 0.55f)),
+                                tonalElevation = 6.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("home_font_preview_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TextFields,
+                                        contentDescription = null,
+                                        tint = atm.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Previewing ${activeFontOption.displayName}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = atm.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = (homeFontPreviewScope ?: preferences.fontScope).shortLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = atm.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            uiFeedback?.buttonTap()
+                                            showFontSelectorOverlay = true
+                                        },
+                                        modifier = Modifier.testTag("home_font_preview_fonts_button")
+                                    ) {
+                                        Text("Fonts", color = atm.textPrimary, maxLines = 1)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            uiFeedback?.buttonTap()
+                                            val applyId = homeFontPreviewId ?: preferences.selectedFontId
+                                            val applyScope = homeFontPreviewScope ?: preferences.fontScope
+                                            homeFontPreviewId = null
+                                            homeFontPreviewScope = null
+                                            viewModel.setSelectedFontId(applyId)
+                                            viewModel.setFontScope(applyScope)
+                                        },
+                                        modifier = Modifier.testTag("home_font_preview_apply_button")
+                                    ) {
+                                        Text("Apply", color = atm.primary, maxLines = 1)
+                                    }
+                                    androidx.compose.material3.IconButton(
+                                        onClick = {
+                                            uiFeedback?.buttonTap()
+                                            homeFontPreviewId = null
+                                            homeFontPreviewScope = null
+                                        },
+                                        modifier = Modifier.testTag("home_font_preview_dismiss_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Dismiss font preview",
+                                            tint = atm.textSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = activeOnlineStream != null,
+                            enter = slideInVertically { it } + fadeIn(),
+                            exit = slideOutVertically { it } + fadeOut()
+                        ) {
+                            activeOnlineStream?.let { stream ->
+                                OnlineMiniPlayerBar(
+                                    stream = stream,
+                                    isPlaying = playbackSnapshot.isPlaying,
+                                    isBuffering = isPlaybackBuffering,
+                                    positionMs = playbackSnapshot.positionMs,
+                                    durationMs = playbackSnapshot.durationMs,
+                                    isResolvingNext = onlineUiState.isResolvingStream,
+                                    onExpand = {
+                                        uiFeedback?.buttonTap()
+                                        isNowPlayingExpanded = true
+                                    },
+                                    onPlayPause = {
+                                        uiFeedback?.buttonTap()
+                                        viewModel.togglePlayPause()
+                                    },
+                                    onSkipNext = {
+                                        uiFeedback?.trackChange(forward = true)
+                                        onlineViewModel.skipInUpNext(
+                                            forward = true,
+                                            currentTitle = stream.title,
+                                            currentArtist = stream.artist
+                                        ) { nextStream ->
+                                            viewModel.playOnlineStream(nextStream)
+                                        }
+                                    },
+                                    onClose = {
+                                        uiFeedback?.buttonTap()
+                                        onlineViewModel.clearActiveOnlineMarker()
+                                        viewModel.clearOnlineStream()
+                                    }
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = currentTrack != null && activeOnlineStream == null,
                             enter = slideInVertically { it } + fadeIn(),
                             exit = slideOutVertically { it } + fadeOut()
                         ) {
@@ -940,9 +1222,6 @@ fun GalaApp(
                                         },
                                         onPlayPause = {
                                             uiFeedback?.buttonTap()
-                                            if (!playbackSnapshot.isPlaying) {
-                                                youtubeViewModel.pauseFromLocalPlayback()
-                                            }
                                             viewModel.togglePlayPause()
                                         },
                                         onSkipNext = {
@@ -957,58 +1236,112 @@ fun GalaApp(
                                             uiFeedback?.toggleChanged(!track.isFavorite)
                                             viewModel.toggleFavorite(track)
                                         },
-                                        swipeToChangeEnabled = preferences.swipeToChangeEnabled && destination != GalaDestination.EQUALIZER
+                                        swipeToChangeEnabled = preferences.swipeToChangeEnabled && destination != GalaDestination.BROWSER
                                     )
                                 }
                             }
                         }
 
                         if (!isWide) {
-                            Surface(
-                                shape = RoundedCornerShape(26.dp),
-                                color = atm.surfaceElevated,
-                                border = BorderStroke(0.8.dp, atm.hairline),
-                                tonalElevation = 8.dp,
-                                modifier = Modifier.fillMaxWidth()
+                            val navShape = RoundedCornerShape(36.dp)
+                            val navThemeTint = androidx.compose.ui.graphics.lerp(
+                                glassTokens.bottomNavFill.copy(alpha = 1f),
+                                atm.primary,
+                                if (atm.mode == AtmosphereMode.OLED_NEON) 0.10f else 0.14f
+                            ).copy(
+                                alpha = if (glassTokens.effectiveBlurEnabled) {
+                                    glassTokens.bottomNavFill.alpha.coerceIn(0.24f, 0.56f)
+                                } else {
+                                    glassTokens.bottomNavFill.alpha.coerceIn(0.54f, 0.78f)
+                                }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp)
+                                    .clip(navShape)
+                                    .border(
+                                        width = 0.9.dp,
+                                        brush = Brush.verticalGradient(
+                                            listOf(
+                                                androidx.compose.ui.graphics.lerp(Color.White, atm.primary, 0.35f)
+                                                    .copy(alpha = glassTokens.rimTopColor.alpha.coerceIn(0.18f, 0.36f)),
+                                                androidx.compose.ui.graphics.lerp(Color.White, atm.primary, 0.25f)
+                                                    .copy(alpha = glassTokens.rimBottomColor.alpha.coerceIn(0.08f, 0.18f))
+                                            )
+                                        ),
+                                        shape = navShape
+                                    )
                             ) {
+                                FrostedGlassBackdropLayer(
+                                    tokens = glassTokens,
+                                    shape = navShape,
+                                    tintFill = navThemeTint,
+                                    useSheen = true,
+                                    blurMultiplier = 1.0f,
+                                    modifier = Modifier.matchParentSize()
+                                )
                                 BoxWithConstraints(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                                        .padding(horizontal = 5.dp, vertical = 5.dp)
                                 ) {
-                                    val tabCount = GalaDestination.entries.size
+                                    val tabCount = GalaDestination.entries.size.coerceAtLeast(1)
                                     val tabWidth = maxWidth / tabCount
-                                    val indicatorOffset by animateDpAsState(
-                                        targetValue = tabWidth * destination.ordinal,
-                                        animationSpec = GalaMotion.bouncyDpSpring(),
-                                        label = "bottomNavIndicator"
+                                    val activeIndex = GalaDestination.entries.indexOf(destination).coerceAtLeast(0)
+                                    val tabProgress by animateFloatAsState(
+                                        targetValue = activeIndex.toFloat(),
+                                        animationSpec = spring(
+                                            dampingRatio = 0.80f,
+                                            stiffness = Spring.StiffnessMediumLow
+                                        ),
+                                        label = "bottomNavIndicatorFloat"
                                     )
-                                    // Elastic jelly stretch pulse when hopping between tabs
+                                    val tabWidthPx = with(LocalDensity.current) { tabWidth.toPx() }
+                                    // Subtle elastic horizontal stretch pulse while sliding between tabs
                                     val pillStretch = remember { Animatable(1f) }
                                     var didSelectTabOnce by remember { mutableStateOf(false) }
                                     LaunchedEffect(destination) {
                                         if (!didSelectTabOnce) {
                                             didSelectTabOnce = true
                                         } else {
-                                            pillStretch.snapTo(1.16f)
+                                            pillStretch.snapTo(1.10f)
                                             pillStretch.animateTo(
                                                 targetValue = 1f,
-                                                animationSpec = spring(dampingRatio = 0.48f, stiffness = 420f)
+                                                animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f)
                                             )
                                         }
                                     }
-                                    // Bouncy gliding pill indicator behind active tab
+                                    val pillShape = RoundedCornerShape(32.dp)
+                                    // Smooth gliding theme-tinted glass highlight pill
                                     Box(
                                         modifier = Modifier
                                             .width(tabWidth)
-                                            .height(52.dp)
+                                            .height(54.dp)
                                             .graphicsLayer {
-                                                translationX = indicatorOffset.toPx()
+                                                translationX = tabWidthPx * tabProgress
                                                 scaleX = pillStretch.value
-                                                scaleY = 1f - (pillStretch.value - 1f) * 0.45f
+                                                scaleY = 1f - (pillStretch.value - 1f) * 0.25f
                                             }
-                                            .clip(RoundedCornerShape(18.dp))
-                                            .background(atm.primary.copy(alpha = 0.20f))
+                                            .clip(pillShape)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        atm.primary.copy(alpha = 0.30f),
+                                                        atm.primary.copy(alpha = 0.14f)
+                                                    )
+                                                )
+                                            )
+                                            .border(
+                                                width = 0.95.dp,
+                                                brush = Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        androidx.compose.ui.graphics.lerp(Color.White, atm.primary, 0.45f).copy(alpha = 0.52f),
+                                                        atm.primary.copy(alpha = 0.22f)
+                                                    )
+                                                ),
+                                                shape = pillShape
+                                            )
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1021,31 +1354,30 @@ fun GalaApp(
                                             val isPressed by interactionSource.collectIsPressedAsState()
                                             val iconScale by animateFloatAsState(
                                                 targetValue = when {
-                                                    isPressed -> 0.84f
-                                                    selected -> 1.16f
+                                                    isPressed -> 0.88f
+                                                    selected -> 1.08f
                                                     else -> 1.0f
                                                 },
                                                 animationSpec = spring(
-                                                    dampingRatio = 0.46f,
+                                                    dampingRatio = 0.64f,
                                                     stiffness = Spring.StiffnessMedium
                                                 ),
                                                 label = "navIconScale_${dest.name}"
                                             )
-                                            val iconLift by animateDpAsState(
-                                                targetValue = if (selected) (-1.5).dp else 0.dp,
-                                                animationSpec = GalaMotion.bouncyDpSpring(),
-                                                label = "navIconLift_${dest.name}"
-                                            )
                                             val tint by animateColorAsState(
-                                                targetValue = if (selected) atm.primary else atm.textSecondary,
-                                                animationSpec = tween(180),
+                                                targetValue = if (selected) {
+                                                    androidx.compose.ui.graphics.lerp(Color.White, atm.primary, 0.20f)
+                                                } else {
+                                                    glassTokens.textSecondary
+                                                },
+                                                animationSpec = tween(200),
                                                 label = "navTint_${dest.name}"
                                             )
                                             Column(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .height(52.dp)
-                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .height(54.dp)
+                                                    .clip(pillShape)
                                                     .clickable(
                                                         interactionSource = interactionSource,
                                                         indication = null
@@ -1069,7 +1401,6 @@ fun GalaApp(
                                                             .graphicsLayer {
                                                                 scaleX = iconScale
                                                                 scaleY = iconScale
-                                                                translationY = iconLift.toPx()
                                                             }
                                                     )
                                                 } else {
@@ -1082,14 +1413,15 @@ fun GalaApp(
                                                             .graphicsLayer {
                                                                 scaleX = iconScale
                                                                 scaleY = iconScale
-                                                                translationY = iconLift.toPx()
                                                             }
                                                     )
                                                 }
                                                 Spacer(modifier = Modifier.height(2.dp))
                                                 Text(
                                                     text = dest.label,
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium
+                                                    ),
                                                     color = tint,
                                                     maxLines = 1
                                                 )
@@ -1101,60 +1433,7 @@ fun GalaApp(
                         }
                     }
                     }
-                    } else {
-                        // In Browser mode: keep snackbar host at top so alerts never cover the docked bar
-                        SnackbarHost(
-                            hostState = snackbarHostState,
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .windowInsetsPadding(WindowInsets.statusBars)
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
-
-                        // Contracted draggable beat-bouncing music thumbnail circle (hold 2s to expand to full bar)
-                        val activeBrowserTrack = currentTrack
-                        if (!browserPlayerExpanded && !browserChromeHidden && activeBrowserTrack != null) {
-                            BoxWithConstraints(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .windowInsetsPadding(WindowInsets.statusBars)
-                                    .windowInsetsPadding(WindowInsets.navigationBars)
-                            ) {
-                                val density = LocalDensity.current
-                                val circleSize = 58.dp
-                                val circlePx = with(density) { circleSize.toPx() }
-                                val marginPx = with(density) { 14.dp.toPx() }
-                                val maxW = with(density) { maxWidth.toPx() }
-                                val maxH = with(density) { maxHeight.toPx() }
-                                val defaultY = (maxH - circlePx - with(density) { 78.dp.toPx() }).coerceAtLeast(marginPx)
-                                val currentX = (browserCircleX ?: marginPx).coerceIn(0f, (maxW - circlePx).coerceAtLeast(0f))
-                                val currentY = (browserCircleY ?: defaultY).coerceIn(0f, (maxH - circlePx).coerceAtLeast(0f))
-
-                                GalaVisualizerScope(viewModel.visualizerFrame) { vizFrame ->
-                                    BrowserBeatPlayerCircle(
-                                        track = activeBrowserTrack,
-                                        isPlaying = playbackSnapshot.isPlaying,
-                                        positionMs = playbackSnapshot.positionMs,
-                                        durationMs = playbackSnapshot.durationMs.coerceAtLeast(activeBrowserTrack.durationMs),
-                                        visualizerFrame = vizFrame,
-                                        offsetX = currentX,
-                                        offsetY = currentY,
-                                        circleSize = circleSize,
-                                        onDragBy = { delta ->
-                                            val baseX = browserCircleX ?: marginPx
-                                            val baseY = browserCircleY ?: defaultY
-                                            browserCircleX = (baseX + delta.x).coerceIn(0f, (maxW - circlePx).coerceAtLeast(0f))
-                                            browserCircleY = (baseY + delta.y).coerceIn(0f, (maxH - circlePx).coerceAtLeast(0f))
-                                        },
-                                        onTapExpandBar = { browserPlayerExpanded = true },
-                                        onHoldTransformToBar = { browserPlayerExpanded = true }
-                                    )
-                                }
-                            }
-                        }
                     }
-                }
-            }
 
             // Studio & Sync Overlay (opened from Home & Library header buttons)
             AnimatedVisibility(
@@ -1184,10 +1463,16 @@ fun GalaApp(
                         preferences = preferences,
                         trackCount = allTracks.size,
                         onSelectAtmosphere = viewModel::setAtmosphereMode,
+                        onSelectUiScale = viewModel::setUiScalePreset,
+                        activeFontLabel = appliedFontOption.displayName,
+                        activeFontScopeLabel = preferences.fontScope.shortLabel,
+                        onOpenFonts = { showFontSelectorOverlay = true },
+                        activeGlassLabel = "${if (preferences.glassConfig.blurRadiusDp > 0.5f) "On" else "Off"} · ${(preferences.glassConfig.surfaceAlpha * 100).roundToInt()}% tint",
+                        onOpenGlassStudio = { showGlassStudioOverlay = true },
                         onToggleDynamicArt = viewModel::setDynamicArtEnabled,
                         onToggleSwipeToChange = viewModel::setSwipeToChangeEnabled,
                         onToggleOfflineMode = { enabled ->
-                            if (enabled) youtubeViewModel.stopPreview()
+                            if (enabled) viewModel.clearOnlineStream()
                             viewModel.setOfflineMode(enabled)
                         },
                         onSelectVisualizerStyle = viewModel::setVisualizerStyle,
@@ -1195,6 +1480,15 @@ fun GalaApp(
                         onScanDevice = requestScanDevice,
                         onImportFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                         onReanalyzeAll = { viewModel.startAnalysis(forceReanalyze = true) },
+                        onDeleteHistoryAndReset = {
+                            onlineViewModel.resetSearchHistoryAndFresh()
+                            viewModel.deleteHistoryAndResetFresh {
+                                showStudioOverlay = false
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar("Search history deleted — starting fresh")
+                                }
+                            }
+                        },
                         updateState = updateState,
                         onCheckUpdates = {
                             appUpdateViewModel.checkForUpdates(manual = true, isOfflineMode = preferences.offlineMode)
@@ -1245,9 +1539,6 @@ fun GalaApp(
                                 protocol69ShuffleSeed++
                             }
                         },
-                        isYouTubeSignedIn = ytIsSignedIn,
-                        onSignInToYouTube = youtubeViewModel::openSignInDialog,
-                        onSignOutYouTube = youtubeViewModel::signOutYouTube,
                         onBack = {
                             uiFeedback?.buttonTap()
                             showStudioOverlay = false
@@ -1257,9 +1548,107 @@ fun GalaApp(
                 }
             }
 
+            // Crystal Glass Studio Overlay (Settings > Appearance > Glassmorphism)
+            AnimatedVisibility(
+                visible = showGlassStudioOverlay,
+                enter = slideInHorizontally(
+                    animationSpec = GalaMotion.intOffsetSpring(),
+                    initialOffsetX = { it }
+                ) + fadeIn(androidx.compose.animation.core.tween(220)),
+                exit = slideOutHorizontally(
+                    animationSpec = GalaMotion.intOffsetSpring(),
+                    targetOffsetX = { it }
+                ) + fadeOut(androidx.compose.animation.core.tween(180))
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    GlassWallpaperBackdrop(
+                        wallpaperPath = preferences.glassConfig.wallpaperPath,
+                        dimAlpha = preferences.glassConfig.wallpaperDimAlpha,
+                        antiBandingGrain = preferences.glassConfig.antiBandingGrain,
+                        fallbackTop = atm.backgroundTop,
+                        fallbackBase = atm.backgroundBase
+                    )
+                    GlassStudioScreen(
+                        config = preferences.glassConfig,
+                        onSelectPreset = viewModel::setGlassPreset,
+                        onSurfaceAlphaChange = viewModel::setGlassSurfaceAlpha,
+                        onBlurRadiusChange = viewModel::setGlassBlurRadius,
+                        onWallpaperDimChange = viewModel::setGlassWallpaperDim,
+                        onRimIntensityChange = viewModel::setGlassRimIntensity,
+                        onToggleGrain = viewModel::setGlassAntiBandingGrain,
+                        onToggleDynamicCoverAccent = viewModel::setGlassDynamicCoverAccent,
+                        onToggleAutoReduceBlur = viewModel::setGlassAutoReduceBlur,
+                        onPickWallpaper = viewModel::importCustomWallpaper,
+                        onResetWallpaper = viewModel::resetCustomWallpaper,
+                        onResetDefaults = viewModel::resetGlassDefaults,
+                        onBack = {
+                            uiFeedback?.buttonTap()
+                            showGlassStudioOverlay = false
+                        }
+                    )
+                }
+            }
+
+            // Font Selector Overlay (Settings > Appearance > Fonts)
+            AnimatedVisibility(
+                visible = showFontSelectorOverlay,
+                enter = slideInHorizontally(
+                    animationSpec = GalaMotion.intOffsetSpring(),
+                    initialOffsetX = { it }
+                ) + fadeIn(androidx.compose.animation.core.tween(220)),
+                exit = slideOutHorizontally(
+                    animationSpec = GalaMotion.intOffsetSpring(),
+                    targetOffsetX = { it }
+                ) + fadeOut(androidx.compose.animation.core.tween(180))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(listOf(atm.backgroundTop, atm.backgroundBase))
+                        )
+                ) {
+                    if (active69Slide != null) {
+                        Protocol69BackdropImages(slide = active69Slide)
+                    }
+                    FontSelectorScreen(
+                        appliedFontId = preferences.selectedFontId,
+                        appliedScope = preferences.fontScope,
+                        customFonts = customFonts,
+                        fontStore = viewModel.customFontStore,
+                        onApplyFont = { id, scope ->
+                            homeFontPreviewId = null
+                            homeFontPreviewScope = null
+                            viewModel.setSelectedFontId(id)
+                            viewModel.setFontScope(scope)
+                        },
+                        onResetDefault = {
+                            homeFontPreviewId = null
+                            homeFontPreviewScope = null
+                            viewModel.resetFontToDefault()
+                        },
+                        onPreviewOnHome = { opt, scope ->
+                            homeFontPreviewId = opt.id
+                            homeFontPreviewScope = scope
+                            showFontSelectorOverlay = false
+                            showStudioOverlay = false
+                            destination = GalaDestination.HOME
+                        },
+                        onImportFont = { uri, displayName, originalName, onImported ->
+                            viewModel.importCustomFont(uri, displayName, originalName, onImported)
+                        },
+                        onDeleteCustomFont = viewModel::deleteCustomFont,
+                        onBack = {
+                            uiFeedback?.buttonTap()
+                            showFontSelectorOverlay = false
+                        }
+                    )
+                }
+            }
+
             // Full-Screen Expandable Now Playing Sheet with fluid spring + scale transition
             AnimatedVisibility(
-                visible = isNowPlayingExpanded && currentTrack != null,
+                visible = isNowPlayingExpanded && nowPlayingDisplayTrack != null,
                 enter = slideInVertically(
                     animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
                     initialOffsetY = { it }
@@ -1272,12 +1661,12 @@ fun GalaApp(
                     targetOffsetY = { it }
                 ) + scaleOut(targetScale = 0.96f) + fadeOut(androidx.compose.animation.core.tween(190))
             ) {
-                currentTrack?.let { track ->
+                nowPlayingDisplayTrack?.let { track ->
                     GalaVisualizerScope(viewModel.visualizerFrame) { vizFrame ->
                         NowPlayingOverlay(
                             track = track,
                             snapshot = playbackSnapshot,
-                            lyricsEntity = currentLyrics,
+                            lyricsEntity = if (activeOnlineStream != null) null else currentLyrics,
                             queueTracks = queueTracks,
                             allTracksByBpm = allTracksByBpm,
                             visualizerFrame = vizFrame,
@@ -1294,19 +1683,40 @@ fun GalaApp(
                             },
                             onPlayPause = {
                                 uiFeedback?.buttonTap()
-                                if (!playbackSnapshot.isPlaying) {
-                                    youtubeViewModel.pauseFromLocalPlayback()
-                                }
                                 viewModel.togglePlayPause()
                             },
                             onSeek = viewModel::seekTo,
                             onSkipNext = {
                                 uiFeedback?.trackChange(forward = true)
-                                viewModel.skipNext()
+                                val curStream = activeOnlineStream
+                                if (curStream != null) {
+                                    onlineViewModel.skipInUpNext(
+                                        forward = true,
+                                        currentTitle = curStream.title,
+                                        currentArtist = curStream.artist,
+                                        userInitiatedSkip = true
+                                    ) { nextStream ->
+                                        viewModel.playOnlineStream(nextStream)
+                                    }
+                                } else {
+                                    viewModel.skipNext()
+                                }
                             },
                             onSkipPrevious = {
                                 uiFeedback?.trackChange(forward = false)
-                                viewModel.skipPrevious()
+                                val curStream = activeOnlineStream
+                                if (curStream != null) {
+                                    val handled = onlineViewModel.skipInUpNext(
+                                        forward = false,
+                                        currentTitle = curStream.title,
+                                        currentArtist = curStream.artist
+                                    ) { prevStream ->
+                                        viewModel.playOnlineStream(prevStream)
+                                    }
+                                    if (!handled) viewModel.seekTo(0L)
+                                } else {
+                                    viewModel.skipPrevious()
+                                }
                             },
                             onToggleShuffle = {
                                 uiFeedback?.toggleChanged(!playbackSnapshot.shuffleEnabled)
@@ -1317,13 +1727,23 @@ fun GalaApp(
                                 viewModel.cycleRepeat()
                             },
                             onToggleFavorite = {
-                                uiFeedback?.toggleChanged(!track.isFavorite)
-                                viewModel.toggleFavorite(track)
+                                val curStream = activeOnlineStream
+                                if (curStream != null) {
+                                    uiFeedback?.toggleChanged(!track.isFavorite)
+                                    onlineViewModel.toggleLikeForStream(curStream)
+                                } else {
+                                    uiFeedback?.toggleChanged(!track.isFavorite)
+                                    viewModel.toggleFavorite(track)
+                                }
                             },
                             onSelectVisualizerStyle = { style ->
                                 uiFeedback?.buttonTap()
                                 viewModel.setVisualizerStyle(style)
                             },
+                            eyeLayoutModeName = preferences.eyeLayoutMode,
+                            eyeSpinIntensityName = preferences.eyeSpinIntensity,
+                            onSelectEyeLayoutMode = viewModel::setEyeLayoutMode,
+                            onSelectEyeSpinIntensity = viewModel::setEyeSpinIntensity,
                             onUpdateSensitivity = viewModel::setVisualizerSensitivity,
                             onUpdateBounce = viewModel::setVisualizerBounce,
                             onUpdateDamping = viewModel::setVisualizerDamping,
@@ -1334,8 +1754,7 @@ fun GalaApp(
                             },
                             onOpenEqualizer = {
                                 uiFeedback?.tabSwitch()
-                                isNowPlayingExpanded = false
-                                destination = GalaDestination.EQUALIZER
+                                showEqualizerOverlay = true
                             },
                             onImportLrc = { lrcPickerLauncher.launch(arrayOf("*/*")) },
                             onSaveLyrics = { raw -> viewModel.saveLyricsForCurrent(raw) },
@@ -1343,7 +1762,7 @@ fun GalaApp(
                             lyricsFetchState = lyricsFetchState,
                             onFetchOnlineLyrics = { auto -> viewModel.fetchOnlineLyricsForCurrent(autoTriggered = auto) },
                             onPlayFromQueueList = { selected, orderedList ->
-                                youtubeViewModel.pauseFromLocalPlayback()
+                                onlineViewModel.clearActiveOnlineMarker()
                                 viewModel.playTrackFromList(selected, orderedList)
                             },
                             onRemoveFromQueue = viewModel::removeFromQueue,
@@ -1352,11 +1771,160 @@ fun GalaApp(
                             dynamicArtEnabled = preferences.dynamicArtEnabled,
                             onToggleDynamicArt = viewModel::setDynamicArtEnabled,
                             onSaveManualAnalysis = { bpm, energy, mood ->
-                                viewModel.updateManualAnalysis(track.fingerprint, bpm, energy, mood)
+                                if (activeOnlineStream == null) {
+                                    viewModel.updateManualAnalysis(track.fingerprint, bpm, energy, mood)
+                                }
                             },
-                            swipeToChangeEnabled = preferences.swipeToChangeEnabled
+                            swipeToChangeEnabled = preferences.swipeToChangeEnabled,
+                            activeOnlineStream = activeOnlineStream,
+                            videoSize = videoSize,
+                            onAttachVideoTextureView = viewModel::attachVideoTextureView,
+                            onClearVideoTextureView = viewModel::clearVideoTextureView,
+                            onYouTubeControllerReady = { ctrl ->
+                                activeYtControllerRef.value = ctrl
+                            },
+                            onYouTubeControllerDisposed = {
+                                activeYtControllerRef.value = null
+                                viewModel.updateExternalPlaybackState(isPlaying = false, isBuffering = false)
+                            },
+                            onYouTubeStateChanged = viewModel::updateExternalPlaybackState,
+                            onYouTubeProgressChanged = viewModel::updateExternalProgress,
+                            onYouTubeDurationChanged = viewModel::updateExternalDuration,
+                            onYouTubeEnded = {
+                                if (!preferences.offlineMode) {
+                                    val cur = viewModel.activeOnlineStream.value
+                                    onlineViewModel.skipInUpNext(
+                                        forward = true,
+                                        currentTitle = cur?.title,
+                                        currentArtist = cur?.artist
+                                    ) { nextStream ->
+                                        viewModel.playOnlineStream(nextStream)
+                                    }
+                                }
+                            },
+                            onYouTubeError = { failedStream, positionMs ->
+                                if (!preferences.offlineMode) {
+                                    onlineViewModel.fallbackToSoundCloudAudio(
+                                        stream = failedStream,
+                                        positionMs = positionMs,
+                                        reasonLabel = "Audio fallback · SoundCloud"
+                                    ) { audioStream, resumePos ->
+                                        viewModel.playOnlineStream(
+                                            stream = audioStream,
+                                            seekPositionMs = resumePos,
+                                            isRetry = true
+                                        )
+                                    }
+                                }
+                            },
+                            onSwitchToAudioFallback = { ytStream, positionMs ->
+                                if (!preferences.offlineMode) {
+                                    onlineViewModel.fallbackToSoundCloudAudio(
+                                        stream = ytStream,
+                                        positionMs = positionMs,
+                                        reasonLabel = "Audio mode · SoundCloud"
+                                    ) { audioStream, resumePos ->
+                                        viewModel.playOnlineStream(
+                                            stream = audioStream,
+                                            seekPositionMs = resumePos,
+                                            isRetry = true
+                                        )
+                                    }
+                                }
+                            },
+                            isOfflineMode = preferences.offlineMode,
+                            upNextState = upNextState,
+                            onSelectUpNextFilter = { filter ->
+                                uiFeedback?.tabSwitch()
+                                onlineViewModel.selectUpNextFilter(filter)
+                            },
+                            onPlayUpNextTrack = { onlineTrack ->
+                                uiFeedback?.buttonTap()
+                                onlineViewModel.resolveForPlayback(
+                                    track = onlineTrack,
+                                    keepExistingQueue = true
+                                ) { stream ->
+                                    viewModel.playOnlineStream(stream)
+                                }
+                            },
+                            onLoadMoreUpNext = {
+                                uiFeedback?.buttonTap()
+                                onlineViewModel.loadMoreUpNext()
+                            },
+                            onRetryUpNext = {
+                                onlineViewModel.loadUpNextForSong(
+                                    title = track.title,
+                                    artist = track.artist,
+                                    sourcePageUrl = activeOnlineStream?.sourcePageUrl.orEmpty(),
+                                    forceRefresh = true
+                                )
+                            },
+                            onMoveUpNextTrack = onlineViewModel::moveUpNextItem,
+                            onRemoveUpNextTrack = onlineViewModel::removeFromUpNext,
+                            onUpNextQuickSearchChange = onlineViewModel::onQuickSearchQueryChange,
+                            onUpNextQuickSearchSubmit = onlineViewModel::runQuickSearch,
+                            onAddFromUpNextQuickSearch = { onlineTrack ->
+                                val added = onlineViewModel.addTrackToUpNext(onlineTrack)
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        if (added) "Added to Up Next Mix" else "Already in Up Next Mix"
+                                    )
+                                }
+                            }
                         )
                     }
+                }
+            }
+
+            // Equalizer Overlay (opened from inside the player menu)
+            AnimatedVisibility(
+                visible = showEqualizerOverlay,
+                enter = slideInHorizontally(
+                    animationSpec = GalaMotion.intOffsetSpring(),
+                    initialOffsetX = { it }
+                ) + fadeIn(androidx.compose.animation.core.tween(220)),
+                exit = slideOutHorizontally(
+                    animationSpec = GalaMotion.intOffsetSpring(),
+                    targetOffsetX = { it }
+                ) + fadeOut(androidx.compose.animation.core.tween(180))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(listOf(atm.backgroundTop, atm.backgroundBase))
+                        )
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                ) {
+                    if (active69Slide != null) {
+                        Protocol69BackdropImages(slide = active69Slide)
+                    }
+                    EqualizerScreen(
+                        eqEnabled = preferences.eqEnabled,
+                        presets = eqPresets,
+                        activePresetId = preferences.activeEqPresetId,
+                        bandLevels = draftBands,
+                        bassBoost = draftBass,
+                        virtualizer = draftVirt,
+                        reverbPreset = draftReverb,
+                        playbackSpeed = preferences.playbackSpeed,
+                        hardwareState = eqHardware,
+                        onToggleEnabled = viewModel::setEqEnabled,
+                        onSelectPreset = viewModel::selectEqPreset,
+                        onUpdateBand = viewModel::updateDraftBand,
+                        onUpdateBass = viewModel::updateDraftBass,
+                        onUpdateVirtualizer = viewModel::updateDraftVirtualizer,
+                        onUpdateReverb = viewModel::updateDraftReverb,
+                        onChangePlaybackSpeed = viewModel::setPlaybackSpeed,
+                        onSaveCustomPreset = viewModel::saveCurrentAsCustomPreset,
+                        onDeletePreset = viewModel::deleteCustomEqPreset,
+                        onBack = {
+                            uiFeedback?.buttonTap()
+                            showEqualizerOverlay = false
+                        },
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    )
                 }
             }
 
@@ -1364,92 +1932,6 @@ fun GalaApp(
             if (!isNowPlayingExpanded) {
                 ThemeEnergyWaveOverlay(
                     controller = themeRipple
-                )
-            }
-
-            // Native Media3 / ExoPlayer YouTube Player (mini-bar + expandable sheet with Queue, Related & Live Visualizer)
-            if (ytCurrentTrack != null) {
-                val ytBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                val ytBottomClearance = if (currentTrack != null && destination != GalaDestination.BROWSER) {
-                    156.dp + ytBottomInset
-                } else {
-                    84.dp + ytBottomInset
-                }
-                GalaVisualizerScope(viewModel.visualizerFrame) { vizFrame ->
-                    YouTubePlayerHost(
-                        currentTrack = ytCurrentTrack,
-                        queue = ytQueue,
-                        currentIndex = ytCurrentIndex,
-                        relatedState = ytRelatedState,
-                        isExpanded = ytPlayerExpanded,
-                        isPlaying = ytIsPlaying,
-                        isBuffering = ytIsBuffering,
-                        positionSec = ytPositionSec,
-                        durationSec = ytDurationSec,
-                        volume = ytVolume,
-                        shuffleEnabled = ytShuffleEnabled,
-                        repeatMode = ytRepeatMode,
-                        embedError = ytEmbedError,
-                        isLoginRequiredError = ytLoginRequiredError,
-                        isYouTubeSignedIn = ytIsSignedIn,
-                        nativePlayer = ytNativePlayer,
-                        visualizerFrame = vizFrame,
-                        audioSessionId = ytAudioSessionId,
-                        isVideoMode = ytIsVideoMode,
-                        hasVideoStream = ytHasVideoStream,
-                        activeQualityLabel = ytQualityLabel,
-                        bottomBarClearance = ytBottomClearance,
-                        onExpand = youtubeViewModel::expandPlayer,
-                        onCollapse = youtubeViewModel::collapsePlayer,
-                        onCloseAndClear = youtubeViewModel::clearQueue,
-                        onPlayPause = youtubeViewModel::togglePlayPause,
-                        onNext = { youtubeViewModel.skipNext(autoEnded = false) },
-                        onPrevious = youtubeViewModel::skipPrevious,
-                        onSeek = youtubeViewModel::seekTo,
-                        onVolumeChange = youtubeViewModel::setVolume,
-                        onToggleShuffle = youtubeViewModel::toggleShuffle,
-                        onCycleRepeat = youtubeViewModel::cycleRepeat,
-                        onToggleVideoMode = youtubeViewModel::toggleVideoMode,
-                        onPlayTrackNow = { track, list ->
-                            if (playbackSnapshot.isPlaying) viewModel.togglePlayPause()
-                            youtubeViewModel.playNow(track, list, expand = true)
-                        },
-                        onPlayNext = youtubeViewModel::playNext,
-                        onAddToQueue = youtubeViewModel::addToQueue,
-                        onJumpToQueueIndex = youtubeViewModel::jumpToQueueIndex,
-                        onRemoveFromQueue = youtubeViewModel::removeFromQueue,
-                        onClearQueue = youtubeViewModel::clearQueue,
-                        onRetryPlayback = youtubeViewModel::retryPlayback,
-                        onSignInToYouTube = youtubeViewModel::openSignInDialog,
-                        useWebFallback = ytUseWebFallback,
-                        webPlayerCommands = youtubeViewModel.webPlayerCommand,
-                        onWebPlayerReady = youtubeViewModel::onWebPlayerReady,
-                        onWebPlayerStateChanged = youtubeViewModel::onWebPlayerStateChanged,
-                        onWebPlayerProgress = youtubeViewModel::onWebPlayerProgress,
-                        onWebPlayerFatalError = youtubeViewModel::onWebPlayerFatalError,
-                        onWebRendererExhausted = youtubeViewModel::onWebRendererExhausted
-                    )
-                }
-            }
-
-            if (showFirstLaunchSignInPrompt) {
-                YouTubeFirstLaunchPromptDialog(
-                    onSignInNow = {
-                        YouTubeSessionStore.markFirstLaunchSignInPromptSeen()
-                        showFirstLaunchSignInPrompt = false
-                        youtubeViewModel.openSignInDialog()
-                    },
-                    onSkip = {
-                        YouTubeSessionStore.markFirstLaunchSignInPromptSeen()
-                        showFirstLaunchSignInPrompt = false
-                    }
-                )
-            }
-
-            if (ytShowSignInDialog) {
-                YouTubeSignInDialog(
-                    onDismiss = youtubeViewModel::dismissSignInDialog,
-                    onSignedIn = youtubeViewModel::onYouTubeSignInCompleted
                 )
             }
 
@@ -1463,18 +1945,69 @@ fun GalaApp(
                     positionMs = playbackSnapshot.positionMs,
                     durationMs = playbackSnapshot.durationMs.coerceAtLeast(currentTrack?.durationMs ?: 0L),
                     onTogglePlayPause = {
-                        if (!playbackSnapshot.isPlaying) {
-                            youtubeViewModel.pauseFromLocalPlayback()
-                        }
                         viewModel.togglePlayPause()
                     },
                     onSeek = viewModel::seekTo
                 )
             }
 
+            // Live Home adaptation when a track reaches >=50% playback (once per track)
+            var lastHalfAdaptedKey by remember { mutableStateOf("") }
+            LaunchedEffect(
+                currentTrack?.fingerprint,
+                activeOnlineStream?.sourcePageUrl,
+                playbackSnapshot.positionMs,
+                playbackSnapshot.durationMs,
+                playbackSnapshot.isPlaying
+            ) {
+                val dur = playbackSnapshot.durationMs
+                if (playbackSnapshot.isPlaying && dur > 10_000L && playbackSnapshot.positionMs >= dur / 2L) {
+                    val online = activeOnlineStream
+                    val local = currentTrack
+                    if (online != null && online.sourcePageUrl.isNotBlank()) {
+                        val key = "sc|${online.sourcePageUrl}"
+                        if (lastHalfAdaptedKey != key) {
+                            lastHalfAdaptedKey = key
+                            onlineViewModel.adaptHomeForPlayedTrack(
+                                title = online.title,
+                                artist = online.artist,
+                                sourcePageUrl = online.sourcePageUrl,
+                                genreHint = "",
+                                force = true
+                            )
+                        }
+                    } else if (local != null) {
+                        val key = "loc|${local.fingerprint}"
+                        if (lastHalfAdaptedKey != key) {
+                            lastHalfAdaptedKey = key
+                            viewModel.recordLocalTrackCompletedHalf(local)
+                            if (!preferences.offlineMode) {
+                                onlineViewModel.adaptHomeForPlayedTrack(
+                                    title = local.title,
+                                    artist = local.artist,
+                                    sourcePageUrl = "",
+                                    genreHint = local.moodTag.displayName,
+                                    force = true
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Gala Player Entry Animation
             if (showSplash) {
                 GalaEntrySplash(onFinished = { showSplash = false })
+            } else if (galaPreferState.isLoaded && galaPreferState.isNewUser) {
+                com.example.ui.screens.OnboardingScreen(
+                    onComplete = { selectedGenres ->
+                        viewModel.completeOnboarding(selectedGenres)
+                        onlineViewModel.seedFromStarterGenres(selectedGenres)
+                    },
+                    onSkip = {
+                        viewModel.skipOnboarding()
+                    }
+                )
             }
         }
 
@@ -1482,7 +2015,7 @@ fun GalaApp(
         trackForMenu?.let { track ->
             ModalBottomSheet(
                 onDismissRequest = { trackForMenu = null },
-                containerColor = atm.surfaceElevated,
+                containerColor = glassTokens.modalFill,
                 contentColor = atm.textPrimary
             ) {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -1490,12 +2023,15 @@ fun GalaApp(
                     Text("${track.artist} · ${track.formatBadge}", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
                     Spacer(modifier = Modifier.height(12.dp))
                     SheetActionRow(Icons.Rounded.PlayArrow, "Play now") {
-                        youtubeViewModel.pauseFromLocalPlayback()
                         viewModel.playTrackFromList(track, allTracks)
                         trackForMenu = null
                     }
                     SheetActionRow(Icons.Rounded.QueuePlayNext, "Play next") {
                         viewModel.addToQueueNext(track)
+                        trackForMenu = null
+                    }
+                    SheetActionRow(Icons.Rounded.QueueMusic, "Start Up Next Radio") {
+                        viewModel.playUpNextRadio(track)
                         trackForMenu = null
                     }
                     SheetActionRow(
@@ -1507,6 +2043,10 @@ fun GalaApp(
                     }
                     SheetActionRow(Icons.Rounded.PlaylistAdd, "Add to playlist") {
                         trackForPlaylistAdd = track
+                        trackForMenu = null
+                    }
+                    SheetActionRow(Icons.Rounded.VisibilityOff, "Not interested (show less)") {
+                        viewModel.markTrackNotInterested(track)
                         trackForMenu = null
                     }
                     if (menuOpenedFromLibrary) {
@@ -1553,7 +2093,7 @@ fun GalaApp(
             val hasCustomTitle = customTrackTitles.containsKey(track.fingerprint)
             AlertDialog(
                 onDismissRequest = { trackForRename = null },
-                containerColor = atm.surfaceElevated,
+                containerColor = glassTokens.modalFill,
                 title = { Text("Rename Song", color = atm.textPrimary) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1599,7 +2139,7 @@ fun GalaApp(
             val manualPlaylists = playlists.filter { !it.isSmart }
             AlertDialog(
                 onDismissRequest = { trackForPlaylistAdd = null },
-                containerColor = atm.surfaceElevated,
+                containerColor = glassTokens.modalFill,
                 title = { Text("Add to Playlist", color = atm.textPrimary) },
                 text = {
                     if (manualPlaylists.isEmpty()) {
@@ -1657,6 +2197,7 @@ fun GalaApp(
                 onDismiss = appUpdateViewModel::dismissDialog
             )
         }
+
     }
     }
 }

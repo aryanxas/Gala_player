@@ -1,28 +1,38 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -33,57 +43,93 @@ import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.local.TrackEntity
 import com.example.data.preferences.GalaPreferences
 import com.example.data.repository.AnalysisProgress
 import com.example.data.repository.SmartMixDescriptor
-import com.example.data.youtube.LibrarySearchFilter
-import com.example.data.youtube.YouTubeTrack
+import com.example.feedback.LocalUiFeedback
 import com.example.model.MoodTag
 import com.example.model.TrackUtils
+import com.example.online.OnlineTrack
+import com.example.online.OnlineUiState
+import com.example.online.OnlineViewModel
+import com.example.online.ResolvedAudioStream
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import com.example.ui.components.EmptyLibraryHero
-import com.example.ui.components.EnergyCapsuleBorderOverlay
-import com.example.ui.components.EnergyOriginMode
-import com.example.ui.components.GalaMusicSearchField
+import com.example.ui.components.LocalCustomAppLogo
 import com.example.ui.components.LocalThemeRippleController
-import com.example.ui.components.SearchScopeFilterRow
+import com.example.ui.components.MinimalWaveformGlyph
+import com.example.ui.components.QuickPlayFlowCarousel
+import com.example.ui.components.QuickPlayItem
+import com.example.ui.components.SleekFlatChip
+import com.example.ui.components.SleekOnlineSwitch
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.VinylPullToRefreshContainer
-import com.example.ui.components.youTubeResultsSection
+import com.example.ui.components.rememberRestrainedAmbientTint
 import com.example.ui.theme.LocalGalaAtmosphere
-import com.example.ui.theme.activeOutline
-import com.example.ui.viewmodel.YouTubePreviewState
-import com.example.ui.viewmodel.YouTubeSearchState
+import com.example.ui.theme.LocalGlassTokens
+import com.example.ui.theme.glassBackdropSource
+import com.example.ui.theme.crystalGlassChrome
+import com.example.ui.theme.crystalGlassRow
+import com.example.ui.theme.withGlassShadow
+import java.io.File
 import kotlin.math.absoluteValue
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,27 +156,35 @@ fun HomeScreen(
     onOpenNowPlaying: () -> Unit,
     onOpenStudio: () -> Unit = {},
     searchQuery: String = "",
-    searchFilter: LibrarySearchFilter = LibrarySearchFilter.ALL,
-    youtubeSearchState: YouTubeSearchState = YouTubeSearchState.Idle,
-    currentYouTubeVideoId: String? = null,
-    isYouTubePlaying: Boolean = false,
     onSearchChange: (String) -> Unit = {},
-    onSearchFilterChange: (LibrarySearchFilter) -> Unit = {},
-    onYouTubeSearchSubmit: () -> Unit = {},
-    onYouTubeLoadMore: () -> Unit = {},
-    onPlayYouTubeTrack: (YouTubeTrack, List<YouTubeTrack>) -> Unit = { _, _ -> },
-    onPlayYouTubeNext: (YouTubeTrack) -> Unit = {},
-    onAddYouTubeToQueue: (YouTubeTrack) -> Unit = {},
-    previewState: YouTubePreviewState = YouTubePreviewState.Idle,
-    onTogglePreview: (YouTubeTrack) -> Unit = {},
+    onlineViewModel: OnlineViewModel? = null,
+    activeOnlineStreamTitle: String? = null,
+    activeOnlineStreamPageUrl: String? = null,
+    isOnlineStreamPlaying: Boolean = false,
+    onPlayResolvedOnlineStream: (ResolvedAudioStream) -> Unit = {},
+    onAddOnlineToUpNext: (OnlineTrack) -> Unit = {},
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
-    val feedback = com.example.feedback.LocalUiFeedback.current
-    val isSearching = searchQuery.isNotBlank()
-    BackHandler(enabled = isSearching) {
-        onSearchChange("")
+    val feedback = LocalUiFeedback.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val isOnlineHome = !preferences.offlineMode && onlineViewModel != null
+    val onlineUiState = onlineViewModel?.uiState?.collectAsStateWithLifecycle()?.value ?: OnlineUiState()
+
+    var isSearchOpen by rememberSaveable { mutableStateOf(false) }
+    val activeQuery = if (isOnlineHome) onlineUiState.query else searchQuery
+    val searchActive = isSearchOpen || activeQuery.isNotBlank()
+
+    BackHandler(enabled = searchActive) {
+        keyboard?.hide()
+        if (isOnlineHome) onlineViewModel?.onQueryChange("") else onSearchChange("")
+        isSearchOpen = false
+    }
+
+    val filteredTracks = remember(tracks, selectedMood) {
+        if (selectedMood == null) tracks
+        else tracks.filter { it.moodTag == selectedMood }
     }
     val localSearchMatches = remember(tracks, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -142,586 +196,972 @@ fun HomeScreen(
                 it.folderName.lowercase().contains(q)
         }
     }
-    val filteredTracks = remember(tracks, selectedMood) {
-        if (selectedMood == null) tracks
-        else tracks.filter { it.moodTag == selectedMood }
-    }
     val songMixColumns = remember(filteredTracks) {
         val ordered = filteredTracks.sortedWith(
             compareByDescending<TrackEntity> { it.playCount }.thenByDescending { it.dateAddedMs }
         )
-        ordered.chunked(4).take(4)
+        ordered.chunked(4).take(17)
     }
     val speedDialTracks = remember(filteredTracks) {
         filteredTracks.sortedWith(
             compareByDescending<TrackEntity> { it.isFavorite }
                 .thenByDescending { it.playCount }
                 .thenByDescending { it.dateAddedMs }
-        ).take(9)
+        ).take(59)
     }
     val analyzedCount = remember(tracks) { tracks.count { it.bpm != null } }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        val themeRipple = LocalThemeRippleController.current
-        // Pinned Brand Header (transparent wash so energy theme wave emerges directly from the black capsule!)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(atm.backgroundTop.copy(alpha = 0.22f))
-                .padding(
-                    top = contentPadding.calculateTopPadding() + 6.dp,
-                    bottom = 6.dp,
-                    start = 20.dp,
-                    end = 20.dp
-                ),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val customLogoPath = com.example.ui.components.LocalCustomAppLogo.current
-            val customLogoFile = remember(customLogoPath) {
-                customLogoPath?.let { java.io.File(it) }?.takeIf { it.exists() }
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        // Compact viewport detection (< 380dp width or < 740dp height)
+        val isCompactViewport = maxWidth < 380.dp || maxHeight < 740.dp
+        val sectionGap = if (isCompactViewport) 12.dp else 18.dp
+        val rowThumbSize = if (isCompactViewport) 44.dp else 50.dp
+        val rowVerticalGap = if (isCompactViewport) 2.dp else 4.dp
+        val moodChipHeight = if (isCompactViewport) 30.dp else 34.dp
+        val titleSize = if (isCompactViewport) 19.sp else 21.sp
+
+        val isPlaylistDetailOpen = isOnlineHome && onlineUiState.selectedPlaylist != null
+        val lockTopBar = searchActive || isPlaylistDetailOpen
+        val glassTokens = com.example.ui.theme.LocalGlassTokens.current
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        var headerHeightPx by remember { mutableStateOf(with(density) { 74.dp.toPx() }) }
+        var headerOffsetPx by remember { mutableStateOf(0f) }
+        val quickReturnConnection = remember(headerHeightPx, lockTopBar) {
+            object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                override fun onPreScroll(
+                    available: androidx.compose.ui.geometry.Offset,
+                    source: androidx.compose.ui.input.nestedscroll.NestedScrollSource
+                ): androidx.compose.ui.geometry.Offset {
+                    if (lockTopBar) {
+                        headerOffsetPx = 0f
+                        return androidx.compose.ui.geometry.Offset.Zero
+                    }
+                    val delta = available.y
+                    if (delta != 0f) {
+                        headerOffsetPx = (headerOffsetPx + delta).coerceIn(-headerHeightPx, 0f)
+                    }
+                    return androidx.compose.ui.geometry.Offset.Zero
+                }
             }
-            val capsuleSurge = if (themeRipple?.activeOriginMode == EnergyOriginMode.HOME_CAPSULE) {
-                themeRipple.originEnergySurge.value
-            } else 0f
-            Column(modifier = Modifier.weight(1f)) {
-                Box(
-                    modifier = Modifier
-                        .onGloballyPositioned { coords ->
-                            val pos = coords.positionInRoot()
-                            val sz = coords.size
-                            themeRipple?.homeCapsuleCenter = androidx.compose.ui.geometry.Offset(
-                                x = pos.x + sz.width / 2f,
-                                y = pos.y + sz.height / 2f
-                            )
-                        }
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black,
-                        border = BorderStroke(0.6.dp, atm.activeOutline(Color.White.copy(alpha = 0.08f))),
-                        modifier = Modifier.testTag("home_brand_capsule")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 5.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+        }
+        LaunchedEffect(lockTopBar) {
+            if (lockTopBar) headerOffsetPx = 0f
+        }
+        val floatingHeaderInset = with(density) { headerHeightPx.toDp() }
+
+        val homeBackdrop = com.example.ui.theme.rememberGlassBackdropState()
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(quickReturnConnection)
+        ) {
+            val themeRipple = LocalThemeRippleController.current
+
+            // Z2 Scrolling content captured into homeBackdrop (LocalGlassBackdropState nulled inside -> zero recursion)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .glassBackdropSource(
+                        state = homeBackdrop,
+                        enabled = glassTokens.effectiveBlurEnabled
+                    )
+            ) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.example.ui.theme.LocalGlassBackdropState provides null
+            ) {
+            AnimatedContent(
+                targetState = isOnlineHome,
+                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                label = "homeOnlineOfflineContent",
+                modifier = Modifier.fillMaxSize()
+            ) { showOnline ->
+                if (showOnline && onlineViewModel != null) {
+                    OnlineHomeContent(
+                        onlineViewModel = onlineViewModel,
+                        activeStreamTitle = activeOnlineStreamTitle,
+                        activeStreamPageUrl = activeOnlineStreamPageUrl,
+                        isStreamPlaying = isOnlineStreamPlaying,
+                        isSearchOpen = searchActive,
+                        onPlayResolvedStream = onPlayResolvedOnlineStream,
+                        onAddToUpNext = onAddOnlineToUpNext,
+                        onOpenNowPlaying = onOpenNowPlaying,
+                        topBarContentPadding = floatingHeaderInset,
+                        bottomContentPadding = contentPadding.calculateBottomPadding(),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    if (searchActive) {
+                        OfflineSearchContent(
+                            query = searchQuery,
+                            allTracks = tracks,
+                            matches = localSearchMatches,
+                            currentTrack = currentTrack,
+                            isPlaying = isPlaying,
+                            rowThumbSize = rowThumbSize,
+                            onPlayTrack = { t, list ->
+                                keyboard?.hide()
+                                onPlayTrack(t, list)
+                            },
+                            onTrackMore = onTrackMore,
+                            topBarContentPadding = floatingHeaderInset,
+                            bottomContentPadding = contentPadding.calculateBottomPadding()
+                        )
+                    } else {
+                        VinylPullToRefreshContainer(
+                            isRefreshing = isScanning,
+                            onRefresh = onScanDevice,
+                            topInset = floatingHeaderInset,
+                            modifier = Modifier.fillMaxSize()
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black),
-                                contentAlignment = Alignment.Center
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    top = floatingHeaderInset + if (isCompactViewport) 4.dp else 6.dp,
+                                    bottom = contentPadding.calculateBottomPadding() + 18.dp
+                                )
                             ) {
-                                if (customLogoFile != null) {
-                                    coil.compose.AsyncImage(
-                                        model = customLogoFile,
-                                        contentDescription = "Gala Player logo",
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                                if (tracks.isEmpty()) {
+                                    item {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        EmptyLibraryHero(
+                                            isScanning = isScanning,
+                                            onImportFiles = onImportFiles
+                                        )
+                                    }
+                                    return@LazyColumn
+                                }
+
+                                // Sleek flat Mood pills row
+                                item(key = "home_mood_chips") {
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        item {
+                                            SleekFlatChip(
+                                                label = "All",
+                                                selected = selectedMood == null,
+                                                height = moodChipHeight,
+                                                onClick = {
+                                                    feedback?.tabSwitch()
+                                                    onSelectMood(null)
+                                                },
+                                                testTag = "home_mood_all"
+                                            )
+                                        }
+                                        items(MoodTag.entries.filter { it != MoodTag.UNANALYZED }) { mood ->
+                                            SleekFlatChip(
+                                                label = mood.displayName,
+                                                selected = selectedMood == mood,
+                                                height = moodChipHeight,
+                                                onClick = {
+                                                    feedback?.tabSwitch()
+                                                    onSelectMood(if (selectedMood == mood) null else mood)
+                                                },
+                                                testTag = "home_mood_${mood.name.lowercase()}"
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (analysisProgress.isRunning) {
+                                    item {
+                                        Text(
+                                            text = "Analyzing BPM (${analysisProgress.completed}/${analysisProgress.total}) · ${analysisProgress.currentTitle}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF8BE5D6),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+
+                                // "Quick Play" / "Studio Flow" overlapping Cover Flow carousel
+                                if (speedDialTracks.isNotEmpty()) {
+                                    item(key = "offline_quick_play_flow") {
+                                        val localFlowItems = remember(speedDialTracks, currentTrack, isPlaying) {
+                                            speedDialTracks.map { t ->
+                                                QuickPlayItem(
+                                                    id = t.fingerprint,
+                                                    title = t.title,
+                                                    artist = t.artist,
+                                                    albumId = t.albumId,
+                                                    fingerprint = t.fingerprint,
+                                                    isCurrent = currentTrack?.fingerprint == t.fingerprint,
+                                                    isPlaying = isPlaying
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(sectionGap))
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 18.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Quick Play",
+                                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = if (isCompactViewport) 22.sp else 25.sp
+                                                    ),
+                                                    color = Color(0xFFF5F8FC)
+                                                )
+                                                Text(
+                                                    text = "Studio Flow",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                                    color = Color(0xFF9EA6B8)
+                                                )
+                                            }
+                                            QuickPlayFlowCarousel(
+                                                items = localFlowItems,
+                                                onActiveItemChanged = {},
+                                                onPlayItem = { item ->
+                                                    feedback?.buttonTap()
+                                                    val track = speedDialTracks.firstOrNull { it.fingerprint == item.id }
+                                                        ?: return@QuickPlayFlowCarousel
+                                                    if (currentTrack?.fingerprint == track.fingerprint) {
+                                                        onOpenNowPlaying()
+                                                    } else {
+                                                        onPlayTrack(track, speedDialTracks)
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // "Trending songs for you" / local top songs clean list with minimal waveforms
+                                item {
+                                    Spacer(modifier = Modifier.height(sectionGap))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 18.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Top songs for you",
+                                            style = MaterialTheme.typography.titleLarge.copy(
+                                                fontSize = titleSize,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = Color(0xFFF3F6FA),
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        SleekFlatChip(
+                                            label = "Play all",
+                                            selected = false,
+                                            height = 30.dp,
+                                            onClick = {
+                                                if (filteredTracks.isNotEmpty()) {
+                                                    onPlayTrack(filteredTracks.first(), filteredTracks)
+                                                    onOpenNowPlaying()
+                                                }
+                                            },
+                                            testTag = "home_play_all_button"
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(if (isCompactViewport) 6.dp else 8.dp))
+                                }
+
+                                if (songMixColumns.isEmpty()) {
+                                    item {
+                                        Text(
+                                            text = "No tracks match \"${selectedMood?.displayName}\" yet. Tap All to view everything.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = atm.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                        )
+                                    }
                                 } else {
-                                    androidx.compose.foundation.Image(
-                                        painter = androidx.compose.ui.res.painterResource(com.example.R.drawable.gala_app_logo),
-                                        contentDescription = "Gala Player logo",
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                                    item {
+                                        val mixesPagerState = rememberPagerState(pageCount = { songMixColumns.size })
+                                        HorizontalPager(
+                                            state = mixesPagerState,
+                                            contentPadding = PaddingValues(start = 16.dp, end = 34.dp),
+                                            pageSpacing = 12.dp,
+                                            flingBehavior = PagerDefaults.flingBehavior(
+                                                state = mixesPagerState,
+                                                snapAnimationSpec = spring(
+                                                    dampingRatio = 0.86f,
+                                                    stiffness = Spring.StiffnessMediumLow
+                                                )
+                                            )
+                                        ) { page ->
+                                            val columnTracks = songMixColumns[page]
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .graphicsLayer {
+                                                        val pageOffset = ((mixesPagerState.currentPage - page) + mixesPagerState.currentPageOffsetFraction)
+                                                            .absoluteValue.coerceIn(0f, 1f)
+                                                        alpha = lerp(1f, 0.72f, pageOffset)
+                                                    },
+                                                verticalArrangement = Arrangement.spacedBy(rowVerticalGap)
+                                            ) {
+                                                columnTracks.forEach { track ->
+                                                    CompactMixRow(
+                                                        track = track,
+                                                        isCurrent = currentTrack?.fingerprint == track.fingerprint,
+                                                        isPlaying = isPlaying,
+                                                        thumbSize = rowThumbSize,
+                                                        compact = isCompactViewport,
+                                                        onClick = { onPlayTrack(track, filteredTracks) },
+                                                        onMoreClick = { onTrackMore(track) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Jump by Tempo (BPM Buckets)
+                                item {
+                                    Spacer(modifier = Modifier.height(sectionGap + 6.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.Speed, contentDescription = null, tint = atm.secondary, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Jump by Tempo", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = atm.textPrimary)
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        val buckets = listOf(
+                                            "Calm · <95" to (1..94),
+                                            "Groove · 95–120" to (95..120),
+                                            "Energy · 121–145" to (121..145),
+                                            "Peak · 145+" to (146..240)
+                                        )
+                                        items(buckets) { (label, range) ->
+                                            val count = tracks.count { (it.bpm ?: -1) in range }
+                                            Box(
+                                                modifier = Modifier
+                                                    .crystalGlassRow(LocalGlassTokens.current, RoundedCornerShape(12.dp))
+                                                    .clickable { onQuickBpmFilter(range) }
+                                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                            ) {
+                                                Column {
+                                                    Text(label, style = MaterialTheme.typography.labelMedium, color = atm.textPrimary)
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Text(
+                                                        text = "$count tracks",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (count > 0) atm.primary else atm.textTertiary
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Smart Mood Mixes Carousel
+                                item {
+                                    Spacer(modifier = Modifier.height(sectionGap + 4.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = atm.primary, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Smart Mood Mixes", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = atm.textPrimary)
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    val visibleMixes = remember(smartMixes, mixCounts) {
+                                        smartMixes.filter { (mixCounts[it.id] ?: 0) > 0 }.take(6)
+                                    }
+                                    if (visibleMixes.isEmpty()) {
+                                        Text(
+                                            text = "Pull down to sync and analyze music to unlock smart mixes.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = atm.textSecondary,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                                        )
+                                    } else {
+                                        val smartPagerState = rememberPagerState(pageCount = { visibleMixes.size })
+                                        HorizontalPager(
+                                            state = smartPagerState,
+                                            pageSize = PageSize.Fixed(172.dp),
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            pageSpacing = 10.dp,
+                                            flingBehavior = PagerDefaults.flingBehavior(state = smartPagerState)
+                                        ) { page ->
+                                            val mix = visibleMixes[page]
+                                            val count = mixCounts[mix.id] ?: 0
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .crystalGlassRow(LocalGlassTokens.current, RoundedCornerShape(14.dp))
+                                                    .clickable { onPlaySmartMix(mix) }
+                                                    .padding(14.dp)
+                                                    .testTag("smart_mix_card_${mix.id}")
+                                            ) {
+                                                Column {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(atm.primary.copy(alpha = 0.2f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play ${mix.title}", tint = atm.primary, modifier = Modifier.size(20.dp))
+                                                    }
+                                                    Spacer(modifier = Modifier.height(10.dp))
+                                                    Text(mix.title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = atm.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(mix.subtitle, style = MaterialTheme.typography.bodySmall, color = atm.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                    Text("$count tracks", style = MaterialTheme.typography.labelSmall, color = atm.primary)
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Gala Player",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1
-                            )
                         }
                     }
-                    // Flowing luminous energy outline hugging the capsule rim
-                    EnergyCapsuleBorderOverlay(
-                        primary = atm.primary,
-                        secondary = atm.secondary,
-                        surge = capsuleSurge,
+                }
+            }
+            } // end CompositionLocalProvider(LocalGlassBackdropState provides null)
+            } // end homeBackdrop source Box
+
+            // Attached Full-Width Rectangular Frosted Glass Quick-Return Gala Player Top Bar
+            // Touches top, left, and right edges flush; exact same locked blur, opacity & tint as the bottom bar.
+            // Scrolls up out of view when scrolling down; returns immediately on scroll up from anywhere.
+            val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val topBarMatchedTint = lerpColor(
+                glassTokens.bottomNavFill.copy(alpha = 1f),
+                atm.primary,
+                if (atm.mode == com.example.model.AtmosphereMode.OLED_NEON) 0.10f else 0.14f
+            ).copy(alpha = glassTokens.bottomNavFill.alpha)
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.example.ui.theme.LocalGlassBackdropState provides homeBackdrop
+            ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        val h = coords.size.height.toFloat()
+                        if (h > 1f && kotlin.math.abs(h - headerHeightPx) > 1f) {
+                            headerHeightPx = h
+                        }
+                    }
+                    .graphicsLayer {
+                        translationY = headerOffsetPx
+                        alpha = (1f - (-headerOffsetPx / headerHeightPx.coerceAtLeast(1f)) * 0.45f).coerceIn(0f, 1f)
+                    }
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    com.example.ui.theme.FrostedGlassBackdropLayer(
+                        tokens = glassTokens,
+                        shape = RectangleShape,
+                        tintFill = topBarMatchedTint,
+                        useSheen = true,
+                        blurMultiplier = 1.0f,
                         modifier = Modifier.matchParentSize()
                     )
-                }
-                if (tracks.isNotEmpty()) {
-                    Text(
-                        text = "${tracks.size} tracks · $analyzedCount BPM-ready",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = atm.textTertiary,
-                        modifier = Modifier.padding(start = 10.dp, top = 3.dp)
+                    if (searchActive) {
+                        SleekSearchTopBar(
+                            query = activeQuery,
+                            placeholder = if (isOnlineHome) "Type to search SoundCloud" else "Type to search songs",
+                            onQueryChange = { q ->
+                                if (isOnlineHome) onlineViewModel?.onQueryChange(q) else onSearchChange(q)
+                            },
+                            onSubmit = {
+                                keyboard?.hide()
+                                if (isOnlineHome) onlineViewModel?.search()
+                            },
+                            onBack = {
+                                keyboard?.hide()
+                                if (isOnlineHome) onlineViewModel?.onQueryChange("") else onSearchChange("")
+                                isSearchOpen = false
+                            },
+                            tagPrefix = if (isOnlineHome) "online" else "home",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 10.dp,
+                                    end = 10.dp,
+                                    top = statusBarTop + contentPadding.calculateTopPadding() + 4.dp,
+                                    bottom = 6.dp
+                                )
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    top = statusBarTop + contentPadding.calculateTopPadding() + if (isCompactViewport) 4.dp else 6.dp,
+                                    bottom = if (isCompactViewport) 4.dp else 6.dp,
+                                    start = 14.dp,
+                                    end = 4.dp
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val customLogoPath = LocalCustomAppLogo.current
+                            val customLogoFile = remember(customLogoPath) {
+                                customLogoPath?.let { File(it) }?.takeIf { it.exists() }
+                            }
+                            val capsuleSurge = if (themeRipple?.activeOriginMode == com.example.ui.components.EnergyOriginMode.HOME_CAPSULE) {
+                                themeRipple.originEnergySurge.value
+                            } else 0f
+                            Box(
+                                modifier = Modifier
+                                    .onGloballyPositioned { coords ->
+                                        val pos = coords.positionInRoot()
+                                        val sz = coords.size
+                                        themeRipple?.homeCapsuleCenter = androidx.compose.ui.geometry.Offset(
+                                            x = pos.x + sz.width / 2f,
+                                            y = pos.y + sz.height / 2f
+                                        )
+                                    }
+                                    .testTag("home_brand_capsule")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.62f))
+                                        .padding(
+                                            start = 4.dp,
+                                            end = 13.dp,
+                                            top = 4.dp,
+                                            bottom = 4.dp
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (isCompactViewport) 28.dp else 30.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (customLogoFile != null) {
+                                            AsyncImage(
+                                                model = customLogoFile,
+                                                contentDescription = "Gala Player logo",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Image(
+                                                painter = painterResource(R.drawable.gala_app_logo),
+                                                contentDescription = "Gala Player logo",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = "Gala Player",
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontSize = if (isCompactViewport) 14.sp else 16.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = atm.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!isCompactViewport) {
+                                            val subtitle = if (isOnlineHome) {
+                                                "YT Music · SC"
+                                            } else if (tracks.isNotEmpty()) {
+                                                "${tracks.size} tracks · $analyzedCount BPM"
+                                            } else ""
+                                            if (subtitle.isNotEmpty()) {
+                                                Text(
+                                                    text = subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = atm.textTertiary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                com.example.ui.components.EnergyCapsuleBorderOverlay(
+                                    primary = atm.primary,
+                                    secondary = atm.secondary,
+                                    surge = capsuleSurge,
+                                    modifier = Modifier.matchParentSize()
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            SleekOnlineSwitch(
+                                isOffline = preferences.offlineMode,
+                                compact = isCompactViewport,
+                                onToggle = {
+                                    feedback?.toggleChanged(!preferences.offlineMode)
+                                    onToggleOffline()
+                                }
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    feedback?.buttonTap()
+                                    isSearchOpen = true
+                                },
+                                modifier = Modifier.testTag("home_open_search_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search music",
+                                    tint = atm.textPrimary,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = onOpenStudio,
+                                modifier = Modifier.testTag("home_studio_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "Open Studio & Sync",
+                                    tint = atm.textPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(0.75.dp)
+                            .background(Color.White.copy(alpha = 0.14f))
                     )
                 }
             }
+            } // end CompositionLocalProvider(LocalGlassBackdropState provides homeBackdrop)
+        }
+    }
+}
 
-            if (preferences.offlineMode) {
+@Composable
+private fun SleekSearchTopBar(
+    query: String,
+    placeholder: String,
+    onQueryChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onBack: () -> Unit,
+    tagPrefix: String,
+    modifier: Modifier = Modifier
+) {
+    val atm = LocalGalaAtmosphere.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(46.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.10f)),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 IconButton(
-                    onClick = onToggleOffline,
-                    modifier = Modifier.testTag("home_offline_toggle")
+                    onClick = onBack,
+                    modifier = Modifier.testTag("${tagPrefix}_search_back")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.CloudOff,
-                        contentDescription = "Offline Mode active",
-                        tint = atm.secondary,
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        tint = atm.textPrimary,
                         modifier = Modifier.size(21.dp)
                     )
                 }
-            }
-            IconButton(
-                onClick = onOpenStudio,
-                modifier = Modifier.testTag("home_studio_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Tune,
-                    contentDescription = "Open Studio & Sync",
-                    tint = atm.textPrimary,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-
-        // Unified Search Bar on Home (Local Library + Keyless YouTube Search)
-        GalaMusicSearchField(
-            query = searchQuery,
-            onQueryChange = onSearchChange,
-            onSearchSubmit = onYouTubeSearchSubmit,
-            placeholder = "Search songs, artists or YouTube…",
-            tagPrefix = "home",
-            modifier = Modifier
-                .background(atm.backgroundTop.copy(alpha = 0.22f))
-                .padding(horizontal = 20.dp, vertical = 4.dp)
-        )
-
-        AnimatedVisibility(visible = isSearching) {
-            SearchScopeFilterRow(
-                selectedFilter = searchFilter,
-                onSelectFilter = onSearchFilterChange,
-                tagPrefix = "home"
-            )
-        }
-
-        VinylPullToRefreshContainer(
-            isRefreshing = isScanning,
-            onRefresh = onScanDevice,
-            modifier = Modifier.weight(1f)
-        ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    top = 4.dp,
-                    bottom = contentPadding.calculateBottomPadding() + 20.dp
-                )
-            ) {
-            if (isSearching) {
-                if (searchFilter != LibrarySearchFilter.YOUTUBE) {
-                    item(key = "home_local_search_header") {
-                        Text(
-                            text = if (localSearchMatches.isEmpty()) "No local songs match \"$searchQuery\""
-                            else "My Songs (${localSearchMatches.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = atm.textPrimary,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                        )
-                    }
-                    items(localSearchMatches, key = { "home_sr_${it.fingerprint}" }) { track ->
-                        Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-                            CompactMixRow(
-                                track = track,
-                                isCurrent = currentTrack?.fingerprint == track.fingerprint,
-                                isPlaying = isPlaying,
-                                onClick = { onPlayTrack(track, localSearchMatches) },
-                                onMoreClick = { onTrackMore(track) }
-                            )
-                        }
-                    }
-                }
-                if (searchFilter != LibrarySearchFilter.MY_SONGS) {
-                    youTubeResultsSection(
-                        searchQuery = searchQuery,
-                        youtubeSearchState = youtubeSearchState,
-                        currentYouTubeVideoId = currentYouTubeVideoId,
-                        isYouTubePlaying = isYouTubePlaying,
-                        showHeader = searchFilter == LibrarySearchFilter.ALL,
-                        isOfflineMode = preferences.offlineMode,
-                        onDisableOffline = if (preferences.offlineMode) onToggleOffline else null,
-                        onRetry = onYouTubeSearchSubmit,
-                        onLoadMore = onYouTubeLoadMore,
-                        onPlayNow = onPlayYouTubeTrack,
-                        onPlayNext = onPlayYouTubeNext,
-                        onAddToQueue = onAddYouTubeToQueue,
-                        previewState = previewState,
-                        onTogglePreview = onTogglePreview
-                    )
-                }
-                return@LazyColumn
-            }
-
-            // Top Mood & Energy Filter Pills (inspired by YouTube Music Home pills)
-            item {
-                Spacer(modifier = Modifier.height(6.dp))
-                val moodOptions = remember {
-                    listOf<MoodTag?>(
-                        null,
-                        MoodTag.CALM,
-                        MoodTag.CHILL,
-                        MoodTag.FOCUSED,
-                        MoodTag.WARM,
-                        MoodTag.ENERGETIC,
-                        MoodTag.INTENSE
-                    )
-                }
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(moodOptions) { mood ->
-                        val active = mood == selectedMood
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    feedback?.buttonTap()
-                                    onSelectMood(mood)
-                                }
-                                .testTag("home_mood_pill_${mood?.name?.lowercase() ?: "all"}"),
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) atm.primary.copy(alpha = 0.24f) else atm.surfaceCard,
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (active) atm.activeOutline(atm.primary.copy(alpha = 0.65f)) else atm.hairline
-                            )
-                        ) {
-                            Text(
-                                text = mood?.displayName ?: "All",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (active) atm.primary else atm.textPrimary,
-                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (tracks.isEmpty()) {
-                item {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    EmptyLibraryHero(
-                        isScanning = isScanning,
-                        onImportFiles = onImportFiles
-                    )
-                }
-                return@LazyColumn
-            }
-
-            // Subtle Analysis Progress Pill
-            if (analysisProgress.isRunning) {
-                item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 6.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = atm.surfaceCard,
-                        border = BorderStroke(0.6.dp, atm.activeOutline(atm.primary.copy(alpha = 0.4f)))
-                    ) {
-                        Text(
-                            text = "Analyzing BPM & mood (${analysisProgress.completed}/${analysisProgress.total}) · ${analysisProgress.currentTitle}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = atm.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-            }
-
-            // "Song mixes" Horizontal Column List (4 rows per column with peek + Play all pill)
-            item {
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (selectedMood == null) "Song mixes" else "${selectedMood.displayName} mixes",
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontSize = MaterialTheme.typography.headlineMedium.fontSize * 1.12f
-                        ),
-                        fontWeight = FontWeight.Bold,
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = atm.textPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .clickable {
-                                if (filteredTracks.isNotEmpty()) {
-                                    onPlayTrack(filteredTracks.first(), filteredTracks)
-                                    onOpenNowPlaying()
-                                }
-                            }
-                            .testTag("home_play_all_button"),
-                        shape = RoundedCornerShape(50),
-                        color = Color.Transparent,
-                        border = BorderStroke(1.dp, atm.hairline)
-                    ) {
-                        Text(
-                            text = "Play all",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = atm.textPrimary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            if (songMixColumns.isEmpty()) {
-                item {
-                    Text(
-                        text = "No analyzed tracks match \"${selectedMood?.displayName}\" yet. Pull down to sync or tap All.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = atm.textSecondary,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                    )
-                }
-            } else {
-                item {
-                    val mixesPagerState = rememberPagerState(pageCount = { songMixColumns.size })
-                    HorizontalPager(
-                        state = mixesPagerState,
-                        contentPadding = PaddingValues(start = 20.dp, end = 42.dp),
-                        pageSpacing = 14.dp,
-                        flingBehavior = PagerDefaults.flingBehavior(state = mixesPagerState)
-                    ) { page ->
-                        val columnTracks = songMixColumns[page]
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    val pageOffset = ((mixesPagerState.currentPage - page) + mixesPagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
-                                    val scale = lerp(1f, 0.94f, pageOffset)
-                                    scaleX = scale
-                                    scaleY = scale
-                                    alpha = lerp(1f, 0.72f, pageOffset)
-                                    translationX = lerp(0f, 16f, (mixesPagerState.currentPage - page) + mixesPagerState.currentPageOffsetFraction)
-                                },
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            columnTracks.forEach { track ->
-                                CompactMixRow(
-                                    track = track,
-                                    isCurrent = currentTrack?.fingerprint == track.fingerprint,
-                                    isPlaying = isPlaying,
-                                    onClick = { onPlayTrack(track, filteredTracks) },
-                                    onMoreClick = { onTrackMore(track) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // "Speed dial" 3×3 Square Album-Art Grid with Gradient Scrim & Overlaid Track Title
-            if (speedDialTracks.isNotEmpty()) {
-                item {
-                    Spacer(modifier = Modifier.height(26.dp))
-                    Text(
-                        text = "Speed dial",
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontSize = MaterialTheme.typography.headlineMedium.fontSize * 1.12f
-                        ),
-                        fontWeight = FontWeight.Bold,
-                        color = atm.textPrimary,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        speedDialTracks.chunked(3).forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                rowItems.forEach { track ->
-                                    SpeedDialTile(
-                                        track = track,
-                                        isCurrent = currentTrack?.fingerprint == track.fingerprint,
-                                        onClick = { onPlayTrack(track, speedDialTracks) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(3 - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Jump by Tempo (BPM Buckets)
-            item {
-                Spacer(modifier = Modifier.height(28.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.Speed, contentDescription = null, tint = atm.secondary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Jump by Tempo", style = MaterialTheme.typography.titleLarge, color = atm.textPrimary)
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    val buckets = listOf(
-                        "Calm · <95" to (1..94),
-                        "Groove · 95–120" to (95..120),
-                        "Energy · 121–145" to (121..145),
-                        "Peak · 145+" to (146..240)
-                    )
-                    items(buckets) { (label, range) ->
-                        val count = tracks.count { (it.bpm ?: -1) in range }
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { onQuickBpmFilter(range) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = atm.surfaceCard,
-                            border = BorderStroke(0.8.dp, atm.hairline)
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                Text(label, style = MaterialTheme.typography.labelLarge, color = atm.textPrimary)
-                                Spacer(modifier = Modifier.height(2.dp))
+                        fontSize = 15.5.sp
+                    ),
+                    cursorBrush = SolidColor(atm.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (query.isEmpty()) {
                                 Text(
-                                    text = "$count tracks",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (count > 0) atm.primary else atm.textTertiary
+                                    text = placeholder,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                                    color = atm.textTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            inner()
                         }
-                    }
-                }
-            }
-
-            // Smart Mood Mixes Carousel
-            item {
-                Spacer(modifier = Modifier.height(26.dp))
-                Row(
+                    },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = atm.primary, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Smart Mood Mixes", style = MaterialTheme.typography.titleLarge, color = atm.textPrimary)
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                val visibleMixes = remember(smartMixes, mixCounts) {
-                    smartMixes.filter { (mixCounts[it.id] ?: 0) > 0 }.take(6)
-                }
-                if (visibleMixes.isEmpty()) {
-                    Text(
-                        text = "Pull down to sync and analyze music to unlock smart mixes.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = atm.textSecondary,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                    )
+                        .weight(1f)
+                        .testTag("${tagPrefix}_search_input")
+                )
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onQueryChange("") },
+                        modifier = Modifier.testTag("${tagPrefix}_search_clear")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = atm.textSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 } else {
-                    val smartPagerState = rememberPagerState(pageCount = { visibleMixes.size })
-                    HorizontalPager(
-                        state = smartPagerState,
-                        pageSize = PageSize.Fixed(186.dp),
-                        contentPadding = PaddingValues(horizontal = 20.dp),
-                        pageSpacing = 12.dp,
-                        flingBehavior = PagerDefaults.flingBehavior(state = smartPagerState)
-                    ) { page ->
-                        val mix = visibleMixes[page]
-                        val count = mixCounts[mix.id] ?: 0
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    val pageOffset = ((smartPagerState.currentPage - page) + smartPagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1.5f)
-                                    val scale = lerp(1f, 0.93f, pageOffset.coerceIn(0f, 1f))
-                                    scaleX = scale
-                                    scaleY = scale
-                                    alpha = lerp(1f, 0.74f, pageOffset.coerceIn(0f, 1f))
-                                }
-                                .clip(RoundedCornerShape(22.dp))
-                                .clickable { onPlaySmartMix(mix) }
-                                .testTag("smart_mix_card_${mix.id}"),
-                            shape = RoundedCornerShape(22.dp),
-                            color = atm.surfaceCard,
-                            border = BorderStroke(0.8.dp, atm.hairline)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .background(Brush.verticalGradient(listOf(atm.glowPrimary.copy(alpha = 0.25f), Color.Transparent)))
-                                    .padding(16.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(atm.primary.copy(alpha = 0.18f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play ${mix.title}", tint = atm.primary, modifier = Modifier.size(22.dp))
-                                }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(mix.title, style = MaterialTheme.typography.titleMedium, color = atm.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(mix.subtitle, style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text("$count tracks", style = MaterialTheme.typography.labelSmall, color = atm.secondary)
-                            }
-                        }
+                    IconButton(
+                        onClick = onSubmit,
+                        modifier = Modifier.testTag("${tagPrefix}_search_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search",
+                            tint = atm.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
         }
     }
 }
+
+@Composable
+private fun OfflineSearchContent(
+    query: String,
+    allTracks: List<TrackEntity>,
+    matches: List<TrackEntity>,
+    currentTrack: TrackEntity?,
+    isPlaying: Boolean,
+    rowThumbSize: Dp,
+    onPlayTrack: (TrackEntity, List<TrackEntity>) -> Unit,
+    onTrackMore: (TrackEntity) -> Unit,
+    topBarContentPadding: Dp = 0.dp,
+    bottomContentPadding: Dp
+) {
+    val atm = LocalGalaAtmosphere.current
+    if (query.isBlank()) {
+        val recents = remember(allTracks) {
+            allTracks.sortedWith(compareByDescending<TrackEntity> { it.playCount }.thenByDescending { it.dateAddedMs })
+                .take(60)
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = topBarContentPadding + 8.dp, bottom = bottomContentPadding + 20.dp)
+        ) {
+            if (recents.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Recent songs",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = atm.textSecondary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+                item {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(recents, key = { "loc_rec_${it.fingerprint}" }) { track ->
+                            Column(
+                                modifier = Modifier
+                                    .width(76.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onPlayTrack(track, recents) }
+                            ) {
+                                TrackArtwork(
+                                    albumId = track.albumId,
+                                    title = track.title,
+                                    cornerRadius = 6.dp,
+                                    fingerprint = track.fingerprint,
+                                    modifier = Modifier.size(76.dp)
+                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Text(
+                                    text = track.title,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = atm.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = topBarContentPadding + 6.dp, bottom = bottomContentPadding + 20.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (matches.isEmpty()) {
+            item {
+                Text(
+                    text = "No local songs match \"$query\"",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = atm.textSecondary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp)
+                )
+            }
+        } else {
+            val top = matches.first()
+            item(key = "loc_top_result") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .clickable { onPlayTrack(top, matches) }
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CompactMixRow(
+                        track = top,
+                        isCurrent = currentTrack?.fingerprint == top.fingerprint,
+                        isPlaying = isPlaying,
+                        thumbSize = 54.dp,
+                        compact = false,
+                        onClick = { onPlayTrack(top, matches) },
+                        onMoreClick = { onTrackMore(top) }
+                    )
+                    Button(
+                        onClick = { onPlayTrack(top, matches) },
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF0A0A0A)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Play", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+            }
+            items(matches.drop(1), key = { "loc_sr_${it.fingerprint}" }) { track ->
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    CompactMixRow(
+                        track = track,
+                        isCurrent = currentTrack?.fingerprint == track.fingerprint,
+                        isPlaying = isPlaying,
+                        thumbSize = rowThumbSize,
+                        compact = false,
+                        onClick = { onPlayTrack(track, matches) },
+                        onMoreClick = { onTrackMore(track) }
+                    )
+                }
+            }
+        }
+    }
 }
 
+@Composable
+private fun HomeMoodPill(
+    label: String,
+    selected: Boolean,
+    height: Dp,
+    onClick: () -> Unit
+) {
+    val tokens = LocalGlassTokens.current
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .height(height)
+            .crystalGlassChrome(
+                tokens = tokens,
+                shape = RoundedCornerShape(50),
+                fill = if (selected) tokens.pillActiveFill else tokens.pillUnselectedFill,
+                isActive = selected,
+                elevation = if (selected) 4.dp else 0.dp
+            )
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 12.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.withGlassShadow(tokens).copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = if (selected) tokens.accentCyan else tokens.textPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+/**
+ * Borderless flat song row with flex-shrinking metadata so BPM and Duration NEVER get truncated!
+ */
 @Composable
 private fun CompactMixRow(
     track: TrackEntity,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    thumbSize: Dp,
+    compact: Boolean,
     onClick: () -> Unit,
     onMoreClick: () -> Unit
 ) {
     val atm = LocalGalaAtmosphere.current
+    val tokens = LocalGlassTokens.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (isCurrent) atm.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .crystalGlassRow(tokens, RoundedCornerShape(10.dp), isActive = isCurrent)
             .clickable(onClick = onClick)
-            .padding(vertical = 2.dp),
+            .padding(vertical = if (compact) 2.dp else 3.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(modifier = Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.size(thumbSize), contentAlignment = Alignment.Center) {
             TrackArtwork(
                 albumId = track.albumId,
                 title = track.title,
-                cornerRadius = 10.dp,
+                cornerRadius = 6.dp,
                 fingerprint = track.fingerprint,
                 modifier = Modifier.fillMaxSize()
             )
@@ -729,44 +1169,76 @@ private fun CompactMixRow(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black.copy(alpha = 0.45f)),
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.48f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.GraphicEq, contentDescription = "Playing", tint = atm.primary, modifier = Modifier.size(20.dp))
+                    Icon(
+                        Icons.Rounded.GraphicEq,
+                        contentDescription = "Playing",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.width(if (compact) 10.dp else 12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = if (compact) 14.sp else 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
                 color = if (isCurrent) atm.primary else atm.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
-            val meta = buildList {
-                add(track.artist)
-                track.bpm?.let { add("$it BPM") } ?: add(track.formatBadge)
-                add(TrackUtils.formatDuration(track.durationMs))
-            }.joinToString(" · ")
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.bodyMedium,
-                color = atm.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            Spacer(modifier = Modifier.height(1.dp))
+            // Flex-shrink Artist so BPM & Duration always stay fully readable!
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = track.artist,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = if (compact) 12.sp else 12.5.sp
+                    ),
+                    color = atm.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                val suffix = buildString {
+                    track.bpm?.let { append(" · $it BPM") } ?: append(" · ${track.formatBadge}")
+                    append(" · ${TrackUtils.formatDuration(track.durationMs)}")
+                }
+                Text(
+                    text = suffix,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = if (compact) 12.sp else 12.5.sp
+                    ),
+                    color = atm.textSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+        if (!compact) {
+            Spacer(modifier = Modifier.width(6.dp))
+            MinimalWaveformGlyph(
+                isPlaying = isPlaying,
+                isActive = isCurrent,
+                modifier = Modifier.width(50.dp)
             )
         }
         IconButton(onClick = onMoreClick) {
             Icon(
                 imageVector = Icons.Rounded.MoreVert,
                 contentDescription = "Track options for ${track.title}",
-                tint = atm.textSecondary,
-                modifier = Modifier.size(20.dp)
+                tint = Color(0xFFA7B0C2),
+                modifier = Modifier.size(19.dp)
             )
         }
     }
@@ -780,56 +1252,180 @@ private fun SpeedDialTile(
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
-    Surface(
+    val tokens = LocalGlassTokens.current
+    Box(
         modifier = modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(14.dp))
+            .crystalGlassRow(tokens, RoundedCornerShape(10.dp), isActive = isCurrent)
             .clickable(onClick = onClick)
-            .testTag("speed_dial_${track.fingerprint.take(6)}"),
-        shape = RoundedCornerShape(14.dp),
-        color = atm.surfaceCard,
-        border = if (isCurrent) BorderStroke(1.8.dp, atm.primary) else null
+            .testTag("speed_dial_${track.fingerprint.take(6)}")
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            TrackArtwork(
-                albumId = track.albumId,
-                title = track.title,
-                cornerRadius = 14.dp,
-                fingerprint = track.fingerprint,
-                modifier = Modifier.fillMaxSize()
+        TrackArtwork(
+            albumId = track.albumId,
+            title = track.title,
+            cornerRadius = 8.dp,
+            fingerprint = track.fingerprint,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.55f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.78f)
+                    )
+                )
+        )
+        if (isCurrent) {
+            Icon(
+                imageVector = Icons.Rounded.GraphicEq,
+                contentDescription = "Playing",
+                tint = atm.primary,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(16.dp)
             )
-            // Bottom gradient scrim for crisp legibility
+        }
+        Text(
+            text = track.title,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 7.dp, vertical = 6.dp)
+        )
+    }
+}
+
+/**
+ * Sleek minimal flat Online / Offline pill toggle (no bulky neon outline box).
+ */
+@Composable
+private fun OnlineOfflineMinimalToggle(
+    isOffline: Boolean,
+    compact: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val atm = LocalGalaAtmosphere.current
+    val density = LocalDensity.current
+    val capsuleWidth = if (compact) 94.dp else 100.dp
+    val capsuleHeight = if (compact) 28.dp else 30.dp
+    val thumbPadding = 2.dp
+    val thumbWidth = (capsuleWidth - thumbPadding * 2) / 2f
+    val thumbHeight = capsuleHeight - thumbPadding * 2
+
+    val slideProgress by animateFloatAsState(
+        targetValue = if (isOffline) 1f else 0f,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "onlineOfflineSlide"
+    )
+    val clampedProgress = slideProgress.coerceIn(0f, 1f)
+
+    val stretch = remember { Animatable(1f) }
+    var seenFirst by remember { mutableStateOf(false) }
+    LaunchedEffect(isOffline) {
+        if (!seenFirst) {
+            seenFirst = true
+        } else {
+            stretch.snapTo(1.10f)
+            stretch.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.56f, stiffness = 420f)
+            )
+        }
+    }
+
+    val onlineLabelColor = lerpColor(Color(0xFF0A0A0A), atm.textSecondary, clampedProgress)
+    val offlineLabelColor = lerpColor(atm.textSecondary, Color(0xFF0A0A0A), clampedProgress)
+    val thumbColor by animateColorAsState(
+        targetValue = if (isOffline) Color.White.copy(alpha = 0.90f) else Color.White,
+        animationSpec = tween(220),
+        label = "onlineOfflineThumb"
+    )
+
+    val travelPx = with(density) { thumbWidth.toPx() }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(48.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onToggle
+            )
+            .testTag("home_offline_toggle"),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .width(capsuleWidth)
+                .height(capsuleHeight)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.10f))
+                .padding(thumbPadding)
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.78f))
-                        )
+                    .width(thumbWidth)
+                    .height(thumbHeight)
+                    .graphicsLayer {
+                        translationX = travelPx * slideProgress
+                        scaleX = stretch.value
+                        scaleY = 1f - (stretch.value - 1f) * 0.25f
+                    }
+                    .clip(CircleShape)
+                    .background(thumbColor)
+            )
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Online",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (compact) 10.sp else 10.5.sp,
+                            fontWeight = if (!isOffline) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = onlineLabelColor,
+                        maxLines = 1,
+                        softWrap = false
                     )
-            )
-            if (isCurrent) {
-                Icon(
-                    imageVector = Icons.Rounded.GraphicEq,
-                    contentDescription = "Playing",
-                    tint = atm.primary,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(18.dp)
-                )
+                }
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Offline",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = if (compact) 10.sp else 10.5.sp,
+                            fontWeight = if (isOffline) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = offlineLabelColor,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(horizontal = 8.dp, vertical = 7.dp)
-            )
         }
     }
 }

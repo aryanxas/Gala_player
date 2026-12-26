@@ -409,7 +409,7 @@ fun NeonMatrixLiquidFloorVisualizer(
         modifier = modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xFF04070B))
+            .background(Color(0xFF04070B).copy(alpha = 0.46f))
     ) {
         // Backdrop digital rain beams pulsing with mid-high energy
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -438,7 +438,7 @@ fun NeonMatrixLiquidFloorVisualizer(
             // Subtle horizon floor darkening
             drawRect(
                 brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, Color(0xFF030508).copy(alpha = 0.88f)),
+                    colors = listOf(Color.Transparent, Color(0xFF030508).copy(alpha = 0.60f)),
                     startY = h * 0.56f,
                     endY = h
                 )

@@ -28,8 +28,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -42,13 +45,17 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -76,14 +83,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import com.example.R
 import com.example.data.local.TrackEntity
 import com.example.model.TrackUtils
 import com.example.model.VisualizerFrame
+import com.example.online.ResolvedAudioStream
 import com.example.ui.theme.LocalGalaAtmosphere
+import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.activeOutline
+import com.example.ui.theme.FrostedGlassBackdropLayer
+import com.example.ui.theme.crystalGlassChrome
+import com.example.ui.theme.crystalGlassRim
+import com.example.ui.theme.crystalGlassRow
 import com.example.ui.theme.trackBackground
+import com.example.ui.theme.withGlassShadow
 
 val LocalCustomAppLogo = compositionLocalOf<String?> { null }
 val LocalCustomTrackArtwork = compositionLocalOf<Map<String, String>> { emptyMap() }
@@ -193,20 +208,22 @@ fun TrackRowItem(
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
-    val bgColor by animateColorAsState(
-        if (isCurrent) atm.primary.copy(alpha = 0.12f) else Color.Transparent,
-        label = "trackBg"
-    )
+    val glassTokens = LocalGlassTokens.current
     val titleColor by animateColorAsState(
-        if (isCurrent) atm.primary else atm.textPrimary,
+        if (isCurrent) glassTokens.accentCyan else glassTokens.textPrimary,
         label = "trackTitle"
     )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor)
+            .then(
+                if (isCurrent) {
+                    Modifier.crystalGlassRow(glassTokens, RoundedCornerShape(14.dp), isActive = true)
+                } else {
+                    Modifier.clip(RoundedCornerShape(12.dp))
+                }
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("track_row_${track.fingerprint.take(6)}"),
@@ -425,6 +442,7 @@ fun FloatingMiniPlayer(
     onSkipPrevious: () -> Unit = {}
 ) {
     val atm = LocalGalaAtmosphere.current
+    val glassTokens = LocalGlassTokens.current
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val pulseScale by animateFloatAsState(
         targetValue = if (isPlaying) 1f + visualizerFrame.beatPulse * 0.03f else 1f,
@@ -440,7 +458,8 @@ fun FloatingMiniPlayer(
         maxTiltDegrees = 10f
     )
 
-    Surface(
+    val miniShape = RoundedCornerShape(24.dp)
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .then(swipeTiltModifier)
@@ -448,13 +467,24 @@ fun FloatingMiniPlayer(
                 scaleX = pulseScale
                 scaleY = pulseScale
             }
+            .crystalGlassRim(
+                tokens = glassTokens,
+                shape = miniShape,
+                isActive = isPlaying,
+                elevation = 10.dp
+            )
             .clickable(onClick = onExpand)
-            .testTag("mini_player_bar"),
-        shape = RoundedCornerShape(22.dp),
-        color = atm.surfaceElevated,
-        border = BorderStroke(0.8.dp, atm.hairline),
-        tonalElevation = 6.dp
+            .testTag("mini_player_bar")
     ) {
+        FrostedGlassBackdropLayer(
+            tokens = glassTokens,
+            shape = miniShape,
+            tintFill = glassTokens.dockFill.copy(
+                alpha = maxOf(glassTokens.dockFill.alpha, if (glassTokens.effectiveBlurEnabled) 0.76f else 0.90f)
+            ),
+            blurMultiplier = 1.25f,
+            modifier = Modifier.matchParentSize()
+        )
         Column {
             Row(
                 modifier = Modifier
@@ -553,8 +583,8 @@ fun FloatingMiniPlayer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.5.dp),
-                color = atm.primary,
-                trackColor = atm.trackBackground.copy(alpha = 0.5f)
+                color = glassTokens.accentCyan,
+                trackColor = Color.White.copy(alpha = 0.12f)
             )
         }
     }
@@ -634,3 +664,246 @@ fun EmptyLibraryHero(
         }
     }
 }
+
+@Composable
+fun GalaMusicSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit = {},
+    placeholder: String = "Type to search",
+    tagPrefix: String = "library",
+    modifier: Modifier = Modifier
+) {
+    val atm = LocalGalaAtmosphere.current
+    val glassTokens = LocalGlassTokens.current
+    val searchShape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .crystalGlassRim(
+                tokens = glassTokens,
+                shape = searchShape,
+                elevation = 2.dp
+            )
+            .background(
+                glassTokens.searchFill.copy(alpha = maxOf(glassTokens.searchFill.alpha, 0.52f)),
+                searchShape
+            )
+            .background(glassTokens.sheenBrush(), searchShape)
+    ) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            placeholder = {
+                Text(
+                    text = placeholder,
+                    style = MaterialTheme.typography.bodyMedium.withGlassShadow(glassTokens),
+                    color = glassTokens.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Search",
+                    tint = glassTokens.textSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onQueryChange("") },
+                        modifier = Modifier.testTag("${tagPrefix}_search_clear")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = glassTokens.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            },
+            singleLine = true,
+            shape = searchShape,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent,
+                focusedTextColor = glassTokens.textPrimary,
+                unfocusedTextColor = glassTokens.textPrimary,
+                cursorColor = glassTokens.accentCyan
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("${tagPrefix}_search_input")
+        )
+    }
+}
+
+@Composable
+fun OnlineMiniPlayerBar(
+    stream: ResolvedAudioStream,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    onExpand: () -> Unit = {},
+    onPlayPause: () -> Unit,
+    onSkipNext: () -> Unit = {},
+    onClose: () -> Unit,
+    isResolvingNext: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val atm = LocalGalaAtmosphere.current
+    val glassTokens = LocalGlassTokens.current
+    val resolvedDurationMs = durationMs.coerceAtLeast(stream.durationSeconds * 1000L)
+    val progress = if (resolvedDurationMs > 0L) {
+        (positionMs.toFloat() / resolvedDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    val onlineMiniShape = RoundedCornerShape(24.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .crystalGlassRim(
+                tokens = glassTokens,
+                shape = onlineMiniShape,
+                isActive = true,
+                elevation = 10.dp
+            )
+            .clickable(onClick = onExpand)
+            .testTag("online_mini_player_bar")
+    ) {
+        FrostedGlassBackdropLayer(
+            tokens = glassTokens,
+            shape = onlineMiniShape,
+            tintFill = glassTokens.dockFill.copy(
+                alpha = maxOf(glassTokens.dockFill.alpha, if (glassTokens.effectiveBlurEnabled) 0.76f else 0.90f)
+            ),
+            blurMultiplier = 1.25f,
+            modifier = Modifier.matchParentSize()
+        )
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(atm.glowPrimary.copy(alpha = 0.24f), Color.Transparent)
+                        )
+                    )
+                    .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(atm.surfaceCard),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (stream.thumbnailUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = stream.thumbnailUrl,
+                            contentDescription = "Artwork for ${stream.title}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = atm.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stream.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = atm.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${stream.artist} · ${stream.providerLabel}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = atm.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onPlayPause,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(atm.primary.copy(alpha = 0.2f))
+                        .testTag("online_mini_play_pause")
+                ) {
+                    if (isBuffering) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = atm.primary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = atm.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onSkipNext,
+                    enabled = !isResolvingNext,
+                    modifier = Modifier.testTag("online_mini_skip_next")
+                ) {
+                    if (isResolvingNext) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = atm.primary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Next song",
+                            tint = atm.textPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("online_mini_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Stop online stream",
+                        tint = atm.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.5.dp),
+                color = atm.primary,
+                trackColor = atm.trackBackground.copy(alpha = 0.5f)
+            )
+        }
+    }
+}
+

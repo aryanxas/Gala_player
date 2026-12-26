@@ -9,13 +9,11 @@ import androidx.media3.common.util.UnstableApi
 import com.example.data.analysis.OnDeviceAudioAnalyzer
 import com.example.data.local.GalaDatabase
 import com.example.data.preferences.AppPreferencesRepository
+import com.example.data.preferences.GalaPreferStore
 import com.example.data.preferences.TrackOverridesStore
 import com.example.data.repository.GalaRepository
 import com.example.data.scanner.MediaStoreScanner
-import com.example.browser.YoutubeDlInitializer
-import com.example.data.youtube.GalaWebViewPool
-import com.example.data.youtube.NewPipeYouTubeClient
-import com.example.data.youtube.YouTubeMusicRepository
+import com.example.online.NewPipeService
 import com.example.feedback.BassHapticsEngine
 import com.example.feedback.UiFeedbackManager
 import com.example.playback.AudioEffectsController
@@ -35,6 +33,8 @@ class GalaApplication : Application() {
     lateinit var preferences: AppPreferencesRepository
         private set
     lateinit var trackOverrides: TrackOverridesStore
+        private set
+    lateinit var galaPreferStore: GalaPreferStore
         private set
     lateinit var scanner: MediaStoreScanner
         private set
@@ -59,19 +59,19 @@ class GalaApplication : Application() {
         database = GalaDatabase.getInstance(this)
         preferences = AppPreferencesRepository(this)
         trackOverrides = TrackOverridesStore(this)
+        galaPreferStore = GalaPreferStore(this)
         scanner = MediaStoreScanner(this)
         analyzer = OnDeviceAudioAnalyzer(this)
         repository = GalaRepository(this, database.galaDao(), scanner, analyzer)
-        NewPipeYouTubeClient.initialize(this)
-        YouTubeMusicRepository.init(this)
-        // Single, reused off-screen WebView for token extraction (kills renderer churn).
-        GalaWebViewPool.init(this)
-        YoutubeDlInitializer.preWarmOnIdle(this, appScope)
+        NewPipeService.ensureInitialized()
         visualizerProcessor = PcmVisualizerProcessor()
         effectsController = AudioEffectsController()
         playbackClient = PlaybackControllerClient(this)
         uiFeedback = UiFeedbackManager(this)
         bassHapticsEngine = BassHapticsEngine(this, visualizerProcessor, uiFeedback)
+        appScope.launch {
+            galaPreferStore.loadIfNeeded()
+        }
         appScope.launch {
             preferences.preferences.collect { prefs ->
                 uiFeedback.updatePreferences(prefs)

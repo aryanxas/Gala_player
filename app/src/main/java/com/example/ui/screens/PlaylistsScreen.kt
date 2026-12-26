@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -73,6 +74,10 @@ import com.example.data.local.TrackEntity
 import com.example.ui.components.GalaMotion
 import com.example.ui.components.TrackArtwork
 import com.example.ui.theme.LocalGalaAtmosphere
+import com.example.ui.theme.LocalGlassTokens
+import com.example.ui.theme.crystalGlassRow
+import com.example.ui.theme.crystalGlassSheet
+import com.example.ui.theme.withGlassShadow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,6 +99,7 @@ fun PlaylistsScreen(
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
+    val glassTokens = LocalGlassTokens.current
     val manualPlaylists = remember(userPlaylists) { userPlaylists.filter { !it.isSmart } }
 
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -112,7 +118,9 @@ fun PlaylistsScreen(
             GalaMotion.directionalTabTransition(forward = targetState)
         },
         label = "playlistsNav",
-        modifier = modifier.fillMaxSize()
+        modifier = modifier
+            .fillMaxSize()
+            .statusBarsPadding()
     ) { isDetailOpen ->
         if (isDetailOpen && openedPlaylist != null) {
             val playlistTracks = getTracksForPlaylist(openedPlaylist)
@@ -430,11 +438,10 @@ fun PlaylistsScreen(
                 if (manualPlaylists.isEmpty()) {
                     item {
                         Spacer(modifier = Modifier.height(16.dp))
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = atm.surfaceCard,
-                            border = BorderStroke(0.8.dp, atm.hairline),
-                            modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .crystalGlassSheet(glassTokens, RoundedCornerShape(24.dp))
                         ) {
                             Column(
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 34.dp),
@@ -494,16 +501,13 @@ fun PlaylistsScreen(
                     items(manualPlaylists, key = { it.id }) { pl ->
                         val list = getTracksForPlaylist(pl)
                         val coverTrack = list.firstOrNull()
-                        Surface(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateContentSize(animationSpec = GalaMotion.intSizeSpring())
-                                .clip(RoundedCornerShape(20.dp))
+                                .crystalGlassRow(glassTokens, RoundedCornerShape(20.dp))
                                 .clickable { openedPlaylistId = pl.id }
-                                .testTag("playlist_card_${pl.id}"),
-                            shape = RoundedCornerShape(20.dp),
-                            color = atm.surfaceCard,
-                            border = BorderStroke(0.8.dp, atm.hairline)
+                                .testTag("playlist_card_${pl.id}")
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
@@ -594,7 +598,7 @@ fun PlaylistsScreen(
         var desc by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            containerColor = atm.surfaceElevated,
+            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
             title = { Text("New Playlist", color = atm.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -640,7 +644,7 @@ fun PlaylistsScreen(
         var desc by remember(pl.id) { mutableStateOf(pl.description) }
         AlertDialog(
             onDismissRequest = { playlistToRename = null },
-            containerColor = atm.surfaceElevated,
+            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
             title = { Text("Rename Playlist", color = atm.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -681,7 +685,7 @@ fun PlaylistsScreen(
     playlistToDelete?.let { pl ->
         AlertDialog(
             onDismissRequest = { playlistToDelete = null },
-            containerColor = atm.surfaceElevated,
+            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
             title = { Text("Delete \"${pl.name}\"?", color = atm.textPrimary) },
             text = {
                 Text(
@@ -725,7 +729,7 @@ fun PlaylistsScreen(
         ModalBottomSheet(
             onDismissRequest = { showAddSongsSheet = false },
             sheetState = sheetState,
-            containerColor = atm.surfaceElevated,
+            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
             contentColor = atm.textPrimary
         ) {
             Column(

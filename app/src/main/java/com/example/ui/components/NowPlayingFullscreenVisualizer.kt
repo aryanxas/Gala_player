@@ -44,10 +44,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -69,8 +71,11 @@ import com.example.model.AtmosphereMode
 import com.example.model.VisualizerFrame
 import com.example.model.VisualizerSettings
 import com.example.model.VisualizerStyle
+import com.example.model.isEyePreset
 import com.example.ui.theme.LocalGalaAtmosphere
+import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.OutfitFontFamily
+import com.example.ui.theme.withGlassShadow
 import kotlinx.coroutines.delay
 
 /**
@@ -177,10 +182,32 @@ fun LandscapeFullscreenVisualizerOverlay(
     progressFraction: Float = 0.25f,
     studioAccent: Color? = null,
     studioSecondaryAccent: Color? = null,
+    isSoundCloudStream: Boolean = false,
+    onSelectVisualizerStyle: ((VisualizerStyle) -> Unit)? = null,
+    eyeLayoutModeName: String = "AUTO",
+    eyeSpinIntensityName: String = "SYNC",
+    onSelectEyeLayoutMode: ((String) -> Unit)? = null,
+    onSelectEyeSpinIntensity: ((String) -> Unit)? = null,
+    onlineThumbnailUrl: String? = null,
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
+    val glass = LocalGlassTokens.current
     val themeRipple = LocalThemeRippleController.current
+    var showOverlayControls by remember { mutableStateOf(true) }
+    var eyeLayoutMode by remember(eyeLayoutModeName) {
+        mutableStateOf(EyeLayoutMode.entries.firstOrNull { it.name == eyeLayoutModeName } ?: EyeLayoutMode.AUTO)
+    }
+    var eyeSpinIntensity by remember(eyeSpinIntensityName) {
+        mutableStateOf(EyeSpinIntensity.entries.firstOrNull { it.name == eyeSpinIntensityName } ?: EyeSpinIntensity.SYNC)
+    }
+    var controlInteractTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(showOverlayControls, controlInteractTick) {
+        if (showOverlayControls) {
+            delay(3800L)
+            showOverlayControls = false
+        }
+    }
     val discSurge = if (themeRipple?.activeOriginMode == EnergyOriginMode.NOW_PLAYING_DISC) {
         themeRipple.originEnergySurge.value
     } else 0f
@@ -216,7 +243,41 @@ fun LandscapeFullscreenVisualizerOverlay(
             .then(swipeModifier)
             .testTag("np_fullscreen_visualizer_root")
     ) {
-        // 1. Full-screen ambient radial beat aura (skipped in OLED Neon for true #000000 black background)
+        // 1. Song thumbnail glowing softly behind every fullscreen visualizer
+        val fsThumb = onlineThumbnailUrl?.takeIf { it.isNotBlank() }
+        if (fsThumb != null) {
+            coil.compose.AsyncImage(
+                model = fsThumb,
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.06f
+                        scaleY = 1.06f
+                    }
+                    .blur(radius = 8.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+            )
+        } else {
+            TrackArtwork(
+                albumId = track.albumId,
+                title = track.title,
+                cornerRadius = 0.dp,
+                fingerprint = track.fingerprint,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.06f
+                        scaleY = 1.06f
+                    }
+                    .blur(radius = 8.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = if (atm.mode == AtmosphereMode.OLED_NEON) 0.56f else 0.42f))
+        )
         if (atm.mode != AtmosphereMode.OLED_NEON) {
             Box(
                 modifier = Modifier
@@ -225,8 +286,8 @@ fun LandscapeFullscreenVisualizerOverlay(
                         Brush.radialGradient(
                             colors = listOf(
                                 atm.glowPrimary.copy(
-                                    alpha = ((0.22f + visualizerFrame.beatPulse * 0.24f) * visualizerSettings.glow)
-                                        .coerceIn(0.08f, 0.52f)
+                                    alpha = ((0.20f + visualizerFrame.beatPulse * 0.22f) * visualizerSettings.glow)
+                                        .coerceIn(0.06f, 0.46f)
                                 ),
                                 atm.glowSecondary.copy(alpha = 0.08f),
                                 Color.Transparent
@@ -240,12 +301,26 @@ fun LandscapeFullscreenVisualizerOverlay(
         // 2. Full-screen Beat Visualizer canvas filling the horizontal viewport
         val activeAccent = studioAccent ?: atm.primary
         val activeSecondary = studioSecondaryAccent ?: atm.secondary
-        val isStudioPreset = visualizerStyle == VisualizerStyle.WALL_ECG_3D ||
-            visualizerStyle == VisualizerStyle.NEON_MATRIX ||
-            visualizerStyle == VisualizerStyle.IRIS_PULSE
+        val isEye = visualizerStyle.isEyePreset()
+        val isStudioPreset = isEye ||
+            visualizerStyle == VisualizerStyle.NEON_MATRIX
 
-        when (visualizerStyle) {
-            VisualizerStyle.WALL_ECG_3D -> WallEcg3dVisualizer(
+        when {
+            isEye -> UchihaEyeVisualizer(
+                style = visualizerStyle,
+                frame = visualizerFrame,
+                isPlaying = isPlaying,
+                bpm = track.bpm,
+                settings = visualizerSettings,
+                layoutMode = eyeLayoutMode,
+                spinIntensity = eyeSpinIntensity,
+                onTapMorphOrPlay = {
+                    showOverlayControls = true
+                    controlInteractTick++
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            visualizerStyle == VisualizerStyle.NEON_MATRIX -> NeonMatrixLiquidFloorVisualizer(
                 track = track,
                 frame = visualizerFrame,
                 isPlaying = isPlaying,
@@ -253,7 +328,6 @@ fun LandscapeFullscreenVisualizerOverlay(
                 accent = activeAccent,
                 secondaryAccent = activeSecondary,
                 settings = visualizerSettings,
-                discRotation = discRotation,
                 modifier = Modifier
                     .fillMaxSize()
                     .clickable(
@@ -264,43 +338,7 @@ fun LandscapeFullscreenVisualizerOverlay(
                         feedbackTick++
                     }
             )
-            VisualizerStyle.NEON_MATRIX -> NeonMatrixLiquidFloorVisualizer(
-                track = track,
-                frame = visualizerFrame,
-                isPlaying = isPlaying,
-                progressFraction = progressFraction,
-                accent = activeAccent,
-                secondaryAccent = activeSecondary,
-                settings = visualizerSettings,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        onPlayPause()
-                        feedbackTick++
-                    }
-            )
-            VisualizerStyle.IRIS_PULSE -> IrisBeatPulseVisualizer(
-                track = track,
-                frame = visualizerFrame,
-                isPlaying = isPlaying,
-                progressFraction = progressFraction,
-                accent = activeAccent,
-                settings = visualizerSettings,
-                discRotation = discRotation,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        onPlayPause()
-                        feedbackTick++
-                    }
-            )
-            VisualizerStyle.HALO -> BeatVisualizer(
+            visualizerStyle == VisualizerStyle.HALO -> BeatVisualizer(
                 frame = visualizerFrame,
                 style = VisualizerStyle.HALO,
                 isPlaying = isPlaying,
@@ -433,38 +471,102 @@ fun LandscapeFullscreenVisualizerOverlay(
             }
         }
 
-        // 5. Minimal bottom track pill
-        Surface(
-            shape = CircleShape,
-            color = Color.Black.copy(alpha = 0.38f),
-            border = BorderStroke(0.8.dp, atm.hairline.copy(alpha = 0.5f)),
+        // 5. Auto-hiding Eye Visualizer glass pill control bar + minimal bottom track pill
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(bottom = 14.dp, start = 24.dp, end = 24.dp)
+                .padding(bottom = 12.dp, start = 16.dp, end = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+            if (isEye && onSelectVisualizerStyle != null) {
+                EyeVisualizerControlBar(
+                    visible = showOverlayControls,
+                    activeStyle = visualizerStyle,
+                    layoutMode = eyeLayoutMode,
+                    spinIntensity = eyeSpinIntensity,
+                    onSelectStyle = {
+                        controlInteractTick++
+                        onSelectVisualizerStyle(it)
+                    },
+                    onSelectLayout = {
+                        controlInteractTick++
+                        eyeLayoutMode = it
+                        onSelectEyeLayoutMode?.invoke(it.name)
+                    },
+                    onSelectSpinIntensity = {
+                        controlInteractTick++
+                        eyeSpinIntensity = it
+                        onSelectEyeSpinIntensity?.invoke(it.name)
+                    }
+                )
+            }
+            AnimatedVisibility(
+                visible = !isEye || showOverlayControls,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(260))
             ) {
-                Text(
-                    text = track.title,
-                    fontFamily = OutfitFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "· ${track.artist}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = glass.dockFill,
+                    border = BorderStroke(0.9.dp, glass.rimTopColor.copy(alpha = 0.55f)),
+                    modifier = Modifier.clickable {
+                        showOverlayControls = true
+                        controlInteractTick++
+                        onPlayPause()
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (isSoundCloudStream) {
+                            Surface(
+                                shape = RoundedCornerShape(5.dp),
+                                color = glass.soundCloudFill,
+                                border = BorderStroke(0.8.dp, glass.soundCloudBorder)
+                            ) {
+                                Text(
+                                    text = "SC",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = glass.soundCloudText,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(7.dp))
+                        }
+                        Text(
+                            text = track.title,
+                            fontFamily = OutfitFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.5.sp,
+                            color = glass.textPrimary,
+                            style = MaterialTheme.typography.bodyMedium.withGlassShadow(glass),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "· ${track.artist}",
+                            style = MaterialTheme.typography.bodySmall.withGlassShadow(glass),
+                            color = glass.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Play",
+                            tint = glass.accentCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
     }

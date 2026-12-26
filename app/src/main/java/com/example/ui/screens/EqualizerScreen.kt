@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Equalizer
@@ -75,7 +77,11 @@ import com.example.ui.components.GalaMotion
 import com.example.ui.components.GalaSlider
 import com.example.ui.components.GalaSwitch
 import com.example.ui.theme.LocalGalaAtmosphere
+import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.activeOutline
+import com.example.ui.theme.crystalGlassChrome
+import com.example.ui.theme.crystalGlassSheet
+import com.example.ui.theme.withGlassShadow
 import java.util.Locale
 
 private val ReverbOptions = listOf(
@@ -109,10 +115,15 @@ fun EqualizerScreen(
     onChangePlaybackSpeed: (Float) -> Unit,
     onSaveCustomPreset: (String) -> Unit,
     onDeletePreset: (EqPresetEntity) -> Unit,
+    onBack: (() -> Unit)? = null,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
+    if (onBack != null) {
+        BackHandler { onBack() }
+    }
     val atm = LocalGalaAtmosphere.current
+    val glassTokens = LocalGlassTokens.current
     val feedback = com.example.feedback.LocalUiFeedback.current
     var showSaveDialog by remember { mutableStateOf(false) }
     var presetsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -147,6 +158,19 @@ fun EqualizerScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (onBack != null) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("eq_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to player",
+                            tint = atm.textPrimary
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(2.dp))
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Equalizer",
@@ -201,21 +225,15 @@ fun EqualizerScreen(
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .crystalGlassSheet(glassTokens, RoundedCornerShape(18.dp))
                     .clickable {
                         feedback?.buttonTap()
                         presetsExpanded = !presetsExpanded
                     }
-                    .testTag("eq_presets_toggle_bar"),
-                shape = RoundedCornerShape(18.dp),
-                color = atm.surfaceCard,
-                border = BorderStroke(
-                    0.8.dp,
-                    if (presetsExpanded) atm.activeOutline(atm.primary.copy(alpha = 0.65f)) else atm.hairline
-                )
+                    .testTag("eq_presets_toggle_bar")
             ) {
                 Row(
                     modifier = Modifier
@@ -265,19 +283,19 @@ fun EqualizerScreen(
                 ) {
                     presets.forEach { preset ->
                         val selected = preset.id == activePresetId
-                        Surface(
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
+                                .crystalGlassChrome(
+                                    tokens = glassTokens,
+                                    shape = RoundedCornerShape(16.dp),
+                                    fill = if (selected) glassTokens.pillActiveFill else glassTokens.pillUnselectedFill,
+                                    isActive = selected,
+                                    elevation = 0.dp
+                                )
                                 .clickable {
                                     feedback?.buttonTap()
                                     onSelectPreset(preset)
-                                },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (selected) atm.primary.copy(alpha = 0.22f) else atm.surfaceCard,
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (selected) atm.activeOutline(atm.primary.copy(alpha = 0.65f)) else atm.hairline
-                            )
+                                }
                         ) {
                             Row(
                                 modifier = Modifier.padding(start = 14.dp, end = if (preset.isBuiltIn) 14.dp else 4.dp, top = 10.dp, bottom = 10.dp),
@@ -309,13 +327,11 @@ fun EqualizerScreen(
 
         // Slowed <-> Speed up (coupled tape speed & pitch)
         item {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = atm.surfaceCard,
-                border = BorderStroke(0.8.dp, atm.hairline),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize(animationSpec = GalaMotion.intSizeSpring())
+                    .crystalGlassSheet(glassTokens, RoundedCornerShape(24.dp))
             ) {
                 Column(
                     modifier = Modifier
@@ -511,13 +527,11 @@ fun EqualizerScreen(
 
         // Multi-Band Vertical Sliders Card
         item {
-            Surface(
-                shape = RoundedCornerShape(26.dp),
-                color = atm.surfaceCard,
-                border = BorderStroke(0.8.dp, atm.hairline),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize(animationSpec = GalaMotion.intSizeSpring())
+                    .crystalGlassSheet(glassTokens, RoundedCornerShape(26.dp))
             ) {
                 Column(
                     modifier = Modifier
@@ -563,13 +577,11 @@ fun EqualizerScreen(
 
         // Bass Boost & Virtualizer Card
         item {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = atm.surfaceCard,
-                border = BorderStroke(0.8.dp, atm.hairline),
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize(animationSpec = GalaMotion.intSizeSpring())
+                    .crystalGlassSheet(glassTokens, RoundedCornerShape(24.dp))
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
@@ -623,10 +635,10 @@ fun EqualizerScreen(
                         onClick = { onUpdateReverb(id) },
                         label = { Text(label, style = MaterialTheme.typography.labelLarge) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = atm.primary.copy(alpha = 0.22f),
-                            selectedLabelColor = atm.primary,
-                            containerColor = atm.surfaceCard,
-                            labelColor = atm.textSecondary
+                            selectedContainerColor = glassTokens.pillActiveFill,
+                            selectedLabelColor = glassTokens.accentCyan,
+                            containerColor = glassTokens.pillUnselectedFill,
+                            labelColor = glassTokens.textSecondary
                         )
                     )
                 }
@@ -638,7 +650,7 @@ fun EqualizerScreen(
         var presetName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showSaveDialog = false },
-            containerColor = atm.surfaceElevated,
+            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
             title = { Text("Save Custom EQ Preset", color = atm.textPrimary) },
             text = {
                 OutlinedTextField(

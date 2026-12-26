@@ -386,7 +386,7 @@ fun AppUpdateDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = atm.surfaceElevated,
+        containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val isSigMismatch = state is AppUpdateUiState.ReadyToInstall && state.signatureMismatch

@@ -14,6 +14,10 @@ import androidx.annotation.OptIn
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
+import android.graphics.drawable.BitmapDrawable
+import coil.ImageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.GalaApplication
 import com.example.R
 import com.example.data.local.EqPresetEntity
@@ -36,6 +40,7 @@ import com.example.model.SmartPlaylistRule
 import com.example.model.SortOption
 import com.example.model.VisualizerFrame
 import com.example.model.VisualizerStyle
+import com.example.online.ResolvedAudioStream
 import com.example.playback.EqHardwareState
 import com.example.ui.theme.ExtractedArtColors
 import com.example.ui.theme.LauncherIconManager
@@ -54,6 +59,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -149,6 +155,9 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         emptyList()
     )
 
+    val galaPreferStore = app.galaPreferStore
+    val galaPreferState: StateFlow<com.example.data.preferences.GalaPreferData> = galaPreferStore.state
+
     val analysisProgress: StateFlow<AnalysisProgress> = repo.analysisProgress
     val playbackSnapshot: StateFlow<PlaybackSnapshot> = playerClient.snapshot
     val visualizerFrame: StateFlow<VisualizerFrame> = app.visualizerProcessor.frames
@@ -195,11 +204,20 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     private val artColorsCache = object : LruCache<String, ExtractedArtColors>(32) {}
     private var prewarmJob: Job? = null
 
+    val tasteRepository = com.example.engine.taste.TasteRepository(app, viewModelScope)
+    val tasteFeed: StateFlow<com.example.engine.taste.TasteFeedSnapshot> = tasteRepository.feedSnapshot
+    val isTasteEnriching: StateFlow<Boolean> = tasteRepository.isEnriching
+
+    val activeOnlineStream: StateFlow<ResolvedAudioStream?> = playerClient.activeOnlineStream
+    val isPlaybackBuffering: StateFlow<Boolean> = playerClient.isBuffering
+    val videoSize: StateFlow<androidx.media3.common.VideoSize> = playerClient.videoSize
+
     val currentTrack: StateFlow<TrackEntity?> = combine(
         playbackSnapshot.map { it.currentTrackFingerprint }.distinctUntilChanged(),
         allTracks,
         preferences.map { it.lastPlayedFingerprint }.distinctUntilChanged()
     ) { currentFp, tracks, lastFp ->
+        if (currentFp != null && currentFp.startsWith("online:")) return@combine null
         val fp = currentFp ?: lastFp
         tracks.firstOrNull { it.fingerprint == fp } ?: tracks.firstOrNull()
     }
@@ -266,12 +284,43 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         playerClient.connect()
-        // Sync dynamic artwork + Palette off the main thread with caching and next-track pre-warming
+        // Sync dynamic artwork + Palette off the main thread for BOTH local tracks and online thumbnails
         viewModelScope.launch {
             var lastKey: String? = null
-            combine(currentTrack, customTrackArtPaths) { track, customArts ->
-                track to track?.let { customArts[it.fingerprint] }
-            }.collectLatest { (track, customArtPath) ->
+            val imageLoader = ImageLoader(app)
+            combine(currentTrack, customTrackArtPaths, activeOnlineStream) { track, customArts, onlineStream ->
+                Triple(track, track?.let { customArts[it.fingerprint] }, onlineStream)
+            }.collectLatest { (track, customArtPath, onlineStream) ->
+                val onlineThumb = onlineStream?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                if (onlineThumb != null) {
+                    val key = "online|$onlineThumb"
+                    if (key == lastKey) return@collectLatest
+                    lastKey = key
+                    val cached = artColorsCache.get(key)
+                    if (cached != null && cached.hasArt) {
+                        _extractedArtColors.value = cached
+                        return@collectLatest
+                    }
+                    val bitmap = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val req = ImageRequest.Builder(app)
+                                .data(onlineThumb)
+                                .allowHardware(false)
+                                .size(192)
+                                .build()
+                            val result = imageLoader.execute(req)
+                            (result as? SuccessResult)?.drawable?.let { dr ->
+                                (dr as? BitmapDrawable)?.bitmap
+                            }
+                        }.getOrNull()
+                    }
+                    _currentArtBitmap.value = bitmap
+                    val colors = withContext(Dispatchers.Default) {
+                        extractArtColors(bitmap)
+                    }.also { if (it.hasArt) artColorsCache.put(key, it) }
+                    _extractedArtColors.value = colors
+                    return@collectLatest
+                }
                 if (track == null) {
                     _currentArtBitmap.value = null
                     _extractedArtColors.value = ExtractedArtColors()
@@ -321,6 +370,109 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
                 .collect { speed ->
                     playerClient.setPlaybackSpeedAndPitch(speed)
                 }
+        }
+        // Refresh cached Taste Engine snapshot only on meaningful library/preference updates
+        viewModelScope.launch {
+            combine(
+                allTracks,
+                preferences.map { it.tastePrefs }.distinctUntilChanged(),
+                preferences.map { it.offlineMode }.distinctUntilChanged()
+            ) { tracks, tastePrefs, offline ->
+                Triple(tracks, tastePrefs, offline)
+            }.collect { (tracks, tastePrefs, offline) ->
+                tasteRepository.refreshForLibraryAndPrefs(tracks, tastePrefs, offline)
+            }
+        }
+        // Silently sync playlists + compact track refs into hidden `.galaprefer` file (5 MB cap)
+        viewModelScope.launch {
+            galaPreferStore.loadIfNeeded()
+            val saved = galaPreferStore.state.value
+            if (saved.playlists.isNotEmpty() && repo.allPlaylists.firstOrNull().isNullOrEmpty()) {
+                saved.playlists.forEach { pl ->
+                    if (pl.name.isNotBlank()) {
+                        repo.createPlaylist(pl.name, pl.description)
+                    }
+                }
+            }
+            combine(allPlaylists, allPlaylistCrossRefs, allTracks) { playlists, refs, tracks ->
+                val byFp = tracks.associateBy { it.fingerprint }
+                playlists.filterNot { it.isSmart }.map { pl ->
+                    val plRefs = refs
+                        .filter { it.playlistId == pl.id }
+                        .sortedBy { it.position }
+                        .mapNotNull { ref ->
+                            val tr = byFp[ref.trackFingerprint]
+                            com.example.data.preferences.GalaPreferTrackRef(
+                                id = ref.trackFingerprint,
+                                uri = tr?.contentUri.orEmpty(),
+                                title = tr?.title.orEmpty(),
+                                artist = tr?.artist.orEmpty(),
+                                sourceType = "local"
+                            )
+                        }
+                    com.example.data.preferences.GalaPreferPlaylist(
+                        id = pl.id,
+                        name = pl.name,
+                        description = pl.description,
+                        createdAtMs = pl.createdAtMs,
+                        tracks = plRefs
+                    )
+                }
+            }.distinctUntilChanged().collect { compactPlaylists ->
+                if (galaPreferStore.state.value.isLoaded && !galaPreferStore.state.value.isNewUser) {
+                    galaPreferStore.syncPlaylists(compactPlaylists)
+                }
+            }
+        }
+        // Track playback progress for automatic >=75% completion detection (local + SoundCloud)
+        viewModelScope.launch {
+            playbackSnapshot.collect { snap ->
+                if (snap.isPlaying && snap.durationMs > 5_000L) {
+                    tasteRepository.onPlaybackProgress(
+                        positionMs = snap.positionMs,
+                        durationMs = snap.durationMs,
+                        prefs = preferences.value.tastePrefs
+                    )
+                }
+            }
+        }
+    }
+
+    fun completeOnboarding(selectedGenres: List<String>) {
+        viewModelScope.launch {
+            galaPreferStore.completeOnboarding(selectedGenres)
+            if (selectedGenres.isNotEmpty()) {
+                prefsRepo.setTasteColdStartSeeds(selectedGenres.toSet())
+            }
+        }
+    }
+
+    fun skipOnboarding() {
+        viewModelScope.launch {
+            galaPreferStore.completeOnboarding(emptyList())
+        }
+    }
+
+    fun deleteHistoryAndResetFresh(onDone: () -> Unit = {}) {
+        viewModelScope.launch {
+            clearOnlineStream()
+            galaPreferStore.deleteAndReset()
+            prefsRepo.clearTasteColdStartSeeds()
+            prefsRepo.setLastPlayedFingerprint("")
+            onDone()
+        }
+    }
+
+    fun recordLocalTrackCompletedHalf(track: TrackEntity) {
+        viewModelScope.launch {
+            galaPreferStore.recordPlayPreference(
+                trackId = track.fingerprint,
+                genre = track.moodTag.displayName,
+                artist = track.artist,
+                mood = track.mood,
+                bpm = track.bpm,
+                weightDelta = 1.6f
+            )
         }
     }
 
@@ -452,8 +604,31 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Playback Controls ---
-    fun playTrackFromList(track: TrackEntity, list: List<TrackEntity>) {
+    fun playTrackFromList(
+        track: TrackEntity,
+        list: List<TrackEntity>,
+        sourceContext: com.example.engine.taste.TasteSourceContext = com.example.engine.taste.TasteSourceContext.LIBRARY
+    ) {
         val idx = list.indexOfFirst { it.fingerprint == track.fingerprint }.coerceAtLeast(0)
+        tasteRepository.onTrackStarted(
+            trackKey = track.fingerprint,
+            title = track.title,
+            artist = track.artist,
+            durationMs = track.durationMs,
+            sourceType = "local",
+            context = sourceContext,
+            prefs = preferences.value.tastePrefs
+        )
+        viewModelScope.launch {
+            galaPreferStore.recordPlayPreference(
+                trackId = track.fingerprint,
+                genre = track.moodTag.displayName,
+                artist = track.artist,
+                mood = track.mood,
+                bpm = track.bpm,
+                weightDelta = 1.0f
+            )
+        }
         playerClient.playQueue(list, idx)
     }
 
@@ -463,7 +638,54 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
             emitToast("No matching tracks analyzed yet for ${mix.title}")
             return
         }
+        tracks.firstOrNull()?.let { first ->
+            tasteRepository.onTrackStarted(
+                trackKey = first.fingerprint,
+                title = first.title,
+                artist = first.artist,
+                durationMs = first.durationMs,
+                sourceType = "local",
+                context = com.example.engine.taste.TasteSourceContext.MIX,
+                prefs = preferences.value.tastePrefs
+            )
+        }
         playerClient.playQueue(tracks, 0)
+    }
+
+    fun playTasteShelf(shelf: com.example.engine.taste.TasteMixShelf) {
+        if (shelf.tracks.isEmpty()) return
+        val first = shelf.tracks.first()
+        tasteRepository.onTrackStarted(
+            trackKey = first.fingerprint,
+            title = first.title,
+            artist = first.artist,
+            durationMs = first.durationMs,
+            sourceType = "local",
+            context = com.example.engine.taste.TasteSourceContext.MIX,
+            prefs = preferences.value.tastePrefs
+        )
+        playerClient.playQueue(shelf.tracks, 0)
+    }
+
+    fun playUpNextRadio(seedTrack: TrackEntity) {
+        val tracks = allTracks.value
+        val radioQueue = tasteRepository.buildUpNextRadio(seedTrack, tracks, preferences.value.tastePrefs)
+        tasteRepository.onTrackStarted(
+            trackKey = seedTrack.fingerprint,
+            title = seedTrack.title,
+            artist = seedTrack.artist,
+            durationMs = seedTrack.durationMs,
+            sourceType = "local",
+            context = com.example.engine.taste.TasteSourceContext.RADIO,
+            prefs = preferences.value.tastePrefs
+        )
+        playerClient.playQueue(radioQueue, 0)
+        emitToast("Up Next Radio · ${radioQueue.size} tracks")
+    }
+
+    fun markTrackNotInterested(track: TrackEntity) {
+        tasteRepository.markNotInterested(track)
+        emitToast("Showing less of \"${track.title}\"")
     }
 
     fun tracksForSmartMix(mix: SmartMixDescriptor): List<TrackEntity> {
@@ -489,7 +711,71 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun playOnlineStream(
+        stream: ResolvedAudioStream,
+        seekPositionMs: Long = 0L,
+        isRetry: Boolean = false
+    ) {
+        if (!isRetry) {
+            tasteRepository.onTrackStarted(
+                trackKey = "sc:${stream.sourcePageUrl.ifBlank { stream.title }}",
+                title = stream.title,
+                artist = stream.artist,
+                durationMs = stream.durationSeconds * 1000L,
+                sourceType = "soundcloud",
+                context = com.example.engine.taste.TasteSourceContext.SOUNDCLOUD,
+                genreTag = stream.genre.ifBlank { null },
+                prefs = preferences.value.tastePrefs
+            )
+        }
+        playerClient.playOnlineStream(stream, seekPositionMs = seekPositionMs, isRetry = isRetry)
+    }
+
+    fun clearOnlineStream() {
+        playerClient.clearOnlineStream()
+    }
+
+    fun attachVideoTextureView(textureView: android.view.TextureView?) {
+        playerClient.attachVideoTextureView(textureView)
+    }
+
+    fun clearVideoTextureView(textureView: android.view.TextureView?) {
+        playerClient.clearVideoTextureView(textureView)
+    }
+
+    fun setOnOnlineTrackEnded(callback: (() -> Unit)?) {
+        playerClient.onOnlineTrackEnded = callback
+    }
+
+    fun setOnOnlineStreamAuthExpired(callback: ((ResolvedAudioStream, Long) -> Unit)?) {
+        playerClient.onOnlineStreamAuthExpired = callback
+    }
+
+    fun setOnExternalPlayPause(callback: ((Boolean) -> Unit)?) {
+        playerClient.onExternalPlayPause = callback
+    }
+
+    fun setOnExternalSeekTo(callback: ((Long) -> Unit)?) {
+        playerClient.onExternalSeekTo = callback
+    }
+
+    fun updateExternalPlaybackState(isPlaying: Boolean, isBuffering: Boolean) {
+        playerClient.updateExternalPlaybackState(isPlaying, isBuffering)
+    }
+
+    fun updateExternalProgress(positionMs: Long) {
+        playerClient.updateExternalProgress(positionMs)
+    }
+
+    fun updateExternalDuration(durationMs: Long) {
+        playerClient.updateExternalDuration(durationMs)
+    }
+
     fun togglePlayPause() {
+        if (activeOnlineStream.value != null) {
+            playerClient.togglePlayPause()
+            return
+        }
         val snap = playbackSnapshot.value
         if (snap.queueFingerprints.isEmpty()) {
             currentTrack.value?.let { track ->
@@ -502,6 +788,7 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun seekTo(ms: Long) = playerClient.seekTo(ms)
     fun skipNext() {
+        tasteRepository.onManualSkipOrNext(preferences.value.tastePrefs)
         val snap = playbackSnapshot.value
         val tracks = allTracks.value
         if (snap.queueFingerprints.isEmpty() && tracks.isNotEmpty()) {
@@ -551,14 +838,18 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     fun clearPlaybackError() = playerClient.clearError()
 
     fun toggleFavorite(track: TrackEntity) {
+        val nextFav = !track.isFavorite
         viewModelScope.launch {
-            repo.setFavorite(track.fingerprint, !track.isFavorite)
+            repo.setFavorite(track.fingerprint, nextFav)
+            tasteRepository.recordLike(track, nextFav)
+            galaPreferStore.setTrackLiked(track.fingerprint, nextFav)
         }
     }
 
     fun hideTrack(track: TrackEntity) {
         viewModelScope.launch {
             prefsRepo.hideTrack(track.fingerprint)
+            galaPreferStore.setTrackHidden(track.fingerprint, true)
             // Remove hidden track from active queue if currently queued
             val snap = playbackSnapshot.value
             val matchingIndex = snap.queueFingerprints.indexOf(track.fingerprint)
@@ -574,6 +865,7 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     fun unhideTrack(fingerprint: String) {
         viewModelScope.launch {
             prefsRepo.unhideTrack(fingerprint)
+            galaPreferStore.setTrackHidden(fingerprint, false)
         }
     }
 
@@ -714,6 +1006,7 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     fun addTrackToPlaylist(playlistId: String, track: TrackEntity) {
         viewModelScope.launch {
             repo.addTrackToPlaylist(playlistId, track.fingerprint)
+            tasteRepository.recordPlaylistAdd(track)
             emitToast("Added to playlist")
         }
     }
@@ -954,6 +1247,162 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setSwipeToChangeEnabled(enabled) }
     }
 
+    fun setUiScalePreset(preset: com.example.data.preferences.UiScalePreset) {
+        viewModelScope.launch { prefsRepo.setUiScalePreset(preset) }
+    }
+
+    // --- Customizable Font Selector controls ---
+    val customFontStore = com.example.ui.theme.CustomFontStore(app)
+    val customFonts: StateFlow<List<com.example.ui.theme.CustomFontEntry>> = customFontStore.fonts
+
+    fun setSelectedFontId(fontId: String) {
+        viewModelScope.launch { prefsRepo.setSelectedFontId(fontId) }
+    }
+
+    fun setFontScope(scope: com.example.ui.theme.FontScope) {
+        viewModelScope.launch { prefsRepo.setFontScope(scope) }
+    }
+
+    fun resetFontToDefault() {
+        viewModelScope.launch {
+            prefsRepo.setSelectedFontId(com.example.ui.theme.BuiltInFontPreset.SYSTEM_DEFAULT.id)
+            prefsRepo.setFontScope(com.example.ui.theme.FontScope.WHOLE_APP)
+            _toastMessage.emit("Font reset to System Default")
+        }
+    }
+
+    fun importCustomFont(
+        uri: Uri,
+        displayName: String,
+        originalFileName: String?,
+        onImported: (com.example.ui.theme.CustomFontEntry) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = customFontStore.importFont(uri, displayName, originalFileName)
+            result.onSuccess { entry ->
+                _toastMessage.emit("Imported \"${entry.displayName}\"")
+                onImported(entry)
+            }.onFailure { err ->
+                _toastMessage.emit(err.message ?: "Failed to import font")
+            }
+        }
+    }
+
+    fun deleteCustomFont(entry: com.example.ui.theme.CustomFontEntry) {
+        viewModelScope.launch {
+            val wasSelected = preferences.value.selectedFontId == entry.selectionId
+            customFontStore.deleteFont(entry.id)
+            if (wasSelected) {
+                prefsRepo.setSelectedFontId(com.example.ui.theme.BuiltInFontPreset.SYSTEM_DEFAULT.id)
+            }
+            _toastMessage.emit("Removed \"${entry.displayName}\"")
+        }
+    }
+
+    // --- Crystal Glass Glassmorphism Studio controls ---
+    fun setGlassPreset(preset: com.example.ui.theme.GlassPreset) {
+        viewModelScope.launch { prefsRepo.setGlassPreset(preset) }
+    }
+
+    fun setGlassSurfaceAlpha(alpha: Float) {
+        viewModelScope.launch { prefsRepo.setGlassSurfaceAlpha(alpha) }
+    }
+
+    fun setGlassBlurRadius(blurDp: Float) {
+        viewModelScope.launch { prefsRepo.setGlassBlurRadius(blurDp) }
+    }
+
+    fun setGlassWallpaperDim(dimAlpha: Float) {
+        viewModelScope.launch { prefsRepo.setGlassWallpaperDim(dimAlpha) }
+    }
+
+    fun setGlassRimIntensity(intensity: Float) {
+        viewModelScope.launch { prefsRepo.setGlassRimIntensity(intensity) }
+    }
+
+    fun setGlassAntiBandingGrain(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setGlassAntiBandingGrain(enabled) }
+    }
+
+    fun setGlassDynamicCoverAccent(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setGlassDynamicCoverAccent(enabled) }
+    }
+
+    fun setGlassAutoReduceBlur(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setGlassAutoReduceBlur(enabled) }
+    }
+
+    // --- Gala Taste Engine Preferences ---
+    fun setTasteOnlineEnrichment(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setTasteOnlineEnrichment(enabled) }
+    }
+
+    fun setTasteIncludeSoundCloud(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setTasteIncludeSoundCloud(enabled) }
+    }
+
+    fun setTasteHistoryPaused(paused: Boolean) {
+        viewModelScope.launch { prefsRepo.setTasteHistoryPaused(paused) }
+    }
+
+    fun setTasteDiscoveryBalance(balance: Float) {
+        viewModelScope.launch { prefsRepo.setTasteDiscoveryBalance(balance) }
+    }
+
+    fun toggleTasteColdStartSeed(vibe: String) {
+        viewModelScope.launch { prefsRepo.toggleTasteColdStartSeed(vibe) }
+    }
+
+    fun enrichTasteMetadataNow() {
+        val prefs = preferences.value
+        if (prefs.offlineMode) {
+            emitToast("Disable Offline Mode to enrich tags online")
+            return
+        }
+        tasteRepository.enrichNow(allTracks.value, prefs.tastePrefs, isOfflineMode = false)
+        emitToast("Enriching genre metadata in background...")
+    }
+
+    fun clearTasteHistory() {
+        tasteRepository.clearHistory()
+        emitToast("Listening history cleared")
+    }
+
+    fun resetTasteProfile() {
+        viewModelScope.launch { prefsRepo.clearTasteColdStartSeeds() }
+        tasteRepository.resetTasteProfile()
+        emitToast("Taste profile reset")
+    }
+
+    fun importCustomWallpaper(uri: Uri) {
+        viewModelScope.launch {
+            com.example.ui.theme.GalaWallpaperStore.saveFromUri(app, uri)
+                .onSuccess { savedPath ->
+                    prefsRepo.setGlassWallpaperPath(savedPath)
+                    _toastMessage.emit("Custom wallpaper applied")
+                }
+                .onFailure { err ->
+                    _toastMessage.emit(err.message ?: "Failed to load wallpaper")
+                }
+        }
+    }
+
+    fun resetCustomWallpaper() {
+        viewModelScope.launch {
+            com.example.ui.theme.GalaWallpaperStore.clear(app)
+            prefsRepo.setGlassWallpaperPath(null)
+            _toastMessage.emit("Wallpaper reset to dark ambient gradient")
+        }
+    }
+
+    fun resetGlassDefaults() {
+        viewModelScope.launch {
+            com.example.ui.theme.GalaWallpaperStore.clear(app)
+            prefsRepo.resetGlassPreferences()
+            _toastMessage.emit("Glassmorphism reset to Balanced Glass")
+        }
+    }
+
     // --- Sound & Haptics Studio controls ---
     fun setSoundEffectsEnabled(enabled: Boolean) {
         if (enabled) app.uiFeedback.confirmSoundMasterOn()
@@ -1101,6 +1550,14 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setVisualizerStyle(style: VisualizerStyle) {
         viewModelScope.launch { prefsRepo.setVisualizerStyle(style) }
+    }
+
+    fun setEyeLayoutMode(mode: String) {
+        viewModelScope.launch { prefsRepo.setEyeLayoutMode(mode) }
+    }
+
+    fun setEyeSpinIntensity(intensity: String) {
+        viewModelScope.launch { prefsRepo.setEyeSpinIntensity(intensity) }
     }
 
     fun setVisualizerSensitivity(value: Float) {

@@ -1,7 +1,7 @@
 package com.example.ui.theme
 
 import android.graphics.Bitmap
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,7 +11,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -84,7 +88,7 @@ fun extractArtColors(bitmap: Bitmap?): ExtractedArtColors {
         }
         val palette = Palette.from(softwareBitmap)
             .maximumColorCount(24)
-            .resizeBitmapArea(128 * 128)
+            .resizeBitmapArea(96 * 96)
             .generate()
         val vibrant = palette.vibrantSwatch?.rgb
             ?: palette.lightVibrantSwatch?.rgb
@@ -267,72 +271,122 @@ val GalaAtmosphereColors.trackBackground: Color
 fun GalaAtmosphereColors.activeOutline(color: Color = primary.copy(alpha = 0.55f)): Color =
     if (isBorderless) Color.Transparent else color
 
+private val UnifiedThemeEasing = CubicBezierEasing(0.26f, 0.0f, 0.14f, 1.0f)
+
+private fun lerpAtmosphere(
+    from: GalaAtmosphereColors,
+    to: GalaAtmosphereColors,
+    fraction: Float
+): GalaAtmosphereColors {
+    val t = fraction.coerceIn(0f, 1f)
+    if (t <= 0.0005f) return from.copy(mode = to.mode)
+    if (t >= 0.9995f) return to
+    return to.copy(
+        backgroundBase = lerp(from.backgroundBase, to.backgroundBase, t),
+        backgroundTop = lerp(from.backgroundTop, to.backgroundTop, t),
+        surfaceCard = lerp(from.surfaceCard, to.surfaceCard, t),
+        surfaceElevated = lerp(from.surfaceElevated, to.surfaceElevated, t),
+        hairline = lerp(from.hairline, to.hairline, t),
+        primary = lerp(from.primary, to.primary, t),
+        secondary = lerp(from.secondary, to.secondary, t),
+        glowPrimary = lerp(from.glowPrimary, to.glowPrimary, t),
+        glowSecondary = lerp(from.glowSecondary, to.glowSecondary, t),
+        onPrimary = lerp(from.onPrimary, to.onPrimary, t)
+    )
+}
+
 @Composable
 fun GalaTheme(
     mode: AtmosphereMode,
     dynamicArtEnabled: Boolean,
     artColors: ExtractedArtColors,
     overrideAtmosphere: GalaAtmosphereColors? = null,
+    typography: androidx.compose.material3.Typography = GalaTypography,
+    glassConfig: GlassConfig = GlassConfig(),
     content: @Composable () -> Unit
 ) {
-    val target = overrideAtmosphere ?: computeTargetAtmosphere(mode, dynamicArtEnabled, artColors)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val target = remember(mode, dynamicArtEnabled, artColors, overrideAtmosphere) {
+        overrideAtmosphere ?: computeTargetAtmosphere(mode, dynamicArtEnabled, artColors)
+    }
 
-    val spec = tween<Color>(
-        durationMillis = 1_150,
-        easing = CubicBezierEasing(0.32f, 0.0f, 0.22f, 1.0f)
-    )
-    val bgBase by animateColorAsState(target.backgroundBase, spec, label = "bgBase")
-    val bgTop by animateColorAsState(target.backgroundTop, spec, label = "bgTop")
-    val surfaceCard by animateColorAsState(target.surfaceCard, spec, label = "surfaceCard")
-    val surfaceElevated by animateColorAsState(target.surfaceElevated, spec, label = "surfaceElevated")
-    val hairline by animateColorAsState(target.hairline, spec, label = "hairline")
-    val primary by animateColorAsState(target.primary, spec, label = "primary")
-    val secondary by animateColorAsState(target.secondary, spec, label = "secondary")
-    val glowPrimary by animateColorAsState(target.glowPrimary, spec, label = "glowPrimary")
-    val glowSecondary by animateColorAsState(target.glowSecondary, spec, label = "glowSecondary")
-    val onPrimary by animateColorAsState(target.onPrimary, spec, label = "onPrimary")
+    // Single unified transition clock driving every theme token in lockstep (replaces 10 animateColorAsState clocks).
+    val transitionProgress = remember { Animatable(1f) }
+    var fromAtm by remember { mutableStateOf(target) }
+    var toAtm by remember { mutableStateOf(target) }
 
-    val animated = target.copy(
-        backgroundBase = bgBase,
-        backgroundTop = bgTop,
-        surfaceCard = surfaceCard,
-        surfaceElevated = surfaceElevated,
-        hairline = hairline,
-        primary = primary,
-        secondary = secondary,
-        glowPrimary = glowPrimary,
-        glowSecondary = glowSecondary,
-        onPrimary = onPrimary
-    )
+    LaunchedEffect(target) {
+        if (target == toAtm) return@LaunchedEffect
+        val currentSnapshot = lerpAtmosphere(fromAtm, toAtm, transitionProgress.value)
+        fromAtm = currentSnapshot
+        toAtm = target
+        transitionProgress.snapTo(0f)
+        transitionProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = 940,
+                easing = UnifiedThemeEasing
+            )
+        )
+    }
 
-    val colorScheme = darkColorScheme(
-        primary = primary,
-        onPrimary = onPrimary,
-        primaryContainer = lerp(surfaceElevated, primary, 0.20f),
-        onPrimaryContainer = target.textPrimary,
-        secondary = secondary,
-        onSecondary = contrastInkFor(secondary),
-        secondaryContainer = lerp(surfaceElevated, secondary, 0.18f),
-        onSecondaryContainer = target.textPrimary,
-        background = bgBase,
-        onBackground = target.textPrimary,
-        surface = bgBase,
-        onSurface = target.textPrimary,
-        surfaceVariant = surfaceCard,
-        onSurfaceVariant = target.textSecondary,
-        surfaceContainerLowest = bgBase,
-        surfaceContainerLow = surfaceCard,
-        surfaceContainer = surfaceCard,
-        surfaceContainerHigh = surfaceElevated,
-        surfaceContainerHighest = lerp(surfaceElevated, Color.White, 0.06f),
-        outline = hairline,
-        outlineVariant = hairline.copy(alpha = hairline.alpha * 0.6f)
-    )
+    val p = transitionProgress.value
+    val animated = remember(fromAtm, toAtm, p) {
+        lerpAtmosphere(fromAtm, toAtm, p)
+    }
 
-    CompositionLocalProvider(LocalGalaAtmosphere provides animated) {
+    val powerSaveMode = remember(context, glassConfig.autoReduceBlur) {
+        isDevicePowerSaveMode(context)
+    }
+    // Quantize accent updates during mid-flight transitions to avoid redundant GlassTokens churn.
+    val steppedTokenAccent = remember(fromAtm.primary, toAtm.primary, (p * 16f).toInt()) {
+        val q = if (p >= 0.995f) 1f else ((p * 16f).toInt() / 16f)
+        lerp(fromAtm.primary, toAtm.primary, q)
+    }
+    val glassTokens = remember(glassConfig, steppedTokenAccent, powerSaveMode) {
+        computeGlassTokens(
+            config = glassConfig,
+            accentColor = steppedTokenAccent,
+            isApiBlurCapable = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S,
+            isPowerSaveMode = powerSaveMode
+        )
+    }
+
+    val effectivePrimary = if (glassConfig.dynamicCoverAccent) animated.primary else glassTokens.accentCyan
+    val colorScheme = remember(animated, effectivePrimary) {
+        darkColorScheme(
+            primary = effectivePrimary,
+            onPrimary = animated.onPrimary,
+            primaryContainer = lerp(animated.surfaceElevated, animated.primary, 0.20f),
+            onPrimaryContainer = animated.textPrimary,
+            secondary = animated.secondary,
+            onSecondary = contrastInkFor(animated.secondary),
+            secondaryContainer = lerp(animated.surfaceElevated, animated.secondary, 0.18f),
+            onSecondaryContainer = animated.textPrimary,
+            background = animated.backgroundBase,
+            onBackground = animated.textPrimary,
+            surface = animated.backgroundBase,
+            onSurface = animated.textPrimary,
+            surfaceVariant = animated.surfaceCard,
+            onSurfaceVariant = animated.textSecondary,
+            surfaceContainerLowest = animated.backgroundBase,
+            surfaceContainerLow = animated.surfaceCard,
+            surfaceContainer = animated.surfaceCard,
+            surfaceContainerHigh = animated.surfaceElevated,
+            surfaceContainerHighest = lerp(animated.surfaceElevated, Color.White, 0.06f),
+            outline = animated.hairline,
+            outlineVariant = animated.hairline.copy(alpha = animated.hairline.alpha * 0.6f)
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalGalaAtmosphere provides animated,
+        LocalGlassConfig provides glassConfig,
+        LocalGlassTokens provides glassTokens
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = GalaTypography,
+            typography = typography,
             shapes = GalaShapes,
             content = content
         )

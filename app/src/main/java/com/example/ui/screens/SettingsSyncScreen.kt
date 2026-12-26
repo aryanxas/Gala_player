@@ -30,8 +30,7 @@ import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.FileDownload
-import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Palette
@@ -71,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TrackEntity
 import com.example.data.preferences.GalaPreferences
+import com.example.data.preferences.UiScalePreset
 import com.example.model.AtmosphereMode
 import com.example.model.VisualizerStyle
 import com.example.ui.components.GalaMotion
@@ -89,6 +89,12 @@ fun SettingsSyncScreen(
     preferences: GalaPreferences,
     trackCount: Int,
     onSelectAtmosphere: (AtmosphereMode) -> Unit,
+    onSelectUiScale: (UiScalePreset) -> Unit = {},
+    activeFontLabel: String = "System Default",
+    activeFontScopeLabel: String = "Whole App",
+    onOpenFonts: () -> Unit = {},
+    activeGlassLabel: String = "Balanced Glass · 18% · 16px",
+    onOpenGlassStudio: () -> Unit = {},
     onToggleDynamicArt: (Boolean) -> Unit,
     onToggleSwipeToChange: (Boolean) -> Unit = {},
     onToggleOfflineMode: (Boolean) -> Unit,
@@ -97,6 +103,7 @@ fun SettingsSyncScreen(
     onScanDevice: () -> Unit,
     onImportFiles: () -> Unit,
     onReanalyzeAll: () -> Unit,
+    onDeleteHistoryAndReset: () -> Unit = {},
     updateState: AppUpdateUiState = AppUpdateUiState.Idle,
     onCheckUpdates: () -> Unit = {},
     onOpenAvailableUpdate: () -> Unit = {},
@@ -128,9 +135,6 @@ fun SettingsSyncScreen(
     onRemoveProtocol69Photo: (String) -> Unit = {},
     onClearProtocol69Photos: () -> Unit = {},
     onShuffleNextProtocol69: () -> Unit = {},
-    isYouTubeSignedIn: Boolean = false,
-    onSignInToYouTube: () -> Unit = {},
-    onSignOutYouTube: () -> Unit = {},
     onBack: (() -> Unit)? = null,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -139,9 +143,11 @@ fun SettingsSyncScreen(
         BackHandler { onBack() }
     }
     val atm = LocalGalaAtmosphere.current
+    val glassTokens = com.example.ui.theme.LocalGlassTokens.current
     val feedback = com.example.feedback.LocalUiFeedback.current
     var activeHelpTopic by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showHiddenTracksDialog by remember { mutableStateOf(false) }
+    var showDeleteHistoryDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -173,7 +179,7 @@ fun SettingsSyncScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        "Studio & Sync",
+                        "Studio",
                         style = MaterialTheme.typography.displaySmall,
                         fontWeight = FontWeight.Bold,
                         color = atm.textPrimary
@@ -194,6 +200,163 @@ fun SettingsSyncScreen(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Reset", color = atm.primary, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        // UI Density / Scale selector (Compact 85%, Balanced 92%, Default 100%, Large 110%)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "UI Density / Scale",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = atm.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${preferences.uiScalePreset.label} · ${preferences.uiScalePreset.percentLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = atm.primary
+                    )
+                }
+                Text(
+                    text = "Clamps oversized system Display/Font zoom so songs and Speed dial stay sleek on every phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = atm.textSecondary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    UiScalePreset.entries.forEach { preset ->
+                        val selected = preferences.uiScalePreset == preset
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) atm.primary else Color.White.copy(alpha = 0.08f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    feedback?.tabSwitch()
+                                    onSelectUiScale(preset)
+                                }
+                                .testTag("ui_scale_${preset.name.lowercase()}")
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) Color(0xFF04080C) else atm.textPrimary,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = preset.percentLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) Color(0xFF04080C).copy(alpha = 0.78f) else atm.textTertiary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Appearance > Glassmorphism Studio entry row
+        item {
+            val glassTokens = com.example.ui.theme.LocalGlassTokens.current
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(glassTokens.sheetFill, RoundedCornerShape(14.dp))
+                    .background(glassTokens.sheenBrush(), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        feedback?.buttonTap()
+                        onOpenGlassStudio()
+                    }
+                    .testTag("settings_open_glass_button")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Appearance · Glassmorphism",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = glassTokens.textPrimary
+                        )
+                        Text(
+                            text = activeGlassLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glassTokens.accentCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "Studio ›",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = glassTokens.textSecondary
+                    )
+                }
+            }
+        }
+
+        // Appearance > Fonts entry row
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = glassTokens.sheetFill,
+                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, glassTokens.rimTopColor.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        feedback?.buttonTap()
+                        onOpenFonts()
+                    }
+                    .testTag("settings_open_fonts_button")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Appearance · Fonts",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = atm.textPrimary
+                        )
+                        Text(
+                            text = "$activeFontLabel · $activeFontScopeLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = atm.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "Preview ›",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = atm.textSecondary
+                    )
                 }
             }
         }
@@ -439,8 +602,8 @@ fun SettingsSyncScreen(
             }
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = atm.surfaceCard,
-                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
+                color = glassTokens.sheetFill,
+                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, glassTokens.rimTopColor.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize(animationSpec = GalaMotion.intSizeSpring())
@@ -585,8 +748,8 @@ fun SettingsSyncScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = atm.surfaceCard,
-                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
+                color = glassTokens.sheetFill,
+                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, glassTokens.rimTopColor.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize(animationSpec = GalaMotion.intSizeSpring())
@@ -632,8 +795,8 @@ fun SettingsSyncScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = atm.surfaceCard,
-                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
+                color = glassTokens.sheetFill,
+                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, glassTokens.rimTopColor.copy(alpha = 0.55f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -649,7 +812,7 @@ fun SettingsSyncScreen(
                             testTag = "help_local_library",
                             onClick = {
                                 activeHelpTopic = "Local Library" to
-                                    "Pull down on Home or Library to spin the vinyl disc and scan device storage, or add audio files directly without broad storage permissions. Offline Mode pauses online browser browsing, YouTube search, and automatic update checks."
+                                    "Pull down on Home or Library to spin the vinyl disc and scan device storage, or add audio files directly without broad storage permissions. Offline Mode pauses online music search/streaming and automatic update checks."
                             }
                         )
                     }
@@ -690,85 +853,63 @@ fun SettingsSyncScreen(
             }
         }
 
-        // YouTube Playback Account Fallback Card
+        // Search History & Fresh Reset Card
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = atm.surfaceCard,
-                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, atm.hairline),
+                color = glassTokens.sheetFill,
+                border = if (atm.isBorderless) null else BorderStroke(0.8.dp, glassTokens.rimTopColor.copy(alpha = 0.55f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Icon(
+                            Icons.Rounded.DeleteSweep,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            "YouTube Playback",
+                            "Search History & Data",
                             style = MaterialTheme.typography.titleLarge,
                             color = atm.textPrimary,
                             modifier = Modifier.weight(1f)
                         )
                         HelpInfoButton(
-                            contentDescription = "About YouTube Playback",
-                            testTag = "help_youtube_playback",
+                            contentDescription = "About Search History & Data",
+                            testTag = "help_delete_history_reset",
                             onClick = {
-                                activeHelpTopic = "YouTube Playback" to
-                                    "Public songs play without signing in. If YouTube returns LOGIN_REQUIRED on a track, you can optionally sign in here to store encrypted .youtube.com cookies on this device and clear them anytime."
+                                activeHelpTopic = "Search History & Data" to
+                                    "Deletes your search history, listening history, and the hidden .galaprefer preference file so Gala Player resets all song recommendations fresh."
                             }
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isYouTubeSignedIn) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = atm.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Text(
-                            text = if (isYouTubeSignedIn) {
-                                "Signed in (session cookies stored encrypted on device)"
-                            } else {
-                                "Optional sign-in fallback for restricted tracks"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isYouTubeSignedIn) atm.primary else atm.textSecondary
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            feedback?.buttonTap()
-                            onSignInToYouTube()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isYouTubeSignedIn) atm.surfaceElevated else atm.primary,
-                            contentColor = if (isYouTubeSignedIn) atm.textPrimary else atm.onPrimary
-                        ),
-                        shape = RoundedCornerShape(14.dp),
+                    Text(
+                        "Clear search history, delete the .galaprefer file, and reset song recommendations fresh.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = atm.textSecondary
+                    )
+                    OutlinedButton(
+                        onClick = { showDeleteHistoryDialog = true },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("settings_yt_sign_in_btn")
+                            .testTag("studio_delete_history_reset_btn"),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f))
                     ) {
-                        Text(if (isYouTubeSignedIn) "Refresh YouTube Sign-In" else "Sign in to YouTube")
-                    }
-                    if (isYouTubeSignedIn) {
-                        OutlinedButton(
-                            onClick = {
-                                feedback?.buttonTap()
-                                onSignOutYouTube()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, atm.hairline),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("settings_yt_sign_out_btn")
-                        ) {
-                            Text("Sign out / Clear YouTube cookies", color = atm.secondary)
-                        }
+                        Icon(
+                            Icons.Rounded.DeleteSweep,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            "Delete history & reset songs",
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
                 }
             }
@@ -793,7 +934,7 @@ fun SettingsSyncScreen(
     activeHelpTopic?.let { (title, body) ->
         AlertDialog(
             onDismissRequest = { activeHelpTopic = null },
-            containerColor = atm.surfaceElevated,
+            containerColor = glassTokens.modalFill,
             title = { Text(title, color = atm.textPrimary, fontWeight = FontWeight.Bold) },
             text = { Text(body, style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary) },
             confirmButton = {
@@ -807,7 +948,7 @@ fun SettingsSyncScreen(
     if (showHiddenTracksDialog) {
         AlertDialog(
             onDismissRequest = { showHiddenTracksDialog = false },
-            containerColor = atm.surfaceElevated,
+            containerColor = glassTokens.modalFill,
             title = { Text("Hidden songs (${hiddenTracks.size})", color = atm.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 if (hiddenTracks.isEmpty()) {
@@ -874,6 +1015,50 @@ fun SettingsSyncScreen(
             confirmButton = {
                 TextButton(onClick = { showHiddenTracksDialog = false }) {
                     Text("Done", color = atm.textPrimary)
+                }
+            }
+        )
+    }
+
+    if (showDeleteHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteHistoryDialog = false },
+            containerColor = glassTokens.modalFill,
+            title = {
+                Text(
+                    "Delete history & reset?",
+                    color = atm.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    "This deletes your search history, listening history, and the hidden .galaprefer file. Gala Player will restart fresh with new song recommendations.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = atm.textSecondary
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteHistoryDialog = false },
+                    modifier = Modifier.testTag("cancel_delete_history_reset_btn")
+                ) {
+                    Text("Cancel", color = atm.textPrimary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteHistoryDialog = false
+                        onDeleteHistoryAndReset()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_history_reset_btn")
+                ) {
+                    Text("Delete & Reset")
                 }
             }
         )

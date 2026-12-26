@@ -10,14 +10,18 @@ enum class AtmosphereMode(val displayName: String, val subtitle: String) {
 }
 
 enum class VisualizerStyle(val displayName: String) {
+    SHARINGAN("Sharingan"),
+    MADARA("Madara Morph"),
     HALO("Radial Halo"),
-    WALL_ECG_3D("3D Wall ECG"),
     NEON_MATRIX("Neon Matrix"),
-    IRIS_PULSE("Iris Pulse"),
     BARS("Spectrum Bars"),
     WAVE("Mirror Wave"),
     HORIZON("Beat Horizon")
 }
+
+fun VisualizerStyle.isEyePreset(): Boolean =
+    this == VisualizerStyle.SHARINGAN ||
+        this == VisualizerStyle.MADARA
 
 data class VisualizerSettings(
     val sensitivity: Float = 1.25f,

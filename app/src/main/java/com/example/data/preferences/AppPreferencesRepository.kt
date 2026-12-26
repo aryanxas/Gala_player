@@ -21,11 +21,24 @@ import kotlinx.coroutines.flow.map
 
 private val Context.galaDataStore: DataStore<Preferences> by preferencesDataStore(name = "gala_preferences")
 
+enum class UiScalePreset(val label: String, val percentLabel: String, val scaleFactor: Float) {
+    COMPACT("Compact", "85%", 0.85f),
+    BALANCED("Balanced", "92%", 0.92f),
+    DEFAULT("Default", "100%", 1.00f),
+    LARGE("Large", "110%", 1.10f)
+}
+
 data class GalaPreferences(
+    val uiScalePreset: UiScalePreset = UiScalePreset.COMPACT,
+    val selectedFontId: String = "system_default",
+    val fontScope: com.example.ui.theme.FontScope = com.example.ui.theme.FontScope.WHOLE_APP,
+    val glassConfig: com.example.ui.theme.GlassConfig = com.example.ui.theme.GlassConfig(),
     val atmosphereMode: AtmosphereMode = AtmosphereMode.VELVET,
     val dynamicArtEnabled: Boolean = true,
     val offlineMode: Boolean = false,
     val visualizerStyle: VisualizerStyle = VisualizerStyle.HALO,
+    val eyeLayoutMode: String = "AUTO",
+    val eyeSpinIntensity: String = "SYNC",
     val visualizerSensitivity: Float = 1.25f,
     val visualizerBounce: Float = 1.15f,
     val visualizerDamping: Float = 0.62f,
@@ -69,7 +82,8 @@ data class GalaPreferences(
     val hapticOnTrackChange: Boolean = true,
     val bassVibrationIntensity: Float = 0.65f,
     val protocol69Unlocked: Boolean = false,
-    val protocol69Enabled: Boolean = false
+    val protocol69Enabled: Boolean = false,
+    val tastePrefs: com.example.engine.taste.TastePrefs = com.example.engine.taste.TastePrefs()
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -77,10 +91,24 @@ class AppPreferencesRepository(private val context: Context) {
         const val DEFAULT_UPDATE_REPO_SLUG = "aryanxas/Gala_player"
     }
     private object Keys {
+        val UI_SCALE_PRESET = stringPreferencesKey("ui_scale_preset")
+        val SELECTED_FONT_ID = stringPreferencesKey("selected_font_id")
+        val FONT_SCOPE = stringPreferencesKey("font_scope")
+        val GLASS_PRESET = stringPreferencesKey("glass_preset")
+        val GLASS_SURFACE_ALPHA = floatPreferencesKey("glass_surface_alpha")
+        val GLASS_BLUR_DP = floatPreferencesKey("glass_blur_dp")
+        val GLASS_WALLPAPER_DIM = floatPreferencesKey("glass_wallpaper_dim")
+        val GLASS_RIM_INTENSITY = floatPreferencesKey("glass_rim_intensity")
+        val GLASS_ANTI_BANDING_GRAIN = booleanPreferencesKey("glass_anti_banding_grain")
+        val GLASS_DYNAMIC_COVER_ACCENT = booleanPreferencesKey("glass_dynamic_cover_accent")
+        val GLASS_AUTO_REDUCE_BLUR = booleanPreferencesKey("glass_auto_reduce_blur")
+        val GLASS_WALLPAPER_PATH = stringPreferencesKey("glass_wallpaper_path")
         val ATMOSPHERE = stringPreferencesKey("atmosphere_mode")
         val DYNAMIC_ART = booleanPreferencesKey("dynamic_art_enabled")
         val OFFLINE_MODE = booleanPreferencesKey("offline_mode")
         val VISUALIZER_STYLE = stringPreferencesKey("visualizer_style")
+        val EYE_LAYOUT_MODE = stringPreferencesKey("eye_layout_mode")
+        val EYE_SPIN_INTENSITY = stringPreferencesKey("eye_spin_intensity")
         val VISUALIZER_SENSITIVITY = floatPreferencesKey("visualizer_sensitivity")
         val VISUALIZER_BOUNCE = floatPreferencesKey("visualizer_bounce")
         val VISUALIZER_DAMPING = floatPreferencesKey("visualizer_damping")
@@ -123,10 +151,37 @@ class AppPreferencesRepository(private val context: Context) {
         val BASS_VIBRATION_INTENSITY = floatPreferencesKey("bass_vibration_intensity")
         val PROTOCOL_69_UNLOCKED = booleanPreferencesKey("protocol_69_unlocked")
         val PROTOCOL_69_ENABLED = booleanPreferencesKey("protocol_69_enabled")
+        val TASTE_ONLINE_ENRICH = booleanPreferencesKey("taste_online_enrich_enabled")
+        val TASTE_INCLUDE_SOUNDCLOUD = booleanPreferencesKey("taste_include_soundcloud")
+        val TASTE_HISTORY_PAUSED = booleanPreferencesKey("taste_history_paused")
+        val TASTE_DISCOVERY_BALANCE = floatPreferencesKey("taste_discovery_balance")
+        val TASTE_COLD_START_SEEDS = stringSetPreferencesKey("taste_cold_start_seeds")
     }
 
     val preferences: Flow<GalaPreferences> = context.galaDataStore.data.map { prefs ->
         GalaPreferences(
+            uiScalePreset = prefs[Keys.UI_SCALE_PRESET]?.let { name ->
+                UiScalePreset.entries.firstOrNull { it.name == name }
+            } ?: UiScalePreset.COMPACT,
+            selectedFontId = prefs[Keys.SELECTED_FONT_ID] ?: "system_default",
+            fontScope = prefs[Keys.FONT_SCOPE]?.let { name ->
+                com.example.ui.theme.FontScope.entries.firstOrNull { it.name == name }
+            } ?: com.example.ui.theme.FontScope.WHOLE_APP,
+            glassConfig = run {
+                val savedBlur = prefs[Keys.GLASS_BLUR_DP] ?: com.example.ui.theme.LOCKED_BOTTOM_BAR_BLUR_DP
+                val glassOn = savedBlur > 0.5f
+                com.example.ui.theme.GlassConfig(
+                    preset = com.example.ui.theme.GlassPreset.BALANCED,
+                    surfaceAlpha = (prefs[Keys.GLASS_SURFACE_ALPHA] ?: com.example.ui.theme.DEFAULT_GLASS_TINT_ALPHA).coerceIn(0.06f, 0.48f),
+                    blurRadiusDp = if (glassOn) com.example.ui.theme.LOCKED_BOTTOM_BAR_BLUR_DP else 0f,
+                    wallpaperDimAlpha = 0.15f,
+                    rimIntensity = 1.0f,
+                    antiBandingGrain = true,
+                    dynamicCoverAccent = prefs[Keys.GLASS_DYNAMIC_COVER_ACCENT] ?: false,
+                    autoReduceBlur = true,
+                    wallpaperPath = prefs[Keys.GLASS_WALLPAPER_PATH]?.takeIf { it.isNotBlank() }
+                )
+            },
             atmosphereMode = prefs[Keys.ATMOSPHERE]?.let { name ->
                 AtmosphereMode.entries.firstOrNull { it.name == name }
             } ?: AtmosphereMode.VELVET,
@@ -135,6 +190,8 @@ class AppPreferencesRepository(private val context: Context) {
             visualizerStyle = prefs[Keys.VISUALIZER_STYLE]?.let { name ->
                 VisualizerStyle.entries.firstOrNull { it.name == name }
             } ?: VisualizerStyle.HALO,
+            eyeLayoutMode = prefs[Keys.EYE_LAYOUT_MODE] ?: "AUTO",
+            eyeSpinIntensity = prefs[Keys.EYE_SPIN_INTENSITY] ?: "SYNC",
             visualizerSensitivity = prefs[Keys.VISUALIZER_SENSITIVITY] ?: 1.25f,
             visualizerBounce = prefs[Keys.VISUALIZER_BOUNCE] ?: 1.15f,
             visualizerDamping = prefs[Keys.VISUALIZER_DAMPING] ?: 0.62f,
@@ -180,7 +237,14 @@ class AppPreferencesRepository(private val context: Context) {
             hapticOnTrackChange = prefs[Keys.HAPTIC_ON_TRACK_CHANGE] ?: true,
             bassVibrationIntensity = (prefs[Keys.BASS_VIBRATION_INTENSITY] ?: 0.65f).coerceIn(0.15f, 1.0f),
             protocol69Unlocked = prefs[Keys.PROTOCOL_69_UNLOCKED] ?: false,
-            protocol69Enabled = prefs[Keys.PROTOCOL_69_ENABLED] ?: false
+            protocol69Enabled = prefs[Keys.PROTOCOL_69_ENABLED] ?: false,
+            tastePrefs = com.example.engine.taste.TastePrefs(
+                onlineEnrichmentEnabled = prefs[Keys.TASTE_ONLINE_ENRICH] ?: true,
+                includeSoundCloudInTaste = prefs[Keys.TASTE_INCLUDE_SOUNDCLOUD] ?: true,
+                historyPaused = prefs[Keys.TASTE_HISTORY_PAUSED] ?: false,
+                discoveryBalance = 0.40f,
+                coldStartSeeds = prefs[Keys.TASTE_COLD_START_SEEDS] ?: emptySet()
+            )
         )
     }
 
@@ -194,12 +258,92 @@ class AppPreferencesRepository(private val context: Context) {
         context.galaDataStore.edit { it[Keys.DYNAMIC_ART] = enabled }
     }
 
+    suspend fun setUiScalePreset(preset: UiScalePreset) {
+        context.galaDataStore.edit { it[Keys.UI_SCALE_PRESET] = preset.name }
+    }
+
+    suspend fun setSelectedFontId(fontId: String) {
+        context.galaDataStore.edit { it[Keys.SELECTED_FONT_ID] = fontId.ifBlank { "system_default" } }
+    }
+
+    suspend fun setFontScope(scope: com.example.ui.theme.FontScope) {
+        context.galaDataStore.edit { it[Keys.FONT_SCOPE] = scope.name }
+    }
+
+    suspend fun setGlassPreset(preset: com.example.ui.theme.GlassPreset) {
+        context.galaDataStore.edit {
+            it[Keys.GLASS_PRESET] = preset.name
+            it[Keys.GLASS_SURFACE_ALPHA] = preset.surfaceAlpha
+            it[Keys.GLASS_BLUR_DP] = preset.blurDp
+        }
+    }
+
+    suspend fun setGlassSurfaceAlpha(alpha: Float) {
+        context.galaDataStore.edit { it[Keys.GLASS_SURFACE_ALPHA] = alpha.coerceIn(0.04f, 0.85f) }
+    }
+
+    suspend fun setGlassBlurRadius(blurDp: Float) {
+        context.galaDataStore.edit { it[Keys.GLASS_BLUR_DP] = blurDp.coerceIn(0f, 24f) }
+    }
+
+    suspend fun setGlassWallpaperDim(dimAlpha: Float) {
+        context.galaDataStore.edit { it[Keys.GLASS_WALLPAPER_DIM] = dimAlpha.coerceIn(0f, 0.45f) }
+    }
+
+    suspend fun setGlassRimIntensity(intensity: Float) {
+        context.galaDataStore.edit { it[Keys.GLASS_RIM_INTENSITY] = intensity.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setGlassAntiBandingGrain(enabled: Boolean) {
+        context.galaDataStore.edit { it[Keys.GLASS_ANTI_BANDING_GRAIN] = enabled }
+    }
+
+    suspend fun setGlassDynamicCoverAccent(enabled: Boolean) {
+        context.galaDataStore.edit { it[Keys.GLASS_DYNAMIC_COVER_ACCENT] = enabled }
+    }
+
+    suspend fun setGlassAutoReduceBlur(enabled: Boolean) {
+        context.galaDataStore.edit { it[Keys.GLASS_AUTO_REDUCE_BLUR] = enabled }
+    }
+
+    suspend fun setGlassWallpaperPath(path: String?) {
+        context.galaDataStore.edit {
+            if (path.isNullOrBlank()) {
+                it.remove(Keys.GLASS_WALLPAPER_PATH)
+            } else {
+                it[Keys.GLASS_WALLPAPER_PATH] = path
+            }
+        }
+    }
+
+    suspend fun resetGlassPreferences() {
+        context.galaDataStore.edit {
+            it[Keys.GLASS_PRESET] = com.example.ui.theme.GlassPreset.BALANCED.name
+            it[Keys.GLASS_SURFACE_ALPHA] = com.example.ui.theme.DEFAULT_GLASS_TINT_ALPHA
+            it[Keys.GLASS_BLUR_DP] = com.example.ui.theme.LOCKED_BOTTOM_BAR_BLUR_DP
+            it[Keys.GLASS_WALLPAPER_DIM] = 0.15f
+            it[Keys.GLASS_RIM_INTENSITY] = 1.0f
+            it[Keys.GLASS_ANTI_BANDING_GRAIN] = true
+            it[Keys.GLASS_DYNAMIC_COVER_ACCENT] = false
+            it[Keys.GLASS_AUTO_REDUCE_BLUR] = true
+            it.remove(Keys.GLASS_WALLPAPER_PATH)
+        }
+    }
+
     suspend fun setOfflineMode(enabled: Boolean) {
         context.galaDataStore.edit { it[Keys.OFFLINE_MODE] = enabled }
     }
 
     suspend fun setVisualizerStyle(style: VisualizerStyle) {
         context.galaDataStore.edit { it[Keys.VISUALIZER_STYLE] = style.name }
+    }
+
+    suspend fun setEyeLayoutMode(mode: String) {
+        context.galaDataStore.edit { it[Keys.EYE_LAYOUT_MODE] = mode.ifBlank { "AUTO" } }
+    }
+
+    suspend fun setEyeSpinIntensity(intensity: String) {
+        context.galaDataStore.edit { it[Keys.EYE_SPIN_INTENSITY] = intensity.ifBlank { "SYNC" } }
     }
 
     suspend fun setVisualizerSensitivity(value: Float) {
@@ -232,10 +376,23 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun resetStudioPreferences() {
         context.galaDataStore.edit {
+            it[Keys.UI_SCALE_PRESET] = UiScalePreset.COMPACT.name
+            it[Keys.SELECTED_FONT_ID] = "system_default"
+            it[Keys.FONT_SCOPE] = com.example.ui.theme.FontScope.WHOLE_APP.name
+            it[Keys.GLASS_PRESET] = com.example.ui.theme.GlassPreset.BALANCED.name
+            it[Keys.GLASS_SURFACE_ALPHA] = com.example.ui.theme.DEFAULT_GLASS_TINT_ALPHA
+            it[Keys.GLASS_BLUR_DP] = com.example.ui.theme.LOCKED_BOTTOM_BAR_BLUR_DP
+            it[Keys.GLASS_WALLPAPER_DIM] = 0.15f
+            it[Keys.GLASS_RIM_INTENSITY] = 1.0f
+            it[Keys.GLASS_ANTI_BANDING_GRAIN] = true
+            it[Keys.GLASS_DYNAMIC_COVER_ACCENT] = false
+            it[Keys.GLASS_AUTO_REDUCE_BLUR] = true
             it[Keys.ATMOSPHERE] = AtmosphereMode.VELVET.name
             it[Keys.DYNAMIC_ART] = true
             it[Keys.OFFLINE_MODE] = false
             it[Keys.VISUALIZER_STYLE] = VisualizerStyle.HALO.name
+            it[Keys.EYE_LAYOUT_MODE] = "AUTO"
+            it[Keys.EYE_SPIN_INTENSITY] = "SYNC"
             it[Keys.VISUALIZER_SENSITIVITY] = 1.25f
             it[Keys.VISUALIZER_BOUNCE] = 1.15f
             it[Keys.VISUALIZER_DAMPING] = 0.62f
@@ -435,5 +592,39 @@ class AppPreferencesRepository(private val context: Context) {
             it[Keys.PROTOCOL_69_ENABLED] = enabled
             if (enabled) it[Keys.PROTOCOL_69_UNLOCKED] = true
         }
+    }
+
+    suspend fun setTasteOnlineEnrichment(enabled: Boolean) {
+        context.galaDataStore.edit { it[Keys.TASTE_ONLINE_ENRICH] = enabled }
+    }
+
+    suspend fun setTasteIncludeSoundCloud(enabled: Boolean) {
+        context.galaDataStore.edit { it[Keys.TASTE_INCLUDE_SOUNDCLOUD] = enabled }
+    }
+
+    suspend fun setTasteHistoryPaused(paused: Boolean) {
+        context.galaDataStore.edit { it[Keys.TASTE_HISTORY_PAUSED] = paused }
+    }
+
+    suspend fun setTasteDiscoveryBalance(balance: Float) {
+        context.galaDataStore.edit { it[Keys.TASTE_DISCOVERY_BALANCE] = 0.40f }
+    }
+
+    suspend fun toggleTasteColdStartSeed(vibe: String) {
+        context.galaDataStore.edit { prefs ->
+            val current = (prefs[Keys.TASTE_COLD_START_SEEDS] ?: emptySet()).toMutableSet()
+            if (!current.add(vibe)) {
+                current.remove(vibe)
+            }
+            prefs[Keys.TASTE_COLD_START_SEEDS] = current
+        }
+    }
+
+    suspend fun clearTasteColdStartSeeds() {
+        context.galaDataStore.edit { it.remove(Keys.TASTE_COLD_START_SEEDS) }
+    }
+
+    suspend fun setTasteColdStartSeeds(seeds: Set<String>) {
+        context.galaDataStore.edit { it[Keys.TASTE_COLD_START_SEEDS] = seeds }
     }
 }

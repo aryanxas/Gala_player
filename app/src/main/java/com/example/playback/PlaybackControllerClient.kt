@@ -2,17 +2,26 @@ package com.example.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
+import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.data.local.TrackEntity
+import com.example.diagnostics.AppDiagnostics
 import com.example.model.PlaybackSnapshot
 import com.example.model.RepeatModeState
+import com.example.online.ResolvedAudioStream
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CoroutineScope
@@ -35,10 +44,27 @@ class PlaybackControllerClient(private val context: Context) {
     private var tickerJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var playQueueJob: Job? = null
+    private var bufferingTimeoutJob: Job? = null
     private var cachedQueueFingerprints: List<String> = emptyList()
 
     private val _snapshot = MutableStateFlow(PlaybackSnapshot())
     val snapshot: StateFlow<PlaybackSnapshot> = _snapshot.asStateFlow()
+
+    private val _activeOnlineStream = MutableStateFlow<ResolvedAudioStream?>(null)
+    val activeOnlineStream: StateFlow<ResolvedAudioStream?> = _activeOnlineStream.asStateFlow()
+
+    private val _isBuffering = MutableStateFlow(false)
+    val isBuffering: StateFlow<Boolean> = _isBuffering.asStateFlow()
+
+    private val _videoSize = MutableStateFlow(VideoSize.UNKNOWN)
+    val videoSize: StateFlow<VideoSize> = _videoSize.asStateFlow()
+
+    private val retriedStreamUrls = mutableSetOf<String>()
+
+    var onOnlineTrackEnded: (() -> Unit)? = null
+    var onOnlineStreamAuthExpired: ((ResolvedAudioStream, Long) -> Unit)? = null
+    var onExternalPlayPause: ((Boolean) -> Unit)? = null
+    var onExternalSeekTo: ((Long) -> Unit)? = null
 
     fun connect() {
         if (controllerFuture != null) return
@@ -65,15 +91,96 @@ class PlaybackControllerClient(private val context: Context) {
                 syncState(player as MediaController, forceQueueRebuild = timelineChanged)
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                _videoSize.value = videoSize
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val buffering = playbackState == Player.STATE_BUFFERING
+                _isBuffering.value = buffering
+                val isOnline = controller?.currentMediaItem?.mediaId?.startsWith("online:") == true
+                if (buffering && isOnline) {
+                    startBufferingTimeout()
+                } else {
+                    bufferingTimeoutJob?.cancel()
+                    bufferingTimeoutJob = null
+                }
+                if (playbackState == Player.STATE_ENDED && isOnline) {
+                    onOnlineTrackEnded?.invoke()
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
-                _snapshot.update {
-                    it.copy(
-                        isPlaying = false,
-                        playbackError = "Unable to decode this audio format (${error.errorCodeName}). Try converting or another file."
-                    )
+                bufferingTimeoutJob?.cancel()
+                bufferingTimeoutJob = null
+                _isBuffering.value = false
+                val isOnline = controller?.currentMediaItem?.mediaId?.startsWith("online:") == true
+                if (isOnline) {
+                    val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                    val stream = _activeOnlineStream.value
+                    val isExpiredStatus = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                        (httpCode == 401 || httpCode == 403 || httpCode == 410)
+                    val shouldFallbackToAudio = stream != null && stream.hasVideo
+                    if ((isExpiredStatus || shouldFallbackToAudio) && stream != null && retriedStreamUrls.add(stream.streamUrl)) {
+                        val savedPosMs = controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                        AppDiagnostics.warn(
+                            "Player",
+                            if (shouldFallbackToAudio) {
+                                "MP4 stream error for '${stream.title}' — auto-falling back to SoundCloud audio at ${savedPosMs}ms"
+                            } else {
+                                "Stream HTTP $httpCode for '${stream.title}' — attempting auto-recovery at ${savedPosMs}ms"
+                            },
+                            code = httpCode?.let { "HTTP_$it" } ?: error.errorCodeName
+                        )
+                        _isBuffering.value = true
+                        onOnlineStreamAuthExpired?.invoke(stream, savedPosMs)
+                        return
+                    }
+                    val detail = buildString {
+                        append(error.cause?.message ?: error.message ?: error.errorCodeName)
+                        if (httpCode != null) append(" (HTTP $httpCode)")
+                    }
+                    AppDiagnostics.error("Player", "Online stream failed: $detail", code = httpCode?.let { "HTTP_$it" } ?: error.errorCodeName, throwable = error)
+                    _snapshot.update {
+                        it.copy(
+                            isPlaying = false,
+                            playbackError = "Stream error: $detail"
+                        )
+                    }
+                } else {
+                    _snapshot.update {
+                        it.copy(
+                            isPlaying = false,
+                            playbackError = "Unable to decode this audio format (${error.errorCodeName}). Try converting or another file."
+                        )
+                    }
                 }
             }
         })
+    }
+
+    private fun startBufferingTimeout() {
+        bufferingTimeoutJob?.cancel()
+        bufferingTimeoutJob = scope.launch {
+            delay(15_000L)
+            val c = controller ?: return@launch
+            if (c.playbackState == Player.STATE_BUFFERING) {
+                val streamTitle = _activeOnlineStream.value?.title.orEmpty()
+                AppDiagnostics.warn(
+                    "Player",
+                    "Stream buffering timed out after 15s${if (streamTitle.isNotBlank()) " for '$streamTitle'" else ""}",
+                    code = "BUFFER_TIMEOUT"
+                )
+                c.stop()
+                _isBuffering.value = false
+                _snapshot.update {
+                    it.copy(
+                        isPlaying = false,
+                        playbackError = "Stream buffering timed out after 15 seconds. Please try another track."
+                    )
+                }
+            }
+        }
     }
 
     private fun syncState(player: MediaController, forceQueueRebuild: Boolean = false) {
@@ -117,13 +224,15 @@ class PlaybackControllerClient(private val context: Context) {
         tickerJob?.cancel()
         tickerJob = scope.launch {
             while (true) {
-                controller?.let { c ->
-                    if (c.isPlaying) {
-                        _snapshot.update {
-                            it.copy(
-                                positionMs = c.currentPosition.coerceAtLeast(0L),
-                                durationMs = c.duration.coerceAtLeast(0L)
-                            )
+                if (_activeOnlineStream.value?.isYouTubeIframe != true) {
+                    controller?.let { c ->
+                        if (c.isPlaying) {
+                            _snapshot.update {
+                                it.copy(
+                                    positionMs = c.currentPosition.coerceAtLeast(0L),
+                                    durationMs = c.duration.coerceAtLeast(0L)
+                                )
+                            }
                         }
                     }
                 }
@@ -136,6 +245,10 @@ class PlaybackControllerClient(private val context: Context) {
         val c = controller ?: return
         if (tracks.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        bufferingTimeoutJob?.cancel()
+        _isBuffering.value = false
+        _activeOnlineStream.value = null
+        _videoSize.value = VideoSize.UNKNOWN
         _snapshot.update { it.copy(playbackError = null) }
         playQueueJob?.cancel()
         if (tracks.size <= 16) {
@@ -160,7 +273,137 @@ class PlaybackControllerClient(private val context: Context) {
         playQueue(listOf(track), 0)
     }
 
+    /**
+     * Plays a freshly resolved online audio stream directly through GalaPlaybackService
+     * without persisting the expiring stream URL to disk or local history.
+     */
+    fun playOnlineStream(
+        stream: ResolvedAudioStream,
+        seekPositionMs: Long = 0L,
+        isRetry: Boolean = false
+    ) {
+        val c = controller
+        if (c == null) {
+            _snapshot.update {
+                it.copy(playbackError = "Audio player is still starting. Please try again.")
+            }
+            return
+        }
+        if (!isRetry) {
+            retriedStreamUrls.clear()
+        }
+        playQueueJob?.cancel()
+        bufferingTimeoutJob?.cancel()
+        _snapshot.update { it.copy(playbackError = null) }
+        _activeOnlineStream.value = stream
+        _videoSize.value = VideoSize.UNKNOWN
+
+        // YouTube IFrame Player handles rendering & audio; stop ExoPlayer so two sources never overlap.
+        if (stream.isYouTubeIframe) {
+            _isBuffering.value = true
+            c.stop()
+            c.clearMediaItems()
+            _snapshot.update {
+                it.copy(
+                    currentTrackFingerprint = "yt:${stream.youtubeVideoId}",
+                    isPlaying = false,
+                    positionMs = seekPositionMs.coerceAtLeast(0L),
+                    durationMs = (stream.durationSeconds * 1000L).coerceAtLeast(0L),
+                    playbackError = null
+                )
+            }
+            return
+        }
+
+        _isBuffering.value = true
+
+        val metadata = MediaMetadata.Builder()
+            .setTitle(stream.title)
+            .setArtist(stream.artist)
+            .setArtworkUri(stream.thumbnailUrl.takeIf { it.isNotBlank() }?.let(Uri::parse))
+            .setIsPlayable(true)
+            .setIsBrowsable(false)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .build()
+
+        val isHls = stream.mimeType.equals(MimeTypes.APPLICATION_M3U8, ignoreCase = true) ||
+            stream.streamUrl.contains(".m3u8", ignoreCase = true) ||
+            stream.formatName.contains("HLS", ignoreCase = true)
+
+        val mediaItemBuilder = MediaItem.Builder()
+            .setMediaId("online:${stream.streamUrl.hashCode()}")
+            .setUri(Uri.parse(stream.streamUrl))
+            .setMediaMetadata(metadata)
+
+        if (isHls) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+
+        val mediaItem = mediaItemBuilder.build()
+
+        if (seekPositionMs > 0L) {
+            c.setMediaItem(mediaItem, seekPositionMs)
+        } else {
+            c.setMediaItem(mediaItem)
+        }
+        c.prepare()
+        c.play()
+        startBufferingTimeout()
+    }
+
+    fun clearOnlineStream() {
+        bufferingTimeoutJob?.cancel()
+        bufferingTimeoutJob = null
+        retriedStreamUrls.clear()
+        _isBuffering.value = false
+        _activeOnlineStream.value = null
+        _videoSize.value = VideoSize.UNKNOWN
+        controller?.let { c ->
+            if (c.currentMediaItem?.mediaId?.startsWith("online:") == true) {
+                c.stop()
+                c.clearMediaItems()
+            }
+        }
+    }
+
+    fun attachVideoTextureView(textureView: TextureView?) {
+        controller?.setVideoTextureView(textureView)
+    }
+
+    fun clearVideoTextureView(textureView: TextureView?) {
+        controller?.clearVideoTextureView(textureView)
+    }
+
+    fun updateExternalPlaybackState(isPlaying: Boolean, isBuffering: Boolean) {
+        if (_activeOnlineStream.value?.isYouTubeIframe != true) return
+        _isBuffering.value = isBuffering
+        _snapshot.update {
+            it.copy(
+                isPlaying = isPlaying,
+                playbackError = if (isPlaying) null else it.playbackError
+            )
+        }
+    }
+
+    fun updateExternalProgress(positionMs: Long) {
+        if (_activeOnlineStream.value?.isYouTubeIframe != true) return
+        _snapshot.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+    }
+
+    fun updateExternalDuration(durationMs: Long) {
+        if (_activeOnlineStream.value?.isYouTubeIframe != true) return
+        if (durationMs > 0L) {
+            _snapshot.update { it.copy(durationMs = durationMs) }
+        }
+    }
+
     fun togglePlayPause() {
+        if (_activeOnlineStream.value?.isYouTubeIframe == true) {
+            val shouldPlay = !_snapshot.value.isPlaying
+            _snapshot.update { it.copy(isPlaying = shouldPlay, playbackError = null) }
+            onExternalPlayPause?.invoke(shouldPlay)
+            return
+        }
         val c = controller ?: return
         if (c.isPlaying) {
             c.pause()
@@ -176,9 +419,15 @@ class PlaybackControllerClient(private val context: Context) {
     }
 
     fun seekTo(positionMs: Long) {
+        val safeMs = positionMs.coerceAtLeast(0L)
+        if (_activeOnlineStream.value?.isYouTubeIframe == true) {
+            _snapshot.update { it.copy(positionMs = safeMs) }
+            onExternalSeekTo?.invoke(safeMs)
+            return
+        }
         val c = controller ?: return
-        c.seekTo(positionMs.coerceAtLeast(0L))
-        _snapshot.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        c.seekTo(safeMs)
+        _snapshot.update { it.copy(positionMs = safeMs) }
     }
 
     fun skipNext() {
@@ -318,6 +567,7 @@ class PlaybackControllerClient(private val context: Context) {
 
     fun release() {
         playQueueJob?.cancel()
+        bufferingTimeoutJob?.cancel()
         tickerJob?.cancel()
         sleepTimerJob?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }

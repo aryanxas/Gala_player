@@ -82,6 +82,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -102,6 +103,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -109,11 +111,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
@@ -150,7 +155,9 @@ import com.example.model.TrackUtils
 import com.example.model.VisualizerFrame
 import com.example.model.VisualizerSettings
 import com.example.model.VisualizerStyle
+import com.example.model.isEyePreset
 import com.example.ui.components.BeatVisualizer
+import com.example.ui.components.UchihaEyeVisualizer
 import com.example.ui.components.EnergyDiscOutlineOverlay
 import com.example.ui.components.EnergyOriginMode
 import com.example.ui.components.FormatBadgePill
@@ -167,9 +174,17 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.material.icons.rounded.Palette
 import com.example.playback.rememberStudioVisualizerFrame
-import com.example.ui.components.IrisBeatPulseVisualizer
 import com.example.ui.components.NeonMatrixLiquidFloorVisualizer
-import com.example.ui.components.WallEcg3dVisualizer
+import com.example.online.OnlineTrack
+import com.example.online.ResolvedAudioStream
+import com.example.online.UpNextFilter
+import com.example.online.UpNextQueueState
+import com.example.ui.components.UpNextMixDrawer
+import com.example.ui.components.YouTubeIframeController
+import com.example.ui.components.YouTubeIframePlayerView
+import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import androidx.compose.ui.layout.ContentScale
 import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.isBorderless
@@ -228,13 +243,47 @@ fun NowPlayingOverlay(
     swipeToChangeEnabled: Boolean = true,
     dynamicArtEnabled: Boolean = true,
     onToggleDynamicArt: (Boolean) -> Unit = {},
+    activeOnlineStream: ResolvedAudioStream? = null,
+    isOfflineMode: Boolean = false,
+    upNextState: UpNextQueueState = UpNextQueueState(),
+    onSelectUpNextFilter: (UpNextFilter) -> Unit = {},
+    onPlayUpNextTrack: (OnlineTrack) -> Unit = {},
+    onLoadMoreUpNext: () -> Unit = {},
+    onRetryUpNext: () -> Unit = {},
+    onMoveUpNextTrack: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveUpNextTrack: (String) -> Unit = {},
+    onUpNextQuickSearchChange: (String) -> Unit = {},
+    onUpNextQuickSearchSubmit: () -> Unit = {},
+    onAddFromUpNextQuickSearch: (OnlineTrack) -> Unit = {},
+    eyeLayoutModeName: String = "AUTO",
+    eyeSpinIntensityName: String = "SYNC",
+    onSelectEyeLayoutMode: (String) -> Unit = {},
+    onSelectEyeSpinIntensity: (String) -> Unit = {},
+    videoSize: androidx.media3.common.VideoSize = androidx.media3.common.VideoSize.UNKNOWN,
+    onAttachVideoTextureView: (android.view.TextureView) -> Unit = {},
+    onClearVideoTextureView: (android.view.TextureView) -> Unit = {},
+    onYouTubeControllerReady: (YouTubeIframeController) -> Unit = {},
+    onYouTubeControllerDisposed: () -> Unit = {},
+    onYouTubeStateChanged: (isPlaying: Boolean, isBuffering: Boolean) -> Unit = { _, _ -> },
+    onYouTubeProgressChanged: (positionMs: Long) -> Unit = {},
+    onYouTubeDurationChanged: (durationMs: Long) -> Unit = {},
+    onYouTubeEnded: () -> Unit = {},
+    onYouTubeError: (ResolvedAudioStream, Long) -> Unit = { _, _ -> },
+    onSwitchToAudioFallback: (ResolvedAudioStream, Long) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var isLandscapeFullscreen by remember { mutableStateOf(false) }
+    var isMixDrawerExpanded by remember { mutableStateOf(false) }
+    var isVideoModeEnabled by remember(activeOnlineStream?.streamUrl) {
+        mutableStateOf(activeOnlineStream?.hasVideo == true)
+    }
 
     BackHandler {
-        if (isLandscapeFullscreen) isLandscapeFullscreen = false
-        else onCollapse()
+        when {
+            isLandscapeFullscreen -> isLandscapeFullscreen = false
+            isMixDrawerExpanded -> isMixDrawerExpanded = false
+            else -> onCollapse()
+        }
     }
 
     val atm = LocalGalaAtmosphere.current
@@ -327,12 +376,93 @@ fun NowPlayingOverlay(
                 onExitFullscreen = { isLandscapeFullscreen = false },
                 progressFraction = seekFraction,
                 studioAccent = studioAccent,
-                studioSecondaryAccent = studioSecondary
+                studioSecondaryAccent = studioSecondary,
+                isSoundCloudStream = activeOnlineStream != null,
+                onSelectVisualizerStyle = onSelectVisualizerStyle,
+                eyeLayoutModeName = eyeLayoutModeName,
+                eyeSpinIntensityName = eyeSpinIntensityName,
+                onSelectEyeLayoutMode = onSelectEyeLayoutMode,
+                onSelectEyeSpinIntensity = onSelectEyeSpinIntensity,
+                onlineThumbnailUrl = activeOnlineStream?.thumbnailUrl
             )
         } else {
 
-        // Focused radial beat aura (skipped in OLED Neon for true #000000 black background)
-        if (atm.mode != AtmosphereMode.OLED_NEON) {
+        // Full-bleed track thumbnail background with subtle 3px/3dp blur
+        val backdropTarget = remember(activeOnlineStream?.thumbnailUrl, track.albumId, track.title, track.fingerprint) {
+            listOf(
+                activeOnlineStream?.thumbnailUrl?.takeIf { it.isNotBlank() }.orEmpty(),
+                track.albumId.toString(),
+                track.title,
+                track.fingerprint
+            )
+        }
+        Crossfade(
+            targetState = backdropTarget,
+            animationSpec = tween(durationMillis = 420),
+            label = "npBlurredBackdrop",
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    // Slight overscan avoids softened seam edges during blur
+                    scaleX = 1.04f
+                    scaleY = 1.04f
+                }
+                .blur(radius = 3.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+        ) { target ->
+            val onlineThumb = target[0]
+            val albumId = target[1].toLongOrNull() ?: -1L
+            val title = target[2]
+            val fingerprint = target[3]
+            if (onlineThumb.isNotEmpty()) {
+                AsyncImage(
+                    model = onlineThumb,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                TrackArtwork(
+                    albumId = albumId,
+                    title = title,
+                    cornerRadius = 0.dp,
+                    fingerprint = fingerprint,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        // Smooth adaptive vertical artwork-to-background scrim (keeps blurred artwork visible & controls crisp)
+        val smoothFadeTint by animateColorAsState(
+            targetValue = atm.primary,
+            animationSpec = tween(durationMillis = 480),
+            label = "npAdaptiveFadeTint"
+        )
+        val isOledMode = atm.mode == AtmosphereMode.OLED_NEON
+        val npGlassTokens = com.example.ui.theme.LocalGlassTokens.current
+        val dimBoost = npGlassTokens.config.wallpaperDimAlpha.coerceIn(0f, 0.45f) * 0.42f
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to if (isOledMode) Color.Black.copy(alpha = (0.42f + dimBoost).coerceAtMost(0.75f)) else smoothFadeTint.copy(alpha = 0.16f),
+                        0.36f to Color(
+                            red = if (isOledMode) 0f else smoothFadeTint.red * 0.22f,
+                            green = if (isOledMode) 0f else smoothFadeTint.green * 0.22f,
+                            blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.22f,
+                            alpha = ((if (isOledMode) 0.62f else 0.42f) + dimBoost).coerceAtMost(0.84f)
+                        ),
+                        0.68f to Color(
+                            red = if (isOledMode) 0f else smoothFadeTint.red * 0.11f,
+                            green = if (isOledMode) 0f else smoothFadeTint.green * 0.11f,
+                            blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.11f,
+                            alpha = ((if (isOledMode) 0.78f else 0.62f) + dimBoost).coerceAtMost(0.90f)
+                        ),
+                        1.0f to Color.Black.copy(alpha = ((if (isOledMode) 0.90f else 0.84f) + dimBoost * 0.5f).coerceAtMost(0.95f))
+                    )
+                )
+        )
+        if (!isOledMode) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -340,10 +470,10 @@ fun NowPlayingOverlay(
                         Brush.radialGradient(
                             colors = listOf(
                                 atm.glowPrimary.copy(
-                                    alpha = ((0.18f + visualizerFrame.beatPulse * 0.16f) * visualizerSettings.glow)
-                                        .coerceIn(0.05f, 0.42f)
+                                    alpha = ((0.14f + visualizerFrame.beatPulse * 0.12f) * visualizerSettings.glow)
+                                        .coerceIn(0.03f, 0.30f)
                                 ),
-                                atm.glowSecondary.copy(alpha = 0.05f),
+                                atm.glowSecondary.copy(alpha = 0.03f),
                                 Color.Transparent
                             ),
                             radius = 900f
@@ -589,16 +719,34 @@ fun NowPlayingOverlay(
                                         }
                                 ) { current ->
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                        TrackArtwork(
-                                            albumId = current.albumId,
-                                            title = current.title,
-                                            isCircle = true,
-                                            ringColor = atm.primary.copy(
-                                                alpha = (0.45f + visualizerFrame.beatPulse * 0.45f).coerceAtMost(0.95f)
-                                            ),
-                                            fingerprint = current.fingerprint,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                        if (activeOnlineStream != null && activeOnlineStream.thumbnailUrl.isNotBlank()) {
+                                            SubcomposeAsyncImage(
+                                                model = activeOnlineStream.thumbnailUrl,
+                                                contentDescription = "Artwork for ${current.title}",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(CircleShape)
+                                                    .border(
+                                                        1.8.dp,
+                                                        atm.primary.copy(
+                                                            alpha = (0.45f + visualizerFrame.beatPulse * 0.45f).coerceAtMost(0.95f)
+                                                        ),
+                                                        CircleShape
+                                                    )
+                                            )
+                                        } else {
+                                            TrackArtwork(
+                                                albumId = current.albumId,
+                                                title = current.title,
+                                                isCircle = true,
+                                                ringColor = atm.primary.copy(
+                                                    alpha = (0.45f + visualizerFrame.beatPulse * 0.45f).coerceAtMost(0.95f)
+                                                ),
+                                                fingerprint = current.fingerprint,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
                                     }
                                 }
 
@@ -681,17 +829,24 @@ fun NowPlayingOverlay(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    FormatBadgePill(track.formatBadge, highlight = true)
-                                    if (track.bpm != null) FormatBadgePill("${track.bpm} BPM", highlight = true)
-                                    if (track.mood != "UNANALYZED") FormatBadgePill(track.moodTag.displayName)
-                                    if (track.energy != null) FormatBadgePill("${(track.energy * 100).roundToInt()}% energy")
+                                    if (activeOnlineStream != null) {
+                                        FormatBadgePill(activeOnlineStream.providerLabel, highlight = true)
+                                        if (activeOnlineStream.isFallback) FormatBadgePill("Fallback")
+                                        FormatBadgePill(activeOnlineStream.formatName)
+                                        val plays = com.example.online.formatPlayCount(activeOnlineStream.viewCount)
+                                        if (plays.isNotBlank()) FormatBadgePill(plays)
+                                    } else {
+                                        FormatBadgePill(track.formatBadge, highlight = true)
+                                        if (track.bpm != null) FormatBadgePill("${track.bpm} BPM", highlight = true)
+                                        if (track.mood != "UNANALYZED") FormatBadgePill(track.moodTag.displayName)
+                                        if (track.energy != null) FormatBadgePill("${(track.energy * 100).roundToInt()}% energy")
+                                    }
                                 }
                             }
                         }
 
-                        val isStudioPreset = visualizerStyle == VisualizerStyle.WALL_ECG_3D ||
-                            visualizerStyle == VisualizerStyle.NEON_MATRIX ||
-                            visualizerStyle == VisualizerStyle.IRIS_PULSE
+                        val isStudioPreset = visualizerStyle.isEyePreset() ||
+                            visualizerStyle == VisualizerStyle.NEON_MATRIX
 
                         val stageSwipeModifier = Modifier.pointerInput(visualizerStyle) {
                             var dragTotal = 0f
@@ -710,13 +865,226 @@ fun NowPlayingOverlay(
                             )
                         }
 
-                        if (isStudioPreset) {
+                        val hasActiveVideo = activeOnlineStream?.hasVideo == true
+                        val showVideoStage = hasActiveVideo && isVideoModeEnabled
+
+                        val videoAudioTogglePill: @Composable () -> Unit = {
+                            if (hasActiveVideo) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF0A141A).copy(alpha = 0.72f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        atm.primary.copy(alpha = 0.38f)
+                                    ),
+                                    modifier = Modifier
+                                        .padding(top = 2.dp, bottom = 6.dp)
+                                        .testTag("np_video_audio_toggle")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        val selectedBg = atm.primary
+                                        val selectedFg = Color(0xFF041418)
+                                        val idleFg = atm.textSecondary
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(CircleShape)
+                                                .background(if (isVideoModeEnabled) selectedBg else Color.Transparent)
+                                                .clickable { isVideoModeEnabled = true }
+                                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                .testTag("np_mode_video_btn"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Videocam,
+                                                    contentDescription = "Video mode",
+                                                    tint = if (isVideoModeEnabled) selectedFg else idleFg,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "Video",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isVideoModeEnabled) selectedFg else idleFg
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(CircleShape)
+                                                .background(if (!isVideoModeEnabled) selectedBg else Color.Transparent)
+                                                .clickable {
+                                                    val stream = activeOnlineStream
+                                                    if (stream != null && stream.isYouTubeIframe) {
+                                                        onSwitchToAudioFallback(stream, snapshot.positionMs)
+                                                    } else {
+                                                        isVideoModeEnabled = false
+                                                    }
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                                .testTag("np_mode_audio_btn"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.GraphicEq,
+                                                    contentDescription = "Audio mode",
+                                                    tint = if (!isVideoModeEnabled) selectedFg else idleFg,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "Audio",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (!isVideoModeEnabled) selectedFg else idleFg
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val mp4VideoFrame: @Composable (Modifier) -> Unit = { frameMod ->
+                            val stream = activeOnlineStream
+                            if (stream != null && stream.isYouTubeIframe && stream.youtubeVideoId.isNotBlank()) {
+                                Box(
+                                    modifier = frameMod
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(Color.Black)
+                                        .border(
+                                            1.dp,
+                                            atm.primary.copy(alpha = 0.45f),
+                                            RoundedCornerShape(20.dp)
+                                        )
+                                        .testTag("np_yt_iframe_stage"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    YouTubeIframePlayerView(
+                                        videoId = stream.youtubeVideoId,
+                                        startSeconds = (snapshot.positionMs / 1000f).coerceAtLeast(0f),
+                                        onControllerReady = onYouTubeControllerReady,
+                                        onControllerDisposed = onYouTubeControllerDisposed,
+                                        onStateChanged = onYouTubeStateChanged,
+                                        onProgressChanged = onYouTubeProgressChanged,
+                                        onDurationChanged = onYouTubeDurationChanged,
+                                        onEnded = onYouTubeEnded,
+                                        onError = {
+                                            onYouTubeError(stream, snapshot.positionMs)
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            } else {
+                                val rawRatio = if (videoSize.width > 0 && videoSize.height > 0) {
+                                    val pixelRatio = if (videoSize.pixelWidthHeightRatio > 0f) {
+                                        videoSize.pixelWidthHeightRatio
+                                    } else 1f
+                                    ((videoSize.width * pixelRatio) / videoSize.height.toFloat())
+                                        .coerceIn(0.75f, 2.25f)
+                                } else {
+                                    16f / 9f
+                                }
+                                var textureRef by remember { mutableStateOf<android.view.TextureView?>(null) }
+                                DisposableEffect(Unit) {
+                                    onDispose {
+                                        textureRef?.let { onClearVideoTextureView(it) }
+                                    }
+                                }
+                                Box(
+                                    modifier = frameMod
+                                        .aspectRatio(rawRatio)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(Color.Black)
+                                        .border(
+                                            1.dp,
+                                            atm.primary.copy(alpha = 0.45f),
+                                            RoundedCornerShape(20.dp)
+                                        )
+                                        .testTag("np_mp4_video_stage"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            android.view.TextureView(ctx).also { tv ->
+                                                tv.keepScreenOn = true
+                                                textureRef = tv
+                                                onAttachVideoTextureView(tv)
+                                            }
+                                        },
+                                        update = { tv ->
+                                            if (textureRef !== tv) {
+                                                textureRef = tv
+                                            }
+                                            onAttachVideoTextureView(tv)
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+
+                        if (showVideoStage) {
+                            if (isLandscape) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 24.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1.2f)
+                                            .fillMaxHeight(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        mp4VideoFrame(Modifier.fillMaxHeight(0.94f))
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(0.9f),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalAlignment = Alignment.Start
+                                    ) {
+                                        videoAudioTogglePill()
+                                        metaBlock()
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    videoAudioTogglePill()
+                                    mp4VideoFrame(Modifier.fillMaxWidth())
+                                    metaBlock()
+                                }
+                            }
+                        } else if (isStudioPreset) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(vertical = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
+                                videoAudioTogglePill()
                                 Crossfade(
                                     targetState = visualizerStyle,
                                     animationSpec = tween(300),
@@ -728,36 +1096,67 @@ fun NowPlayingOverlay(
                                         .then(stageSwipeModifier)
                                         .testTag("visualizer_studio_stage")
                                 ) { style ->
-                                    when (style) {
-                                        VisualizerStyle.WALL_ECG_3D -> WallEcg3dVisualizer(
-                                            track = track,
-                                            frame = studioFrame,
-                                            isPlaying = snapshot.isPlaying,
-                                            progressFraction = seekFraction,
-                                            accent = studioAccent,
-                                            secondaryAccent = studioSecondary,
-                                            settings = visualizerSettings,
-                                            discRotation = discRotation
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(22.dp))
+                                    ) {
+                                        // Song thumbnail glowing softly behind every remaining visualizer
+                                        val onlineThumbBg = activeOnlineStream?.thumbnailUrl?.takeIf { it.isNotBlank() }
+                                        if (onlineThumbBg != null) {
+                                            AsyncImage(
+                                                model = onlineThumbBg,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .graphicsLayer {
+                                                        scaleX = 1.08f
+                                                        scaleY = 1.08f
+                                                    }
+                                                    .blur(radius = 8.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                                            )
+                                        } else {
+                                            TrackArtwork(
+                                                albumId = track.albumId,
+                                                title = track.title,
+                                                cornerRadius = 0.dp,
+                                                fingerprint = track.fingerprint,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .graphicsLayer {
+                                                        scaleX = 1.08f
+                                                        scaleY = 1.08f
+                                                    }
+                                                    .blur(radius = 8.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.34f))
                                         )
-                                        VisualizerStyle.NEON_MATRIX -> NeonMatrixLiquidFloorVisualizer(
-                                            track = track,
-                                            frame = studioFrame,
-                                            isPlaying = snapshot.isPlaying,
-                                            progressFraction = seekFraction,
-                                            accent = studioAccent,
-                                            secondaryAccent = studioSecondary,
-                                            settings = visualizerSettings
-                                        )
-                                        VisualizerStyle.IRIS_PULSE -> IrisBeatPulseVisualizer(
-                                            track = track,
-                                            frame = studioFrame,
-                                            isPlaying = snapshot.isPlaying,
-                                            progressFraction = seekFraction,
-                                            accent = studioAccent,
-                                            settings = visualizerSettings,
-                                            discRotation = discRotation
-                                        )
-                                        else -> Unit
+                                        when (style) {
+                                            VisualizerStyle.SHARINGAN,
+                                            VisualizerStyle.MADARA -> UchihaEyeVisualizer(
+                                                style = style,
+                                                frame = studioFrame,
+                                                isPlaying = snapshot.isPlaying,
+                                                bpm = track.bpm,
+                                                settings = visualizerSettings,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            VisualizerStyle.NEON_MATRIX -> NeonMatrixLiquidFloorVisualizer(
+                                                track = track,
+                                                frame = studioFrame,
+                                                isPlaying = snapshot.isPlaying,
+                                                progressFraction = seekFraction,
+                                                accent = studioAccent,
+                                                secondaryAccent = studioSecondary,
+                                                settings = visualizerSettings
+                                            )
+                                            else -> Unit
+                                        }
                                     }
                                 }
                             }
@@ -778,6 +1177,7 @@ fun NowPlayingOverlay(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
+                                        videoAudioTogglePill()
                                         metaBlock()
                                         AnimatedVisibility(
                                             visible = visualizerStyle != VisualizerStyle.HALO,
@@ -812,6 +1212,7 @@ fun NowPlayingOverlay(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.SpaceEvenly
                                 ) {
+                                    videoAudioTogglePill()
                                     discBlock()
                                     AnimatedVisibility(
                                         visible = visualizerStyle != VisualizerStyle.HALO,
@@ -945,13 +1346,26 @@ fun NowPlayingOverlay(
                                 modifier = Modifier.size(36.dp)
                             )
                         }
-                        IconButton(onClick = onSkipNext, modifier = Modifier.testTag("np_next_button")) {
-                            Icon(
-                                Icons.Rounded.SkipNext,
-                                contentDescription = "Next",
-                                tint = atm.textPrimary,
-                                modifier = Modifier.size(34.dp)
-                            )
+                        val isResolvingNext = activeOnlineStream != null && upNextState.resolvingPageUrl != null
+                        IconButton(
+                            onClick = onSkipNext,
+                            enabled = !isResolvingNext,
+                            modifier = Modifier.testTag("np_next_button")
+                        ) {
+                            if (isResolvingNext) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.4.dp,
+                                    color = atm.primary
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.SkipNext,
+                                    contentDescription = "Next",
+                                    tint = atm.textPrimary,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
                         }
                         IconButton(onClick = onCycleRepeat, modifier = Modifier.testTag("np_repeat_button")) {
                             Icon(
@@ -963,112 +1377,118 @@ fun NowPlayingOverlay(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // Bottom Dock: [White Gear Icon Only] | [Visualizer Pill] (weight 1f) | [Queue Pill] (weight 1f)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Bottom Dock hidden smoothly while Mix drawer is expanded
+                    AnimatedVisibility(
+                        visible = !isMixDrawerExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
                     ) {
-                        // Left: Gear icon ONLY in solid white (no white circle background behind it)
-                        IconButton(
-                            onClick = {
-                                showVisualizerList = false
-                                showVisualizerSettings = true
-                            },
-                            modifier = Modifier.testTag("np_visualizer_settings_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = "Customize visualizer",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        Column {
+                            Spacer(modifier = Modifier.height(6.dp))
 
-                        // Visualizer selector pill (equal width with Queue button)
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (showVisualizerList) atm.primary.copy(alpha = 0.20f) else atm.surfaceCard,
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (showVisualizerList) atm.primary else atm.hairline
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(50))
-                                .clickable { showVisualizerList = !showVisualizerList }
-                                .testTag("np_visualizer_picker_button")
-                        ) {
+                            // Bottom Dock: [White Gear Icon Only] | [Visualizer Pill] (weight 1f) | [Queue Pill] (weight 1f)
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    tint = atm.primary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = visualizerStyle.displayName.substringBefore(' '),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = atm.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Icon(
-                                    imageVector = if (showVisualizerList) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                                    contentDescription = "Toggle visualizer list",
-                                    tint = atm.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-
-                        // Bottom Queue Toggle Button (equal width with Visualizer button)
-                        val isQueueOpen = activeTab == NowPlayingTab.QUEUE
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = if (isQueueOpen) atm.primary else atm.surfaceCard,
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (isQueueOpen) atm.primary else atm.hairline
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(50))
-                                .clickable {
-                                    showVisualizerList = false
-                                    activeTab = if (isQueueOpen) NowPlayingTab.PLAYER else NowPlayingTab.QUEUE
+                                IconButton(
+                                    onClick = {
+                                        showVisualizerList = false
+                                        showVisualizerSettings = true
+                                    },
+                                    modifier = Modifier.testTag("np_visualizer_settings_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = "Customize visualizer",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
-                                .testTag("np_queue_bottom_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    Icons.Rounded.QueueMusic,
-                                    contentDescription = "Toggle Queue",
-                                    tint = if (isQueueOpen) Color(0xFF04080C) else atm.textPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (allTracksByBpm.isNotEmpty()) "Queue · ${allTracksByBpm.size}" else "Queue",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isQueueOpen) Color(0xFF04080C) else atm.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (showVisualizerList) atm.primary.copy(alpha = 0.20f) else atm.surfaceCard,
+                                    border = BorderStroke(
+                                        0.8.dp,
+                                        if (showVisualizerList) atm.primary else atm.hairline
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { showVisualizerList = !showVisualizerList }
+                                        .testTag("np_visualizer_picker_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.GraphicEq,
+                                            contentDescription = null,
+                                            tint = atm.primary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = visualizerStyle.displayName.substringBefore(' '),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = atm.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Icon(
+                                            imageVector = if (showVisualizerList) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                                            contentDescription = "Toggle visualizer list",
+                                            tint = atm.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (isMixDrawerExpanded) atm.primary else atm.surfaceCard,
+                                    border = BorderStroke(
+                                        0.8.dp,
+                                        if (isMixDrawerExpanded) atm.primary else atm.hairline
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable {
+                                            showVisualizerList = false
+                                            activeTab = NowPlayingTab.PLAYER
+                                            isMixDrawerExpanded = !isMixDrawerExpanded
+                                        }
+                                        .testTag("np_queue_bottom_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.QueueMusic,
+                                            contentDescription = "Toggle Up Next Mix drawer",
+                                            tint = if (isMixDrawerExpanded) Color(0xFF04080C) else atm.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (upNextState.tracks.isNotEmpty()) "Mix · ${upNextState.tracks.size}" else "Up Next",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (isMixDrawerExpanded) Color(0xFF04080C) else atm.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1193,6 +1613,36 @@ fun NowPlayingOverlay(
                     }
                 }
             }
+
+            // Docked / Expandable SoundCloud Up Next Mix Drawer matching reference video
+            val drawerBodyHeight = (this@BoxWithConstraints.maxHeight * 0.44f).coerceIn(240.dp, 420.dp)
+            UpNextMixDrawer(
+                state = upNextState,
+                isExpanded = isMixDrawerExpanded,
+                isOfflineMode = isOfflineMode,
+                isPlaybackPlaying = snapshot.isPlaying,
+                tintColor = atm.primary,
+                expandedBodyHeight = drawerBodyHeight,
+                onToggleExpanded = {
+                    showVisualizerList = false
+                    activeTab = NowPlayingTab.PLAYER
+                    isMixDrawerExpanded = !isMixDrawerExpanded
+                },
+                onSetExpanded = { expanded ->
+                    showVisualizerList = false
+                    if (expanded) activeTab = NowPlayingTab.PLAYER
+                    isMixDrawerExpanded = expanded
+                },
+                onSelectFilter = onSelectUpNextFilter,
+                onPlayTrack = onPlayUpNextTrack,
+                onLoadMore = onLoadMoreUpNext,
+                onRetry = onRetryUpNext,
+                onMoveTrack = onMoveUpNextTrack,
+                onRemoveTrack = onRemoveUpNextTrack,
+                onQuickSearchQueryChange = onUpNextQuickSearchChange,
+                onQuickSearchSubmit = onUpNextQuickSearchSubmit,
+                onAddFromQuickSearch = onAddFromUpNextQuickSearch
+            )
         }
         } // end else (non-fullscreen Now Playing layout)
 
@@ -1209,7 +1659,7 @@ fun NowPlayingOverlay(
     if (showVisualizerSettings) {
         ModalBottomSheet(
             onDismissRequest = { showVisualizerSettings = false },
-            containerColor = atm.surfaceElevated,
+            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
             contentColor = atm.textPrimary
         ) {
             Column(
@@ -1312,7 +1762,7 @@ fun NowPlayingOverlay(
 
         AlertDialog(
             onDismissRequest = { showAudioInfoDialog = false },
-            containerColor = atm.surfaceElevated,
+            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
             title = { Text("Audio Details & BPM", color = atm.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1360,7 +1810,7 @@ fun NowPlayingOverlay(
     if (showSleepTimerDialog) {
         AlertDialog(
             onDismissRequest = { showSleepTimerDialog = false },
-            containerColor = atm.surfaceElevated,
+            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
             title = { Text("Sleep Timer", color = atm.textPrimary) },
             text = {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1388,7 +1838,7 @@ fun NowPlayingOverlay(
         var editorText by remember { mutableStateOf(lyricsEntity?.rawLrc.orEmpty()) }
         AlertDialog(
             onDismissRequest = { showLyricsEditor = false },
-            containerColor = atm.surfaceElevated,
+            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
             title = { Text("Edit / Paste .lrc Lyrics", color = atm.textPrimary) },
             text = {
                 OutlinedTextField(
