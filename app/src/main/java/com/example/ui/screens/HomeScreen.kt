@@ -637,15 +637,28 @@ fun HomeScreen(
             } // end CompositionLocalProvider(LocalGlassBackdropState provides null)
             } // end homeBackdrop source Box
 
-            // Attached Full-Width Rectangular Frosted Glass Quick-Return Gala Player Top Bar
-            // Touches top, left, and right edges flush; exact same locked blur, opacity & tint as the bottom bar.
-            // Scrolls up out of view when scrolling down; returns immediately on scroll up from anywhere.
+            // Borderless floating top bar matching the bottom bar's exact vertical gradient scrim & frosted pill blur
+            // (zero rectangular box boundary, zero bottom divider line; scrolls smoothly with content).
             val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val topBarMatchedTint = lerpColor(
                 glassTokens.bottomNavFill.copy(alpha = 1f),
                 atm.primary,
                 if (atm.mode == com.example.model.AtmosphereMode.OLED_NEON) 0.10f else 0.14f
-            ).copy(alpha = glassTokens.bottomNavFill.alpha)
+            ).copy(
+                alpha = if (glassTokens.effectiveBlurEnabled) {
+                    glassTokens.bottomNavFill.alpha.coerceIn(0.24f, 0.56f)
+                } else {
+                    glassTokens.bottomNavFill.alpha.coerceIn(0.54f, 0.78f)
+                }
+            )
+            val topBarRimBrush = Brush.verticalGradient(
+                listOf(
+                    lerpColor(Color.White, atm.primary, 0.35f)
+                        .copy(alpha = glassTokens.rimTopColor.alpha.coerceIn(0.18f, 0.36f)),
+                    lerpColor(Color.White, atm.primary, 0.25f)
+                        .copy(alpha = glassTokens.rimBottomColor.alpha.coerceIn(0.08f, 0.18f))
+                )
+            )
             androidx.compose.runtime.CompositionLocalProvider(
                 com.example.ui.theme.LocalGlassBackdropState provides homeBackdrop
             ) {
@@ -653,6 +666,23 @@ fun HomeScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (glassTokens.effectiveBlurEnabled) {
+                                listOf(
+                                    atm.backgroundBase.copy(alpha = 0.62f),
+                                    atm.backgroundBase.copy(alpha = 0.34f),
+                                    Color.Transparent
+                                )
+                            } else {
+                                listOf(
+                                    atm.backgroundBase,
+                                    atm.backgroundBase.copy(alpha = 0.78f),
+                                    Color.Transparent
+                                )
+                            }
+                        )
+                    )
                     .onGloballyPositioned { coords ->
                         val h = coords.size.height.toFloat()
                         if (h > 1f && kotlin.math.abs(h - headerHeightPx) > 1f) {
@@ -665,14 +695,6 @@ fun HomeScreen(
                     }
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    com.example.ui.theme.FrostedGlassBackdropLayer(
-                        tokens = glassTokens,
-                        shape = RectangleShape,
-                        tintFill = topBarMatchedTint,
-                        useSheen = true,
-                        blurMultiplier = 1.0f,
-                        modifier = Modifier.matchParentSize()
-                    )
                     if (searchActive) {
                         SleekSearchTopBar(
                             query = activeQuery,
@@ -696,7 +718,7 @@ fun HomeScreen(
                                     start = 10.dp,
                                     end = 10.dp,
                                     top = statusBarTop + contentPadding.calculateTopPadding() + 4.dp,
-                                    bottom = 6.dp
+                                    bottom = 14.dp
                                 )
                         )
                     } else {
@@ -705,7 +727,7 @@ fun HomeScreen(
                                 .fillMaxWidth()
                                 .padding(
                                     top = statusBarTop + contentPadding.calculateTopPadding() + if (isCompactViewport) 4.dp else 6.dp,
-                                    bottom = if (isCompactViewport) 4.dp else 6.dp,
+                                    bottom = if (isCompactViewport) 12.dp else 14.dp,
                                     start = 14.dp,
                                     end = 4.dp
                                 ),
@@ -731,68 +753,80 @@ fun HomeScreen(
                                     }
                                     .testTag("home_brand_capsule")
                             ) {
-                                Row(
+                                Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.62f))
-                                        .padding(
-                                            start = 4.dp,
-                                            end = 13.dp,
-                                            top = 4.dp,
-                                            bottom = 4.dp
-                                        ),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .border(width = 0.9.dp, brush = topBarRimBrush, shape = CircleShape)
                                 ) {
-                                    Box(
+                                    com.example.ui.theme.FrostedGlassBackdropLayer(
+                                        tokens = glassTokens,
+                                        shape = CircleShape,
+                                        tintFill = topBarMatchedTint,
+                                        useSheen = true,
+                                        blurMultiplier = 1.0f,
+                                        modifier = Modifier.matchParentSize()
+                                    )
+                                    Row(
                                         modifier = Modifier
-                                            .size(if (isCompactViewport) 28.dp else 30.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (customLogoFile != null) {
-                                            AsyncImage(
-                                                model = customLogoFile,
-                                                contentDescription = "Gala Player logo",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            Image(
-                                                painter = painterResource(R.drawable.gala_app_logo),
-                                                contentDescription = "Gala Player logo",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        }
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Column {
-                                        Text(
-                                            text = "Gala Player",
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                fontSize = if (isCompactViewport) 14.sp else 16.sp,
-                                                fontWeight = FontWeight.Bold
+                                            .padding(
+                                                start = 4.dp,
+                                                end = 13.dp,
+                                                top = 4.dp,
+                                                bottom = 4.dp
                                             ),
-                                            color = atm.textPrimary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (!isCompactViewport) {
-                                            val subtitle = if (isOnlineHome) {
-                                                "YT Music"
-                                            } else if (tracks.isNotEmpty()) {
-                                                "${tracks.size} tracks · $analyzedCount BPM"
-                                            } else ""
-                                            if (subtitle.isNotEmpty()) {
-                                                Text(
-                                                    text = subtitle,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = atm.textTertiary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(if (isCompactViewport) 28.dp else 30.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (customLogoFile != null) {
+                                                AsyncImage(
+                                                    model = customLogoFile,
+                                                    contentDescription = "Gala Player logo",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
                                                 )
+                                            } else {
+                                                Image(
+                                                    painter = painterResource(R.drawable.gala_app_logo),
+                                                    contentDescription = "Gala Player logo",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column {
+                                            Text(
+                                                text = "Gala Player",
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontSize = if (isCompactViewport) 14.sp else 16.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = atm.textPrimary,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (!isCompactViewport) {
+                                                val subtitle = if (isOnlineHome) {
+                                                    "YT Music"
+                                                } else if (tracks.isNotEmpty()) {
+                                                    "${tracks.size} tracks · $analyzedCount BPM"
+                                                } else ""
+                                                if (subtitle.isNotEmpty()) {
+                                                    Text(
+                                                        text = subtitle,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = atm.textTertiary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -843,13 +877,6 @@ fun HomeScreen(
                             }
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(0.75.dp)
-                            .background(Color.White.copy(alpha = 0.14f))
-                    )
                 }
             }
             } // end CompositionLocalProvider(LocalGlassBackdropState provides homeBackdrop)
@@ -868,6 +895,18 @@ private fun SleekSearchTopBar(
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
+    val glassTokens = com.example.ui.theme.LocalGlassTokens.current
+    val pillTint = lerpColor(
+        glassTokens.bottomNavFill.copy(alpha = 1f),
+        atm.primary,
+        if (atm.mode == com.example.model.AtmosphereMode.OLED_NEON) 0.10f else 0.14f
+    ).copy(
+        alpha = if (glassTokens.effectiveBlurEnabled) {
+            glassTokens.bottomNavFill.alpha.coerceIn(0.24f, 0.56f)
+        } else {
+            glassTokens.bottomNavFill.alpha.coerceIn(0.54f, 0.78f)
+        }
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -879,9 +918,28 @@ private fun SleekSearchTopBar(
                 .weight(1f)
                 .height(46.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.10f)),
+                .border(
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            lerpColor(Color.White, atm.primary, 0.35f)
+                                .copy(alpha = glassTokens.rimTopColor.alpha.coerceIn(0.18f, 0.36f)),
+                            lerpColor(Color.White, atm.primary, 0.25f)
+                                .copy(alpha = glassTokens.rimBottomColor.alpha.coerceIn(0.08f, 0.18f))
+                        )
+                    ),
+                    shape = RoundedCornerShape(50)
+                ),
             contentAlignment = Alignment.CenterStart
         ) {
+            com.example.ui.theme.FrostedGlassBackdropLayer(
+                tokens = glassTokens,
+                shape = RoundedCornerShape(50),
+                tintFill = pillTint,
+                useSheen = true,
+                blurMultiplier = 1.0f,
+                modifier = Modifier.matchParentSize()
+            )
             Row(
                 modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically
@@ -1359,6 +1417,19 @@ private fun OnlineOfflineMinimalToggle(
     val travelPx = with(density) { thumbWidth.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
 
+    val glassTokens = com.example.ui.theme.LocalGlassTokens.current
+    val switchTint = lerpColor(
+        glassTokens.bottomNavFill.copy(alpha = 1f),
+        atm.primary,
+        if (atm.mode == com.example.model.AtmosphereMode.OLED_NEON) 0.10f else 0.14f
+    ).copy(
+        alpha = if (glassTokens.effectiveBlurEnabled) {
+            glassTokens.bottomNavFill.alpha.coerceIn(0.24f, 0.56f)
+        } else {
+            glassTokens.bottomNavFill.alpha.coerceIn(0.54f, 0.78f)
+        }
+    )
+
     Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
@@ -1376,54 +1447,78 @@ private fun OnlineOfflineMinimalToggle(
                 .width(capsuleWidth)
                 .height(capsuleHeight)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.10f))
-                .padding(thumbPadding)
+                .border(
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            lerpColor(Color.White, atm.primary, 0.35f)
+                                .copy(alpha = glassTokens.rimTopColor.alpha.coerceIn(0.18f, 0.36f)),
+                            lerpColor(Color.White, atm.primary, 0.25f)
+                                .copy(alpha = glassTokens.rimBottomColor.alpha.coerceIn(0.08f, 0.18f))
+                        )
+                    ),
+                    shape = CircleShape
+                )
         ) {
+            com.example.ui.theme.FrostedGlassBackdropLayer(
+                tokens = glassTokens,
+                shape = CircleShape,
+                tintFill = switchTint,
+                useSheen = true,
+                blurMultiplier = 1.0f,
+                modifier = Modifier.matchParentSize()
+            )
             Box(
                 modifier = Modifier
-                    .width(thumbWidth)
-                    .height(thumbHeight)
-                    .graphicsLayer {
-                        translationX = travelPx * slideProgress
-                        scaleX = stretch.value
-                        scaleY = 1f - (stretch.value - 1f) * 0.25f
-                    }
-                    .clip(CircleShape)
-                    .background(thumbColor)
-            )
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .padding(thumbPadding)
             ) {
                 Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
+                    modifier = Modifier
+                        .width(thumbWidth)
+                        .height(thumbHeight)
+                        .graphicsLayer {
+                            translationX = travelPx * slideProgress
+                            scaleX = stretch.value
+                            scaleY = 1f - (stretch.value - 1f) * 0.25f
+                        }
+                        .clip(CircleShape)
+                        .background(thumbColor)
+                )
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Online",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = if (compact) 10.sp else 10.5.sp,
-                            fontWeight = if (!isOffline) FontWeight.Bold else FontWeight.Medium
-                        ),
-                        color = onlineLabelColor,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Offline",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = if (compact) 10.sp else 10.5.sp,
-                            fontWeight = if (isOffline) FontWeight.Bold else FontWeight.Medium
-                        ),
-                        color = offlineLabelColor,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Online",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = if (compact) 10.sp else 10.5.sp,
+                                fontWeight = if (!isOffline) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = onlineLabelColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Offline",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = if (compact) 10.sp else 10.5.sp,
+                                fontWeight = if (isOffline) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = offlineLabelColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }

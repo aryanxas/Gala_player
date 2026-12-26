@@ -69,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -805,12 +806,29 @@ fun LibraryScreen(
             } // end CompositionLocalProvider(LocalGlassBackdropState provides null)
         } // end libraryBackdrop source Box
 
-        // Pinned full-width frosted glass Library Header + Search Bar (flush to top/left/right; matches bottom bar blur & opacity)
+        // Borderless pinned Library Header + Search Bar matching the bottom bar's vertical gradient scrim (no line/box boundary)
         CompositionLocalProvider(LocalGlassBackdropState provides libraryBackdrop) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (glassTokens.effectiveBlurEnabled) {
+                                listOf(
+                                    atm.backgroundBase.copy(alpha = 0.62f),
+                                    atm.backgroundBase.copy(alpha = 0.34f),
+                                    Color.Transparent
+                                )
+                            } else {
+                                listOf(
+                                    atm.backgroundBase,
+                                    atm.backgroundBase.copy(alpha = 0.78f),
+                                    Color.Transparent
+                                )
+                            }
+                        )
+                    )
                     .onGloballyPositioned { coords ->
                         val h = coords.size.height.toFloat()
                         if (h > 1f && kotlin.math.abs(h - pinnedHeaderHeightPx) > 1f) {
@@ -818,18 +836,10 @@ fun LibraryScreen(
                         }
                     }
             ) {
-                FrostedGlassBackdropLayer(
-                    tokens = glassTokens,
-                    shape = RectangleShape,
-                    tintFill = libraryBarTint,
-                    useSheen = true,
-                    blurMultiplier = 1.0f,
-                    modifier = Modifier.matchParentSize()
-                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = statusBarTop + contentPadding.calculateTopPadding() + 4.dp, bottom = 8.dp)
+                        .padding(top = statusBarTop + contentPadding.calculateTopPadding() + 4.dp, bottom = 14.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -872,13 +882,6 @@ fun LibraryScreen(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(0.75.dp)
-                        .background(Color.White.copy(alpha = 0.14f))
-                )
             }
         }
     } // end outer Box

@@ -60,6 +60,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -73,6 +74,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
@@ -120,6 +122,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.CircleShape
 import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
@@ -165,6 +168,7 @@ import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingOverlay
 import com.example.ui.screens.PlaylistsScreen
 import com.example.ui.screens.SettingsSyncScreen
+import com.example.ui.screens.VideoPlayerScreen
 import com.example.ui.theme.GalaTheme
 import com.example.ui.theme.GlassWallpaperBackdrop
 import com.example.ui.theme.LocalGalaAtmosphere
@@ -200,7 +204,8 @@ enum class GalaDestination(
     HOME("Home", Icons.Rounded.Home, Icons.Outlined.Home),
     LIBRARY("Library", Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic),
     PLAYLISTS("Playlists", Icons.Rounded.QueueMusic, Icons.Outlined.QueueMusic),
-    BROWSER("Browser", Icons.Rounded.Public, Icons.Outlined.Public)
+    BROWSER("Browser", Icons.Rounded.Public, Icons.Outlined.Public),
+    VIDEOS("Video Player", Icons.Rounded.VideoLibrary, Icons.Outlined.VideoLibrary)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -249,6 +254,32 @@ fun GalaApp(
 
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var destination by rememberSaveable { mutableStateOf(GalaDestination.HOME) }
+    var isVideoFullscreenOpen by remember { mutableStateOf(false) }
+    val visibleDestinations = remember(preferences.offlineMode) {
+        if (preferences.offlineMode) {
+            listOf(
+                GalaDestination.HOME,
+                GalaDestination.LIBRARY,
+                GalaDestination.PLAYLISTS,
+                GalaDestination.VIDEOS
+            )
+        } else {
+            listOf(
+                GalaDestination.HOME,
+                GalaDestination.LIBRARY,
+                GalaDestination.PLAYLISTS,
+                GalaDestination.BROWSER
+            )
+        }
+    }
+    LaunchedEffect(preferences.offlineMode) {
+        if (preferences.offlineMode && destination == GalaDestination.BROWSER) {
+            destination = GalaDestination.VIDEOS
+        } else if (!preferences.offlineMode && destination == GalaDestination.VIDEOS) {
+            isVideoFullscreenOpen = false
+            destination = GalaDestination.BROWSER
+        }
+    }
     var showStudioOverlay by rememberSaveable { mutableStateOf(false) }
     var showFontSelectorOverlay by rememberSaveable { mutableStateOf(false) }
     var showGlassStudioOverlay by rememberSaveable { mutableStateOf(false) }
@@ -328,11 +359,11 @@ fun GalaApp(
     var ytVideoSlotRect by remember { mutableStateOf<Rect?>(null) }
     var isYtVideoSlotVisible by remember { mutableStateOf(false) }
 
-    // Keep CPU awake while YouTube IFrame video continues playing audio in background / screen-off
+    // Keep CPU awake while YouTube IFrame video plays or buffers in background / screen-off
     val ytBgContext = LocalContext.current.applicationContext
-    val isYtIframePlaying = activeOnlineStream?.isYouTubeIframe == true && playbackSnapshot.isPlaying
-    DisposableEffect(ytBgContext, isYtIframePlaying) {
-        val wakeLock = if (isYtIframePlaying) {
+    val isYtIframeActive = activeOnlineStream?.isYouTubeIframe == true && (playbackSnapshot.isPlaying || isPlaybackBuffering)
+    DisposableEffect(ytBgContext, isYtIframeActive) {
+        val wakeLock = if (isYtIframeActive) {
             runCatching {
                 val pm = ytBgContext.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
                 pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "GalaPlayer:YtBgPlayback")?.apply {
@@ -350,22 +381,51 @@ fun GalaApp(
         }
     }
 
-    // Auto-advance to the next suggestion when an online stream finishes
-    DisposableEffect(viewModel, onlineViewModel) {
-        viewModel.setOnOnlineTrackEnded {
-            if (!preferences.offlineMode) {
+    // Shared background-safe auto-advance helper: holds a short CPU wake lock during the async
+    // resolve gap, checks live offlineMode (never stale closure), and directly loads the next
+    // YouTube IFrame video without waiting for a Compose frame while the screen is off.
+    val latestOfflineMode by androidx.compose.runtime.rememberUpdatedState(preferences.offlineMode)
+    val advanceOnlineTrack: () -> Unit = remember(viewModel, onlineViewModel, ytBgContext) {
+        {
+            if (!latestOfflineMode && !viewModel.preferences.value.offlineMode) {
+                val transitionLock = runCatching {
+                    val pm = ytBgContext.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                    pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "GalaPlayer:OnlineAdvance")?.apply {
+                        setReferenceCounted(false)
+                        acquire(30_000L)
+                    }
+                }.getOrNull()
                 val cur = viewModel.activeOnlineStream.value
-                onlineViewModel.skipInUpNext(
+                val started = onlineViewModel.skipInUpNext(
                     forward = true,
                     currentTitle = cur?.title,
-                    currentArtist = cur?.artist
+                    currentArtist = cur?.artist,
+                    userInitiatedSkip = false
                 ) { nextStream ->
                     viewModel.playOnlineStream(nextStream)
+                    if (nextStream.isYouTubeIframe && nextStream.youtubeVideoId.isNotBlank()) {
+                        activeYtControllerRef.value?.loadVideo(nextStream.youtubeVideoId, 0f)
+                    }
+                    runCatching {
+                        if (transitionLock?.isHeld == true) transitionLock.release()
+                    }
+                }
+                if (!started) {
+                    runCatching {
+                        if (transitionLock?.isHeld == true) transitionLock.release()
+                    }
                 }
             }
         }
+    }
+
+    // Auto-advance to the next suggestion when an online stream finishes
+    DisposableEffect(viewModel, onlineViewModel, advanceOnlineTrack) {
+        viewModel.setOnOnlineTrackEnded {
+            advanceOnlineTrack()
+        }
         viewModel.setOnOnlineStreamAuthExpired { expiredStream, positionMs ->
-            if (!preferences.offlineMode) {
+            if (!latestOfflineMode && !viewModel.preferences.value.offlineMode) {
                 onlineViewModel.reResolveExpiredStream(expiredStream, positionMs) { freshStream, resumePos ->
                     viewModel.playOnlineStream(
                         stream = freshStream,
@@ -721,7 +781,7 @@ fun GalaApp(
             }
 
             Row(modifier = Modifier.fillMaxSize()) {
-                if (isWide && !inBrowser) {
+                if (isWide && !inBrowser && !isVideoFullscreenOpen) {
                     NavigationRail(
                         containerColor = glassTokens.dockFill,
                         modifier = Modifier
@@ -729,7 +789,7 @@ fun GalaApp(
                             .windowInsetsPadding(WindowInsets.statusBars)
                     ) {
                         Spacer(modifier = Modifier.height(16.dp))
-                        GalaDestination.entries.forEach { dest ->
+                        visibleDestinations.forEach { dest ->
                             val selected = destination == dest
                             NavigationRailItem(
                                 selected = selected,
@@ -738,22 +798,26 @@ fun GalaApp(
                                     destination = dest
                                 },
                                 icon = {
-                                    if (dest == GalaDestination.BROWSER) {
-                                        Icon(
+                                    when (dest) {
+                                        GalaDestination.BROWSER -> Icon(
                                             painter = painterResource(
                                                 if (selected) R.drawable.ic_galaxy_filled else R.drawable.ic_galaxy_outlined
                                             ),
                                             contentDescription = dest.label,
                                             modifier = Modifier.size(22.dp)
                                         )
-                                    } else {
-                                        Icon(
+                                        GalaDestination.VIDEOS -> Icon(
+                                            painter = painterResource(R.drawable.ic_gala_browser_g),
+                                            contentDescription = dest.label,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                        else -> Icon(
                                             if (selected) dest.selectedIcon else dest.unselectedIcon,
                                             contentDescription = dest.label
                                         )
                                     }
                                 },
-                                label = { Text(dest.label, style = MaterialTheme.typography.labelSmall) },
+                                label = { Text(dest.label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = atm.primary,
                                     selectedTextColor = atm.primary,
@@ -1031,6 +1095,21 @@ fun GalaApp(
                                     destination = GalaDestination.HOME
                                 },
                                 contentPadding = PaddingValues(0.dp)
+                            )
+
+                            GalaDestination.VIDEOS -> VideoPlayerScreen(
+                                contentPadding = PaddingValues(bottom = bottomReserved),
+                                onPauseMusicPlayer = {
+                                    if (playbackSnapshot.isPlaying) {
+                                        viewModel.togglePlayPause()
+                                    }
+                                },
+                                onShowMessage = { msg ->
+                                    coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                                },
+                                onFullscreenViewerChanged = { isOpen ->
+                                    isVideoFullscreenOpen = isOpen
+                                }
                             )
                         }
                     }
@@ -1334,9 +1413,9 @@ fun GalaApp(
                                         .fillMaxWidth()
                                         .padding(horizontal = 5.dp, vertical = 5.dp)
                                 ) {
-                                    val tabCount = GalaDestination.entries.size.coerceAtLeast(1)
+                                    val tabCount = visibleDestinations.size.coerceAtLeast(1)
                                     val tabWidth = maxWidth / tabCount
-                                    val activeIndex = GalaDestination.entries.indexOf(destination).coerceAtLeast(0)
+                                    val activeIndex = visibleDestinations.indexOf(destination).coerceAtLeast(0)
                                     val tabProgress by animateFloatAsState(
                                         targetValue = activeIndex.toFloat(),
                                         animationSpec = spring(
@@ -1396,7 +1475,7 @@ fun GalaApp(
                                         horizontalArrangement = Arrangement.SpaceEvenly,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        GalaDestination.entries.forEach { dest ->
+                                        visibleDestinations.forEach { dest ->
                                             val selected = destination == dest
                                             val interactionSource = remember { MutableInteractionSource() }
                                             val isPressed by interactionSource.collectIsPressedAsState()
@@ -1437,8 +1516,8 @@ fun GalaApp(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.Center
                                             ) {
-                                                if (dest == GalaDestination.BROWSER) {
-                                                    Icon(
+                                                when (dest) {
+                                                    GalaDestination.BROWSER -> Icon(
                                                         painter = painterResource(
                                                             if (selected) R.drawable.ic_galaxy_filled else R.drawable.ic_galaxy_outlined
                                                         ),
@@ -1451,8 +1530,18 @@ fun GalaApp(
                                                                 scaleY = iconScale
                                                             }
                                                     )
-                                                } else {
-                                                    Icon(
+                                                    GalaDestination.VIDEOS -> Icon(
+                                                        painter = painterResource(R.drawable.ic_gala_browser_g),
+                                                        contentDescription = dest.label,
+                                                        tint = tint,
+                                                        modifier = Modifier
+                                                            .size(21.dp)
+                                                            .graphicsLayer {
+                                                                scaleX = iconScale
+                                                                scaleY = iconScale
+                                                            }
+                                                    )
+                                                    else -> Icon(
                                                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                                         contentDescription = dest.label,
                                                         tint = tint,
@@ -1468,10 +1557,12 @@ fun GalaApp(
                                                 Text(
                                                     text = dest.label,
                                                     style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = if (dest == GalaDestination.VIDEOS) 10.5.sp else MaterialTheme.typography.labelSmall.fontSize,
                                                         fontWeight = if (selected) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium
                                                     ),
                                                     color = tint,
-                                                    maxLines = 1
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                         }
@@ -1839,16 +1930,7 @@ fun GalaApp(
                             onYouTubeProgressChanged = viewModel::updateExternalProgress,
                             onYouTubeDurationChanged = viewModel::updateExternalDuration,
                             onYouTubeEnded = {
-                                if (!preferences.offlineMode) {
-                                    val cur = viewModel.activeOnlineStream.value
-                                    onlineViewModel.skipInUpNext(
-                                        forward = true,
-                                        currentTitle = cur?.title,
-                                        currentArtist = cur?.artist
-                                    ) { nextStream ->
-                                        viewModel.playOnlineStream(nextStream)
-                                    }
-                                }
+                                advanceOnlineTrack()
                             },
                             onYouTubeError = { failedStream, positionMs ->
                                 if (!preferences.offlineMode) {
@@ -2026,16 +2108,7 @@ fun GalaApp(
                         onProgressChanged = viewModel::updateExternalProgress,
                         onDurationChanged = viewModel::updateExternalDuration,
                         onEnded = {
-                            if (!preferences.offlineMode) {
-                                val cur = viewModel.activeOnlineStream.value
-                                onlineViewModel.skipInUpNext(
-                                    forward = true,
-                                    currentTitle = cur?.title,
-                                    currentArtist = cur?.artist
-                                ) { nextStream ->
-                                    viewModel.playOnlineStream(nextStream)
-                                }
-                            }
+                            advanceOnlineTrack()
                         },
                         onError = {
                             if (!preferences.offlineMode) {

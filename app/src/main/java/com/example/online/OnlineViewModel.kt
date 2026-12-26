@@ -19,10 +19,8 @@ enum class OnlineSearchFilter(val label: String) {
 }
 
 enum class UpNextFilter(val label: String) {
-    DISCOVER("Discover"),
     FAMILIAR("Familiar"),
     PARTY("Party"),
-    PUMP_UP("Pump-up"),
     WORKOUT("Workout"),
     CHILL("Chill")
 }
@@ -32,7 +30,7 @@ data class UpNextQueueState(
     val seedTitle: String = "",
     val seedArtist: String = "",
     val seedPageUrl: String = "",
-    val activeFilter: UpNextFilter = UpNextFilter.DISCOVER,
+    val activeFilter: UpNextFilter = UpNextFilter.FAMILIAR,
     val tracks: List<OnlineTrack> = emptyList(),
     val nextPage: Page? = null,
     val activePageUrl: String? = null,
@@ -432,7 +430,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
             val ytmRaw = mutableListOf<OnlineTrack>()
             val relatedRaw = mutableListOf<OnlineTrack>()
-            val query = buildFilterQuery(cleanTitle, artist, UpNextFilter.DISCOVER, genreHint)
+            val query = buildFilterQuery(cleanTitle, artist, UpNextFilter.FAMILIAR, genreHint)
             val ytmDeferred = async {
                 NewPipeService.fetchYouTubeMusicRecommendations(
                     title = cleanTitle,
@@ -1172,6 +1170,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         keepExistingQueue: Boolean = false,
         fromAsQueue: Boolean = false,
         asStableKey: String? = null,
+        onAutoAdvanceFailure: (() -> Unit)? = null,
         onReady: (ResolvedAudioStream) -> Unit
     ) {
         if (!_uiState.value.onlineEnabled) return
@@ -1319,14 +1318,18 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
                 is OnlineResult.Disabled -> handleResolveFailure(result.message, fromAsQueue)
-                is OnlineResult.Unavailable -> handleResolveFailure(result.message, fromAsQueue)
+                is OnlineResult.Unavailable -> handleResolveFailure(result.message, fromAsQueue, onAutoAdvanceFailure)
                 is OnlineResult.RateLimited -> handleResolveFailure(result.message, fromAsQueue)
-                is OnlineResult.Error -> handleResolveFailure(result.message, fromAsQueue)
+                is OnlineResult.Error -> handleResolveFailure(result.message, fromAsQueue, onAutoAdvanceFailure)
             }
         }
     }
 
-    private fun handleResolveFailure(message: String, fromAsQueue: Boolean = false) {
+    private fun handleResolveFailure(
+        message: String,
+        fromAsQueue: Boolean = false,
+        onAutoAdvanceFailure: (() -> Unit)? = null
+    ) {
         AppDiagnostics.error("YTMusic", "Stream resolve failed: $message", code = "RESOLVE_ERR")
         _uiState.update {
             it.copy(isResolvingStream = false, resolvingPageUrl = null, errorMessage = message)
@@ -1339,6 +1342,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             _upNextState.update {
                 it.copy(resolvingPageUrl = null, errorMessage = message)
             }
+        }
+        if (onAutoAdvanceFailure != null) {
+            onAutoAdvanceFailure()
         }
     }
 
@@ -1560,11 +1566,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 // Genre-locked SoundCloud supplement in parallel (so queue always hits 25-40 tracks)
                 val moodSuffix = when (filter) {
                     UpNextFilter.PARTY -> " party"
-                    UpNextFilter.PUMP_UP -> " aggressive energy"
                     UpNextFilter.WORKOUT -> " gym workout"
                     UpNextFilter.CHILL -> " chill"
                     UpNextFilter.FAMILIAR -> " hits"
-                    UpNextFilter.DISCOVER -> ""
                 }
                 val styleQueries = (listOf(query) + style.searchQueries.map { "$it$moodSuffix".trim() })
                     .map { it.trim() }
@@ -1584,7 +1588,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 val scSearchDeferred = async { NewPipeService.search(query) }
                 val relDeferred = if (NewPipeService.isSoundCloudUrl(sourcePageUrl) &&
-                    (filter == UpNextFilter.DISCOVER || filter == UpNextFilter.FAMILIAR)
+                    filter == UpNextFilter.FAMILIAR
                 ) {
                     async {
                         NewPipeService.fetchSoundCloudRelatedTracks(
@@ -1854,13 +1858,24 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         _asQueueState.update { it.copy(activeTrackKey = null) }
     }
 
+    private var lastAutoAdvanceAtMs: Long = 0L
+
     fun skipInUpNext(
         forward: Boolean,
         currentTitle: String? = null,
         currentArtist: String? = null,
         userInitiatedSkip: Boolean = false,
+        autoAdvanceAttempt: Int = 0,
         onReady: (ResolvedAudioStream) -> Unit
     ): Boolean {
+        if (!userInitiatedSkip && forward && autoAdvanceAttempt == 0) {
+            val now = System.currentTimeMillis()
+            if (now - lastAutoAdvanceAtMs < 1_500L) {
+                return false
+            }
+            lastAutoAdvanceAtMs = now
+        }
+
         if (_activeQueueSource.value == QueueSource.AS) {
             val asState = _asQueueState.value
             val asList = asState.tracks
@@ -1920,18 +1935,42 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             return true
         }
         val currentIdx = activeUrl?.let { url -> list.indexOfFirst { it.pageUrl == url } } ?: -1
-        val nextTrack = if (currentIdx == -1) {
-            if (forward) pickDistinctTrack(list, currentTitle) ?: list.first() else list.last()
+        val nextIdx = if (currentIdx == -1) {
+            if (forward) {
+                val picked = pickDistinctTrack(list, currentTitle)
+                if (picked != null) list.indexOf(picked).coerceAtLeast(0) else 0
+            } else list.lastIndex
         } else if (forward) {
-            list[(currentIdx + 1) % list.size]
+            (currentIdx + 1) % list.size
         } else {
-            list[(currentIdx - 1 + list.size) % list.size]
+            (currentIdx - 1 + list.size) % list.size
         }
+        val nextTrack = list[nextIdx]
         // Infinite radio feel: silently top up queue when within 6 tracks of the end
-        if (forward && list.size - (currentIdx + 1) <= 6) {
+        if (forward && list.size - (nextIdx + 1) <= 6) {
             loadMoreUpNext()
         }
-        resolveForPlayback(nextTrack, keepExistingQueue = true, onReady = onReady)
+        val retryOnFail: (() -> Unit)? = if (!userInitiatedSkip && forward && autoAdvanceAttempt < 3 && list.size > 1) {
+            {
+                _upNextState.update { it.copy(activePageUrl = nextTrack.pageUrl) }
+                skipInUpNext(
+                    forward = true,
+                    currentTitle = nextTrack.title,
+                    currentArtist = nextTrack.artist,
+                    userInitiatedSkip = false,
+                    autoAdvanceAttempt = autoAdvanceAttempt + 1,
+                    onReady = onReady
+                )
+            }
+        } else {
+            null
+        }
+        resolveForPlayback(
+            track = nextTrack,
+            keepExistingQueue = true,
+            onAutoAdvanceFailure = retryOnFail,
+            onReady = onReady
+        )
         return true
     }
 
@@ -2688,10 +2727,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 baseStyleQuery
             }
             return when (filter) {
-                UpNextFilter.DISCOVER -> baseStyleQuery
                 UpNextFilter.FAMILIAR -> if (!artistDuplicatesStyle) "$cleanArtist top tracks" else "$baseStyleQuery hits"
                 UpNextFilter.PARTY -> "$seed party"
-                UpNextFilter.PUMP_UP -> "$seed aggressive"
                 UpNextFilter.WORKOUT -> "$seed gym workout"
                 UpNextFilter.CHILL -> "$seed chill"
             }
@@ -2702,10 +2739,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             else -> coreTitle.ifBlank { title }
         }
         return when (filter) {
-            UpNextFilter.DISCOVER -> if (cleanArtist.isNotBlank()) "$cleanArtist similar artists" else "$coreTitle mix"
             UpNextFilter.FAMILIAR -> if (cleanArtist.isNotBlank()) "$cleanArtist top tracks" else "$seedContext hits"
             UpNextFilter.PARTY -> "$seedContext party hits"
-            UpNextFilter.PUMP_UP -> "$seedContext energy hype"
             UpNextFilter.WORKOUT -> "$seedContext workout gym"
             UpNextFilter.CHILL -> "$seedContext chill night vibe"
         }
