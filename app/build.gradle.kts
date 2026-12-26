@@ -102,7 +102,8 @@ abstract class CopyEffect69SoundTask : DefaultTask() {
     val bgNames = listOf(
       "250f73405a0efc21721413cd9f774b3c_0a4fee53.webp" to "bg_69_bar.webp",
       "Screenshot_20261222_201137_342ec3a3.jpg" to "bg_69_crimson.jpg",
-      "Screenshot_20261222_201107_3869f26f.jpg" to "bg_69_gala.jpg"
+      "Screenshot_20261222_201107_3869f26f.jpg" to "bg_69_gala.jpg",
+      "VID-20261226-WA0001_cb04e67e.mp4" to "no_media_loop.mp4"
     )
     bgSourceFiles.files.forEach { src ->
       val renamed = bgNames.firstOrNull { it.first == src.name }?.second ?: return@forEach
@@ -118,7 +119,8 @@ androidComponents {
       bgSourceFiles.from(
         rootProject.file("public/assets/aistudio/250f73405a0efc21721413cd9f774b3c_0a4fee53.webp"),
         rootProject.file("public/assets/aistudio/Screenshot_20261222_201137_342ec3a3.jpg"),
-        rootProject.file("public/assets/aistudio/Screenshot_20261222_201107_3869f26f.jpg")
+        rootProject.file("public/assets/aistudio/Screenshot_20261222_201107_3869f26f.jpg"),
+        rootProject.file("public/assets/aistudio/VID-20261226-WA0001_cb04e67e.mp4")
       )
     }
     variant.sources.assets?.addGeneratedSourceDirectory(taskProvider, CopyEffect69SoundTask::outputDir)

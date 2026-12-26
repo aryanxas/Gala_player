@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NorthWest
@@ -65,6 +68,8 @@ import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.feedback.LocalUiFeedback
+import com.example.online.DiscoveryDrawerMode
+import com.example.online.OnlineMixShelf
 import com.example.online.OnlinePlaylist
 import com.example.online.OnlineSearchFilter
 import com.example.online.OnlineTrack
@@ -80,15 +85,18 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import com.example.ui.components.NoMediaLoopVideo
 import com.example.ui.components.QuickPlayFlowCarousel
 import com.example.ui.components.QuickPlayItem
 import com.example.ui.components.SleekFlatChip
@@ -214,10 +222,34 @@ fun OnlineHomeContent(
     }
 
     // ===== REDESIGNED STUDIO FLOW SOUNDCLOUD HOME FEED =====
-    val quickPlayPool = remember(uiState.recentTracks, uiState.trendingTracks, uiState.quickPicks) {
-        (uiState.trendingTracks + uiState.recentTracks.take(4) + uiState.quickPicks)
-            .distinctBy { it.pageUrl }
-            .take(65)
+    val quickPlayPool = remember(
+        uiState.quickPlayTracks,
+        uiState.trendingTracks,
+        uiState.recentTracks,
+        uiState.quickPicks,
+        uiState.madeForYouTracks,
+        uiState.forYouTracks,
+        uiState.drawerShelves
+    ) {
+        val rawPool = uiState.quickPlayTracks +
+            uiState.trendingTracks +
+            uiState.recentTracks.take(6) +
+            uiState.quickPicks +
+            uiState.madeForYouTracks +
+            uiState.forYouTracks +
+            uiState.drawerShelves.flatMap { it.tracks }
+        val seenUrls = HashSet<String>()
+        val seenKeys = HashSet<String>()
+        val deduped = ArrayList<OnlineTrack>(200)
+        for (track in rawPool) {
+            if (track.pageUrl.isBlank() || !seenUrls.add(track.pageUrl)) continue
+            val normKey = "${track.title.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()}|" +
+                track.artist.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+            if (!seenKeys.add(normKey)) continue
+            deduped.add(track)
+            if (deduped.size >= 200) break
+        }
+        deduped
     }
     val quickPlayItems = remember(quickPlayPool, activeStreamPageUrl, activeStreamTitle, isStreamPlaying, uiState.resolvingPageUrl) {
         quickPlayPool.map { track ->
@@ -243,17 +275,30 @@ fun OnlineHomeContent(
     var showExtraGenres by remember { mutableStateOf(false) }
     var allMusicChipActive by remember { mutableStateOf(true) }
 
-    val featuredTrack = remember(uiState.madeForYouTracks, uiState.trendingTracks) {
-        uiState.madeForYouTracks.firstOrNull() ?: uiState.trendingTracks.lastOrNull()
+    val featuredTrack = remember(uiState.madeForYouTracks, uiState.forYouTracks, uiState.trendingTracks) {
+        uiState.madeForYouTracks.firstOrNull()
+            ?: uiState.forYouTracks.firstOrNull()
+            ?: uiState.trendingTracks.lastOrNull()
     }
-    val trendingColumns = remember(uiState.trendingTracks) {
-        uiState.trendingTracks.chunked(5).take(14)
+    val forYouSource = remember(uiState.forYouTracks, uiState.recentTracks, uiState.trendingTracks) {
+        when {
+            uiState.forYouTracks.isNotEmpty() -> uiState.forYouTracks
+            uiState.recentTracks.isNotEmpty() -> (uiState.recentTracks + uiState.trendingTracks).distinctBy { it.pageUrl }
+            else -> uiState.trendingTracks
+        }
+    }
+    val forYouColumns = remember(forYouSource) {
+        forYouSource.chunked(5).take(14)
     }
     val historyColumns = remember(uiState.recentTracks) {
         uiState.recentTracks.chunked(5)
     }
     val quickPickColumns = remember(uiState.quickPicks) {
         uiState.quickPicks.chunked(4).take(16)
+    }
+    var isDiscoveryDrawerExpanded by remember { mutableStateOf(true) }
+    var selectedDrawerShelfIndex by remember(uiState.drawerMode, uiState.drawerShelves.size) {
+        mutableStateOf(0)
     }
     val isRefreshingFeed = uiState.isLoadingHome || uiState.isLoadingCharts
 
@@ -493,21 +538,56 @@ fun OnlineHomeContent(
                 }
             }
 
-            // 3. "Trending songs for you" clean song rows with minimal waveform glyphs
-            if (trendingColumns.isNotEmpty()) {
-                item(key = "trending_songs_section") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Trending songs for you",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 20.sp
-                            ),
-                            color = Color(0xFFF3F6FA),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 18.dp)
-                        )
+            // 3. Bold, wide "FOR YOU" page based on history & familiar songs (replaces Trending)
+            if (forYouColumns.isNotEmpty()) {
+                item(key = "for_you_songs_section") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.testTag("for_you_section")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "FOR YOU",
+                                    style = MaterialTheme.typography.displaySmall.copy(
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = if (isCompactWidth) 30.sp else 36.sp,
+                                        letterSpacing = 3.2.sp,
+                                        lineHeight = 40.sp
+                                    ),
+                                    color = Color(0xFFF8FAFC),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("for_you_wide_heading")
+                                )
+                                SleekFlatChip(
+                                    label = "Play all",
+                                    selected = false,
+                                    onClick = {
+                                        feedback?.buttonTap()
+                                        forYouSource.firstOrNull()?.let { first ->
+                                            onlineViewModel.setQueueAndPlay(
+                                                forYouSource,
+                                                first,
+                                                onPlayResolvedStream
+                                            )
+                                        }
+                                    },
+                                    testTag = "for_you_play_all",
+                                    height = 30.dp
+                                )
+                            }
+                        }
 
                         if (uiState.isLoadingCharts) {
                             Box(
@@ -519,7 +599,7 @@ fun OnlineHomeContent(
                                 CircularProgressIndicator(color = Color(0xFF53D6C0), strokeWidth = 2.2.dp)
                             }
                         } else {
-                            val pagerState = rememberPagerState(pageCount = { trendingColumns.size })
+                            val pagerState = rememberPagerState(pageCount = { forYouColumns.size })
                             HorizontalPager(
                                 state = pagerState,
                                 contentPadding = PaddingValues(start = 16.dp, end = 34.dp),
@@ -542,7 +622,7 @@ fun OnlineHomeContent(
                                         },
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    trendingColumns[page].forEach { track ->
+                                    forYouColumns[page].forEach { track ->
                                         val isCurrent = isActiveOnlineTrack(track, activeStreamPageUrl, activeStreamTitle)
                                         OnlineTrendingCleanRow(
                                             track = track,
@@ -566,13 +646,270 @@ fun OnlineHomeContent(
                                                     onOpenNowPlaying()
                                                 } else {
                                                     onlineViewModel.setQueueAndPlay(
-                                                        uiState.trendingTracks,
+                                                        forYouSource,
                                                         track,
                                                         onPlayResolvedStream
                                                     )
                                                 }
                                             }
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3b. Smart Discovery Drawer:
+            //  - Selected preferences -> trending songs in each picked song's genre
+            //  - Skipped & no history -> World Trending until user listens to any song
+            //  - Has history -> dynamically formed from user's listening history
+            item(key = "smart_discovery_drawer") {
+                val drawerTitle = when (uiState.drawerMode) {
+                    DiscoveryDrawerMode.PREFERENCE_GENRES -> "GENRE TASTE DRAWER"
+                    DiscoveryDrawerMode.WORLD_TRENDING -> "WORLD TRENDING DRAWER"
+                    DiscoveryDrawerMode.HISTORY -> "LISTENING HISTORY DRAWER"
+                }
+                val drawerSubtitle = when (uiState.drawerMode) {
+                    DiscoveryDrawerMode.PREFERENCE_GENRES -> "Trending in the genres of your selected songs"
+                    DiscoveryDrawerMode.WORLD_TRENDING -> "World trending until you listen to any song"
+                    DiscoveryDrawerMode.HISTORY -> "Formed from the songs & genres you play"
+                }
+                val safeShelfIndex = selectedDrawerShelfIndex.coerceIn(0, (uiState.drawerShelves.size - 1).coerceAtLeast(0))
+                val activeShelf: OnlineMixShelf? = uiState.drawerShelves.getOrNull(safeShelfIndex)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFF101926).copy(alpha = 0.88f),
+                                    Color(0xFF0A0F18).copy(alpha = 0.94f)
+                                )
+                            )
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = Color(0xFF00E5FF).copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(22.dp)
+                        )
+                        .testTag("discovery_drawer_card")
+                ) {
+                    // Drawer header handle row
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                feedback?.buttonTap()
+                                isDiscoveryDrawerExpanded = !isDiscoveryDrawerExpanded
+                            }
+                            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+                            .testTag("discovery_drawer_toggle")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(bottom = 8.dp)
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.26f))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = drawerTitle,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 13.5.sp,
+                                        letterSpacing = 1.6.sp
+                                    ),
+                                    color = Color(0xFF00E5FF),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = drawerSubtitle,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = Color(0xFF9FB0C7),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    feedback?.buttonTap()
+                                    onlineViewModel.refreshDiscoveryDrawer(forceRefresh = true)
+                                },
+                                modifier = Modifier.testTag("discovery_drawer_refresh")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh drawer",
+                                    tint = Color(0xFFCBD5E1),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    feedback?.buttonTap()
+                                    isDiscoveryDrawerExpanded = !isDiscoveryDrawerExpanded
+                                },
+                                modifier = Modifier.testTag("discovery_drawer_expand_icon")
+                            ) {
+                                Icon(
+                                    imageVector = if (isDiscoveryDrawerExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (isDiscoveryDrawerExpanded) "Collapse drawer" else "Expand drawer",
+                                    tint = Color(0xFFF3F6FA),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = isDiscoveryDrawerExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            when {
+                                uiState.isLoadingDrawer && uiState.drawerShelves.isEmpty() -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 18.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = Color(0xFF00E5FF),
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Text(
+                                            text = "Building your drawer…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF9FB0C7)
+                                        )
+                                    }
+                                }
+                                uiState.drawerShelves.isEmpty() -> {
+                                    Text(
+                                        text = "Pull to refresh or play a song to fill your drawer.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color(0xFF9FB0C7),
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                    )
+                                }
+                                else -> {
+                                    // Genre / World / History chips inside the drawer
+                                    LazyRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(horizontal = 14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(uiState.drawerShelves.size) { index ->
+                                            val shelf = uiState.drawerShelves[index]
+                                            SleekFlatChip(
+                                                label = shelf.title,
+                                                selected = index == safeShelfIndex,
+                                                onClick = {
+                                                    feedback?.tabSwitch()
+                                                    selectedDrawerShelfIndex = index
+                                                },
+                                                testTag = "drawer_shelf_chip_$index"
+                                            )
+                                        }
+                                    }
+
+                                    if (activeShelf != null) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = activeShelf.subtitle,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                color = Color(0xFFE2E8F0),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            SleekFlatChip(
+                                                label = "Play all",
+                                                selected = false,
+                                                height = 28.dp,
+                                                onClick = {
+                                                    feedback?.buttonTap()
+                                                    activeShelf.tracks.firstOrNull()?.let { first ->
+                                                        onlineViewModel.setQueueAndPlay(
+                                                            activeShelf.tracks,
+                                                            first,
+                                                            onPlayResolvedStream
+                                                        )
+                                                    }
+                                                },
+                                                testTag = "drawer_play_all"
+                                            )
+                                        }
+
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            activeShelf.tracks.take(8).forEach { track ->
+                                                val isCurrent = isActiveOnlineTrack(track, activeStreamPageUrl, activeStreamTitle)
+                                                OnlineTrendingCleanRow(
+                                                    track = track,
+                                                    isResolving = uiState.resolvingPageUrl == track.pageUrl,
+                                                    isCurrent = isCurrent,
+                                                    isPlaying = isStreamPlaying,
+                                                    isLiked = track.pageUrl in uiState.likedUrls,
+                                                    showWaveform = false,
+                                                    waveformWidthDp = waveformW,
+                                                    onToggleLike = {
+                                                        feedback?.buttonTap()
+                                                        onlineViewModel.toggleLike(track)
+                                                    },
+                                                    onAddToQueue = {
+                                                        feedback?.buttonTap()
+                                                        onAddToUpNext(track)
+                                                    },
+                                                    onClick = {
+                                                        feedback?.buttonTap()
+                                                        if (isCurrent) {
+                                                            onOpenNowPlaying()
+                                                        } else {
+                                                            onlineViewModel.setQueueAndPlay(
+                                                                activeShelf.tracks,
+                                                                track,
+                                                                onPlayResolvedStream
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1053,7 +1390,7 @@ private fun OnlineSearchContent(
             if (recentThumbs.isNotEmpty()) {
                 item(key = "recent_header") {
                     Text(
-                        text = if (uiState.recentTracks.isNotEmpty()) "Recent searches" else "Trending now",
+                        text = if (uiState.recentTracks.isNotEmpty()) "Recent searches" else "For you",
                         style = MaterialTheme.typography.titleSmall,
                         color = atm.textSecondary,
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
@@ -1212,12 +1549,20 @@ private fun OnlineSearchContent(
         if (uiState.searchFilter == OnlineSearchFilter.PLAYLISTS) {
             if (uiState.searchPlaylists.isEmpty()) {
                 item(key = "search_pl_empty") {
-                    OnlineStateCard(
-                        icon = Icons.Rounded.QueueMusic,
-                        title = "No playlists found",
-                        body = "Try another keyword or switch to Songs.",
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        NoMediaLoopVideo(height = 185.dp, cornerRadius = 22.dp)
+                        OnlineStateCard(
+                            icon = Icons.Rounded.QueueMusic,
+                            title = "No playlists found",
+                            body = "Try another keyword or switch to Songs."
+                        )
+                    }
                 }
             } else {
                 items(
@@ -1239,12 +1584,20 @@ private fun OnlineSearchContent(
         } else {
             if (uiState.searchResults.isEmpty()) {
                 item(key = "search_empty") {
-                    OnlineStateCard(
-                        icon = Icons.Rounded.Public,
-                        title = "No matching songs",
-                        body = "Type a song or artist to search YouTube Music in real time.",
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        NoMediaLoopVideo(height = 185.dp, cornerRadius = 22.dp)
+                        OnlineStateCard(
+                            icon = Icons.Rounded.Public,
+                            title = "No matching songs",
+                            body = "Type a song or artist to search YouTube Music in real time."
+                        )
+                    }
                 }
             } else {
                 val topTrack = uiState.searchResults.first()
@@ -1545,7 +1898,7 @@ fun OnlineScreen(
                 OnlineStateCard(
                     icon = Icons.Rounded.CloudOff,
                     title = "Offline Mode is active",
-                    body = "Switch to Online to explore YouTube Music trending songs and personalized mixes."
+                    body = "Switch to Online to explore YouTube Music For You mixes and personalized songs."
                 )
                 val glassTokens = LocalGlassTokens.current
                 Button(

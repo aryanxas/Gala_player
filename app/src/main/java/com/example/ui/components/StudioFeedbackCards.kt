@@ -69,8 +69,6 @@ fun StudioSoundAndHapticsSection(
     onToggleSoundTrackChange: (Boolean) -> Unit,
     onToggleSoundBassFull: (Boolean) -> Unit,
     onToggleHapticsMaster: (Boolean) -> Unit,
-    onToggleHapticBassBeat: (Boolean) -> Unit,
-    onBassIntensityChange: (Float) -> Unit,
     onToggleHapticButtons: (Boolean) -> Unit,
     onToggleHapticTabs: (Boolean) -> Unit,
     onToggleHapticTogglesSliders: (Boolean) -> Unit,
@@ -92,7 +90,6 @@ fun StudioSoundAndHapticsSection(
     ).count { it }
 
     val activeHapticCount = listOf(
-        preferences.hapticOnBassBeat,
         preferences.hapticOnButtons,
         preferences.hapticOnTabs,
         preferences.hapticOnTogglesSliders,
@@ -189,7 +186,7 @@ fun StudioSoundAndHapticsSection(
             icon = Icons.Rounded.Vibration,
             title = "Haptics",
             subtitle = if (preferences.hapticsEnabled) {
-                "$activeHapticCount of 5 active · Bass ${(preferences.bassVibrationIntensity * 100f).roundToInt()}%"
+                "$activeHapticCount of 4 active"
             } else {
                 "All haptics off"
             },
@@ -208,61 +205,6 @@ fun StudioSoundAndHapticsSection(
             expandButtonTestTag = "studio_haptics_expand_button"
         ) {
             val enabled = preferences.hapticsEnabled
-            val bassSliderEnabled = enabled && preferences.hapticOnBassBeat
-            FeedbackSubToggleRow(
-                label = "Bass beat vibration",
-                subtitle = "Runs when app is open or screen is off",
-                checked = preferences.hapticOnBassBeat,
-                masterEnabled = enabled,
-                testTag = "haptic_toggle_bass_beat",
-                onCheckedChange = {
-                    feedback?.toggleChanged(it)
-                    onToggleHapticBassBeat(it)
-                }
-            )
-
-            // Continuous bass vibration intensity slider
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
-                    .alpha(if (bassSliderEnabled) 1f else 0.42f)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Bass intensity",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = atm.textSecondary
-                    )
-                    Text(
-                        text = "${(preferences.bassVibrationIntensity * 100f).roundToInt()}%",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = atm.primary
-                    )
-                }
-                Slider(
-                    value = preferences.bassVibrationIntensity,
-                    onValueChange = onBassIntensityChange,
-                    valueRange = 0.15f..1.0f,
-                    enabled = bassSliderEnabled,
-                    colors = SliderDefaults.colors(
-                        thumbColor = atm.primary,
-                        activeTrackColor = atm.primary,
-                        inactiveTrackColor = atm.surfaceElevated,
-                        disabledThumbColor = atm.textTertiary,
-                        disabledActiveTrackColor = atm.textTertiary.copy(alpha = 0.4f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("haptic_bass_intensity_slider")
-                )
-            }
-
-            HorizontalDivider(color = atm.trackBackground.copy(alpha = 0.65f), thickness = 0.7.dp)
 
             FeedbackSubToggleRow(
                 label = "Button taps",

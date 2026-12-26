@@ -91,6 +91,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -116,6 +117,7 @@ import com.example.ui.components.EmptyLibraryHero
 import com.example.ui.components.LocalCustomAppLogo
 import com.example.ui.components.LocalThemeRippleController
 import com.example.ui.components.MinimalWaveformGlyph
+import com.example.ui.components.NoMediaLoopVideo
 import com.example.ui.components.QuickPlayFlowCarousel
 import com.example.ui.components.QuickPlayItem
 import com.example.ui.components.SleekFlatChip
@@ -471,12 +473,24 @@ fun HomeScreen(
 
                                 if (songMixColumns.isEmpty()) {
                                     item {
-                                        Text(
-                                            text = "No tracks match \"${selectedMood?.displayName}\" yet. Tap All to view everything.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = atm.textSecondary,
-                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 18.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            NoMediaLoopVideo(
+                                                height = 175.dp,
+                                                cornerRadius = 22.dp
+                                            )
+                                            Text(
+                                                text = "No tracks match \"${selectedMood?.displayName}\" yet. Tap All to view everything.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = atm.textSecondary,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
                                     }
                                 } else {
                                     item {
@@ -792,10 +806,12 @@ fun HomeScreen(
                                                 )
                                             } else {
                                                 Image(
-                                                    painter = painterResource(R.drawable.gala_app_logo),
+                                                    painter = painterResource(R.drawable.ic_gala_browser_g),
                                                     contentDescription = "Gala Player logo",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .padding(5.dp)
                                                 )
                                             }
                                         }
@@ -812,21 +828,14 @@ fun HomeScreen(
                                                 softWrap = false,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            if (!isCompactViewport) {
-                                                val subtitle = if (isOnlineHome) {
-                                                    "YT Music"
-                                                } else if (tracks.isNotEmpty()) {
-                                                    "${tracks.size} tracks · $analyzedCount BPM"
-                                                } else ""
-                                                if (subtitle.isNotEmpty()) {
-                                                    Text(
-                                                        text = subtitle,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = atm.textTertiary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
+                                            if (!isCompactViewport && !isOnlineHome && tracks.isNotEmpty()) {
+                                                Text(
+                                                    text = "${tracks.size} tracks · $analyzedCount BPM",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = atm.textTertiary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
                                         }
                                     }

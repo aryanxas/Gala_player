@@ -30,7 +30,10 @@ data class UpNextQueueState(
     val seedTitle: String = "",
     val seedArtist: String = "",
     val seedPageUrl: String = "",
+    val seedVideoId: String = "",
     val activeFilter: UpNextFilter = UpNextFilter.FAMILIAR,
+    val radioChips: List<YtMusicRadioChip> = emptyList(),
+    val selectedRadioChipLabel: String? = null,
     val tracks: List<OnlineTrack> = emptyList(),
     val nextPage: Page? = null,
     val activePageUrl: String? = null,
@@ -46,6 +49,12 @@ data class UpNextQueueState(
     val hasMore: Boolean get() = nextPage != null
     val mixTitle: String
         get() = if (seedTitle.isBlank()) "Up Next Mix" else "$seedTitle Mix"
+}
+
+enum class DiscoveryDrawerMode {
+    PREFERENCE_GENRES,
+    WORLD_TRENDING,
+    HISTORY
 }
 
 data class OnlineMixShelf(
@@ -65,9 +74,16 @@ data class OnlineUiState(
     val searchResults: List<OnlineTrack> = emptyList(),
     val searchPlaylists: List<OnlinePlaylist> = emptyList(),
     val isSearching: Boolean = false,
-    // SoundCloud Home / Explore shelves
+    // For You & Discovery Drawer shelves
     val trendingTracks: List<OnlineTrack> = emptyList(),
+    val forYouTracks: List<OnlineTrack> = emptyList(),
+    val forYouSubtitle: String = "Based on your history & familiar songs",
+    val drawerMode: DiscoveryDrawerMode = DiscoveryDrawerMode.WORLD_TRENDING,
+    val drawerShelves: List<OnlineMixShelf> = emptyList(),
+    val isLoadingDrawer: Boolean = false,
+    val selectedStarterSongs: List<String> = emptyList(),
     val quickPicks: List<OnlineTrack> = emptyList(),
+    val quickPlayTracks: List<OnlineTrack> = emptyList(),
     val madeForYouTracks: List<OnlineTrack> = emptyList(),
     val madeForYouSubtitle: String = "Fresh picks tuned to your listening",
     val becauseYouLikeTitle: String = "",
@@ -77,7 +93,7 @@ data class OnlineUiState(
     val recommendedPlaylists: List<OnlinePlaylist> = emptyList(),
     val isLoadingHome: Boolean = false,
     val isLoadingCharts: Boolean = false,
-    // Selected SoundCloud playlist viewer
+    // Selected playlist viewer
     val selectedPlaylist: OnlinePlaylist? = null,
     val playlistTracks: List<OnlineTrack> = emptyList(),
     val isLoadingPlaylist: Boolean = false,
@@ -129,6 +145,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private var searchJob: Job? = null
     private var liveSearchJob: Job? = null
     private var homeJob: Job? = null
+    private var quickPlayTopUpJob: Job? = null
     private var chartsJob: Job? = null
     private var playlistJob: Job? = null
     private var resolveJob: Job? = null
@@ -231,22 +248,63 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private var hadListeningHistory = false
+    private var lastDrawerSignature = ""
+    private var drawerJob: Job? = null
+
     init {
         viewModelScope.launch {
             personalizationStore.state.collect { pState ->
                 val genres = pState.topGenres(4)
+                val hasHistoryNow = pState.recentTracks.isNotEmpty()
+                val switchedToHistory = !hadListeningHistory && hasHistoryNow
+                hadListeningHistory = hasHistoryNow
+                val storedPrefs = galaPreferStore?.state?.value
+                val preferredSongs = _uiState.value.selectedStarterSongs
+                    .ifEmpty { storedPrefs?.selectedStarterSongs.orEmpty() }
+                val preferredGenres = _uiState.value.starterGenresSeeded
+                    .ifEmpty { storedPrefs?.selectedStarterGenres.orEmpty() }
+                val activeMode = resolveDrawerMode(
+                    hasHistory = hasHistoryNow,
+                    skippedOnboarding = storedPrefs?.skippedOnboarding == true,
+                    starterGenres = preferredGenres,
+                    starterSongs = preferredSongs
+                )
+                val activeForYouSubtitle = when (activeMode) {
+                    DiscoveryDrawerMode.HISTORY -> "Based on your history & familiar songs"
+                    DiscoveryDrawerMode.PREFERENCE_GENRES -> "Picked from your favorite starter songs"
+                    DiscoveryDrawerMode.WORLD_TRENDING -> "World picks until you listen to a song"
+                }
                 _uiState.update {
                     it.copy(
                         likedUrls = pState.likedUrls,
                         likedTracks = pState.likedTracks,
                         recentTracks = pState.recentTracks,
                         recentQueries = pState.recentQueries,
-                        topGenres = genres
+                        topGenres = genres,
+                        drawerMode = activeMode,
+                        forYouSubtitle = activeForYouSubtitle,
+                        selectedStarterSongs = preferredSongs
                     )
                 }
                 rebuildLibraryRelatedFromCache(pState.recentTracks, genres)
+                if (switchedToHistory && _uiState.value.onlineEnabled) {
+                    refreshDiscoveryDrawer(forceRefresh = true)
+                }
             }
         }
+    }
+
+    private fun resolveDrawerMode(
+        hasHistory: Boolean,
+        skippedOnboarding: Boolean,
+        starterGenres: List<String>,
+        starterSongs: List<String>
+    ): DiscoveryDrawerMode = when {
+        hasHistory -> DiscoveryDrawerMode.HISTORY
+        !skippedOnboarding && (starterGenres.isNotEmpty() || starterSongs.isNotEmpty()) ->
+            DiscoveryDrawerMode.PREFERENCE_GENRES
+        else -> DiscoveryDrawerMode.WORLD_TRENDING
     }
 
     private var libraryRelatedJob: Job? = null
@@ -287,6 +345,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         lastAdaptedSeedKey = ""
         homeLoadedOnce = false
 
+        drawerJob?.cancel()
+        lastDrawerSignature = ""
+        hadListeningHistory = false
         _upNextState.value = UpNextQueueState()
         _activeQueueSource.value = QueueSource.YT
         _asQueueState.value = AsQueueState()
@@ -297,6 +358,12 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 searchPlaylists = emptyList(),
                 isSearching = false,
                 trendingTracks = emptyList(),
+                forYouTracks = emptyList(),
+                forYouSubtitle = "Based on your history & familiar songs",
+                drawerMode = DiscoveryDrawerMode.WORLD_TRENDING,
+                drawerShelves = emptyList(),
+                isLoadingDrawer = false,
+                selectedStarterSongs = emptyList(),
                 quickPicks = emptyList(),
                 madeForYouTracks = emptyList(),
                 madeForYouSubtitle = "Fresh picks tuned to your listening",
@@ -366,19 +433,49 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Immediately seeds the Home feed and initial Up Next queue from onboarding starter genres.
+     * Immediately seeds the For You feed, Discovery Drawer (trending tracks in each picked song's
+     * genre), and initial Up Next queue from onboarding starter selections.
      */
-    fun seedFromStarterGenres(genres: List<String>) {
-        val cleaned = genres.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (cleaned.isEmpty()) return
-        _uiState.update { it.copy(starterGenresSeeded = cleaned) }
+    fun seedFromStarterGenres(genres: List<String>, selectedSongs: List<String> = emptyList()) {
+        val cleanedSongs = selectedSongs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val mappedGenres = if (genres.isNotEmpty()) genres else genresForStarterSongs(cleanedSongs)
+        val cleaned = mappedGenres.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleaned.isEmpty() && cleanedSongs.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    starterGenresSeeded = emptyList(),
+                    selectedStarterSongs = emptyList(),
+                    drawerMode = if (it.recentTracks.isNotEmpty()) DiscoveryDrawerMode.HISTORY else DiscoveryDrawerMode.WORLD_TRENDING,
+                    forYouSubtitle = if (it.recentTracks.isNotEmpty()) {
+                        "Based on your history & familiar songs"
+                    } else {
+                        "World picks until you listen to a song"
+                    }
+                )
+            }
+            refreshDiscoveryDrawer(forceRefresh = true)
+            return
+        }
+        _uiState.update {
+            it.copy(
+                starterGenresSeeded = cleaned,
+                selectedStarterSongs = cleanedSongs,
+                drawerMode = if (it.recentTracks.isNotEmpty()) DiscoveryDrawerMode.HISTORY else DiscoveryDrawerMode.PREFERENCE_GENRES,
+                forYouSubtitle = if (it.recentTracks.isNotEmpty()) {
+                    "Based on your history & familiar songs"
+                } else {
+                    "Picked from your favorite starter songs"
+                }
+            )
+        }
         viewModelScope.launch {
             personalizationStore.seedStarterGenres(cleaned)
             homeLoadedOnce = false
             loadHomeFeed(forceRefresh = true)
-            val seedQuery = cleaned.first()
-            if (NewPipeConfig.ONLINE_ENABLED && _upNextState.value.tracks.isEmpty()) {
-                val res = NewPipeService.search(seedQuery)
+            refreshDiscoveryDrawer(forceRefresh = true)
+            val seedQuery = cleanedSongs.firstOrNull() ?: cleaned.firstOrNull().orEmpty()
+            if (seedQuery.isNotBlank() && NewPipeConfig.ONLINE_ENABLED && _upNextState.value.tracks.isEmpty()) {
+                val res = NewPipeService.searchYouTubeMusic(seedQuery, limit = 30)
                 if (res is OnlineResult.Success) {
                     val seededQueue = enforceNoBackToBackArtist(
                         NewPipeService.deduplicateTracks(res.data),
@@ -396,6 +493,168 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * Populates the smart Discovery Drawer following the 3-state rule:
+     * 1. User has listening history -> form drawer from listening history genres & artists.
+     * 2. User picked starter preference songs (and no history yet) -> show trending songs in
+     *    the same genre as each picked song.
+     * 3. User clicked "Skip for now" (and no history yet) -> show World Trending songs until
+     *    they listen to any song.
+     */
+    fun refreshDiscoveryDrawer(forceRefresh: Boolean = false) {
+        if (!_uiState.value.onlineEnabled) return
+        val pState = personalizationStore.state.value
+        val storedPrefs = galaPreferStore?.state?.value
+        val hasHistory = pState.recentTracks.isNotEmpty()
+        val pickedSongs = _uiState.value.selectedStarterSongs
+            .ifEmpty { storedPrefs?.selectedStarterSongs.orEmpty() }
+        val pickedGenres = (_uiState.value.starterGenresSeeded
+            .ifEmpty { storedPrefs?.selectedStarterGenres.orEmpty() } +
+            genresForStarterSongs(pickedSongs)).distinct()
+
+        val mode = resolveDrawerMode(
+            hasHistory = hasHistory,
+            skippedOnboarding = storedPrefs?.skippedOnboarding == true,
+            starterGenres = pickedGenres,
+            starterSongs = pickedSongs
+        )
+        val signature = when (mode) {
+            DiscoveryDrawerMode.HISTORY -> "H|${pState.recentTracks.take(3).joinToString(",") { it.pageUrl }}|${pState.topGenres(4).joinToString(",")}"
+            DiscoveryDrawerMode.PREFERENCE_GENRES -> "P|${pickedGenres.joinToString(",")}"
+            DiscoveryDrawerMode.WORLD_TRENDING -> "W"
+        }
+        if (!forceRefresh && signature == lastDrawerSignature && _uiState.value.drawerShelves.isNotEmpty()) {
+            return
+        }
+        lastDrawerSignature = signature
+        drawerJob?.cancel()
+        drawerJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    drawerMode = mode,
+                    isLoadingDrawer = true,
+                    forYouSubtitle = when (mode) {
+                        DiscoveryDrawerMode.HISTORY -> "Based on your history & familiar songs"
+                        DiscoveryDrawerMode.PREFERENCE_GENRES -> "Picked from your favorite starter songs"
+                        DiscoveryDrawerMode.WORLD_TRENDING -> "World picks until you listen to a song"
+                    }
+                )
+            }
+            val skipped = pState.skippedUrls
+            val shelves: List<OnlineMixShelf> = when (mode) {
+                DiscoveryDrawerMode.PREFERENCE_GENRES -> {
+                    val targetGenres = pickedGenres.take(8)
+                    val deferreds = targetGenres.map { genre ->
+                        async {
+                            val q = trendingQueryForGenre(genre)
+                            val ytmRes = NewPipeService.fetchYouTubeMusicTrendingSongs(genreQuery = q, limit = 16)
+                            val raw = (ytmRes as? OnlineResult.Success)?.data.orEmpty()
+                                .ifEmpty {
+                                    (NewPipeService.searchYouTubeMusic(q, limit = 16) as? OnlineResult.Success)
+                                        ?.data.orEmpty()
+                                }
+                            val cleaned = NewPipeService.deduplicateTracks(raw)
+                                .filterNot { it.pageUrl in skipped }
+                                .take(16)
+                            if (cleaned.isEmpty()) null else OnlineMixShelf(
+                                id = "drawer_pref_${genre.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
+                                title = genre,
+                                subtitle = "Trending in $genre",
+                                tracks = cleaned
+                            )
+                        }
+                    }
+                    deferreds.mapNotNull { it.await() }
+                }
+                DiscoveryDrawerMode.WORLD_TRENDING -> {
+                    val queries = listOf(
+                        "World Top Hits" to "worldwide top hits",
+                        "Global Viral" to "global viral songs",
+                        "Trending Worldwide" to "international chart hits"
+                    )
+                    queries.map { (title, q) ->
+                        async {
+                            val ytmRes = NewPipeService.fetchYouTubeMusicTrendingSongs(genreQuery = q, limit = 18)
+                            val raw = (ytmRes as? OnlineResult.Success)?.data.orEmpty()
+                                .ifEmpty {
+                                    (NewPipeService.searchYouTubeMusic(q, limit = 18) as? OnlineResult.Success)
+                                        ?.data.orEmpty()
+                                }
+                            val cleaned = NewPipeService.deduplicateTracks(raw)
+                                .filterNot { it.pageUrl in skipped }
+                                .take(18)
+                            if (cleaned.isEmpty()) null else OnlineMixShelf(
+                                id = "drawer_world_${title.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
+                                title = title,
+                                subtitle = "World trending now",
+                                tracks = cleaned
+                            )
+                        }
+                    }.mapNotNull { it.await() }
+                }
+                DiscoveryDrawerMode.HISTORY -> {
+                    val topHistoryGenres = pState.topGenres(4).filter { it.isNotBlank() }
+                    val topArtists = pState.topArtists(2).filter { it.isNotBlank() }
+                    val seeds = buildList {
+                        topHistoryGenres.forEach { g ->
+                            add(Triple(g, "More $g from your history", trendingQueryForGenre(g)))
+                        }
+                        if (size < 4) {
+                            topArtists.forEach { a ->
+                                add(Triple("Like $a", "Inspired by listening to $a", "$a similar songs"))
+                            }
+                        }
+                        if (isEmpty()) {
+                            val latest = pState.recentTracks.first()
+                            add(Triple("More like ${latest.title.take(22)}", "Based on your recent listen", "${latest.title} ${latest.artist} similar"))
+                        }
+                    }.distinctBy { it.first.lowercase() }.take(5)
+
+                    seeds.map { (label, subtitle, query) ->
+                        async {
+                            val ytmRes = NewPipeService.searchYouTubeMusic(query, limit = 16)
+                            val raw = (ytmRes as? OnlineResult.Success)?.data.orEmpty()
+                                .ifEmpty {
+                                    (NewPipeService.fetchYouTubeMusicTrendingSongs(genreQuery = query, limit = 16) as? OnlineResult.Success)
+                                        ?.data.orEmpty()
+                                }
+                            val cleaned = NewPipeService.deduplicateTracks(raw)
+                                .filterNot { it.pageUrl in skipped }
+                                .take(16)
+                            if (cleaned.isEmpty()) null else OnlineMixShelf(
+                                id = "drawer_hist_${label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
+                                title = label,
+                                subtitle = subtitle,
+                                tracks = cleaned
+                            )
+                        }
+                    }.mapNotNull { it.await() }
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    drawerMode = mode,
+                    drawerShelves = shelves,
+                    isLoadingDrawer = false
+                )
+            }
+            if (_upNextState.value.tracks.isEmpty() && shelves.isNotEmpty()) {
+                val firstShelf = shelves.first()
+                _upNextState.update {
+                    it.copy(
+                        seedKey = "drawer|${firstShelf.id}",
+                        seedTitle = firstShelf.title,
+                        seedArtist = "",
+                        tracks = firstShelf.tracks,
+                        isLoadingInitial = false,
+                        errorMessage = null
+                    )
                 }
             }
         }
@@ -858,10 +1117,39 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } else null
 
+            val forYouPool = NewPipeService.deduplicateTracks(
+                pState.recentTracks.take(12) +
+                    pState.likedTracks.take(8) +
+                    madeRaw.take(18) +
+                    trending.take(15)
+            ).filterNot { it.pageUrl in skipped }
+            val forYouTracks = if (pState.recentTracks.isNotEmpty()) {
+                forYouPool.take(35)
+            } else {
+                enforceNoBackToBackArtist(forYouPool, limit = 35)
+            }
+
+            val initialQuickPlaySeed = deduplicateQuickPlayTracks(
+                trending +
+                    pState.recentTracks.take(8) +
+                    pState.likedTracks.take(8) +
+                    quickPicks +
+                    madeForYou +
+                    becauseTracks +
+                    scChartsBackup +
+                    mixResults.flatMap { it.second }
+            ).filterNot { it.pageUrl in skipped }
+            val initialQuickPlay = enforceNoBackToBackArtist(
+                initialQuickPlaySeed,
+                limit = QUICK_PLAY_TARGET_COUNT
+            )
+
             _uiState.update {
                 it.copy(
                     trendingTracks = trending,
+                    forYouTracks = forYouTracks,
                     quickPicks = quickPicks,
+                    quickPlayTracks = initialQuickPlay,
                     madeForYouTracks = madeForYou,
                     madeForYouSubtitle = madeSubtitle,
                     becauseYouLikeTitle = "Because you like $becauseLabel",
@@ -872,8 +1160,106 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     errorMessage = firstError
                 )
             }
+            refreshDiscoveryDrawer(forceRefresh = forceRefresh)
             rebuildLibraryRelatedFromCache(pState.recentTracks, pState.topGenres(4))
+            topUpQuickPlayTo200(
+                seedTracks = initialQuickPlay,
+                topGenres = topGenres,
+                topArtists = topArtists,
+                skipped = skipped
+            )
         }
+    }
+
+    private fun deduplicateQuickPlayTracks(tracks: List<OnlineTrack>): List<OnlineTrack> {
+        val seenUrls = LinkedHashSet<String>()
+        val seenKeys = LinkedHashSet<String>()
+        val out = ArrayList<OnlineTrack>(tracks.size)
+        for (track in tracks) {
+            val url = track.pageUrl.trim()
+            if (url.isBlank() || url in seenUrls) continue
+            val normTitle = track.title.lowercase().replace(Regex("""[^a-z0-9]+"""), " ").trim()
+            val normArtist = track.artist.lowercase().replace(Regex("""[^a-z0-9]+"""), " ").trim()
+            val key = "$normTitle|$normArtist"
+            if (normTitle.isNotBlank() && key in seenKeys) continue
+            seenUrls.add(url)
+            if (normTitle.isNotBlank()) seenKeys.add(key)
+            out.add(track)
+        }
+        return out
+    }
+
+    private fun topUpQuickPlayTo200(
+        seedTracks: List<OnlineTrack>,
+        topGenres: List<String>,
+        topArtists: List<String>,
+        skipped: Set<String>
+    ) {
+        quickPlayTopUpJob?.cancel()
+        if (seedTracks.size >= QUICK_PLAY_TARGET_COUNT) return
+        quickPlayTopUpJob = viewModelScope.launch {
+            val candidateQueries = buildList {
+                topArtists.forEach { add("$it popular songs") }
+                topGenres.forEach { add("$it top hits") }
+                addAll(
+                    listOf(
+                        "top global songs 2025",
+                        "viral pop hits playlist",
+                        "indian trending songs",
+                        "hip hop rap hits",
+                        "electronic dance hits",
+                        "rnb soul chill songs",
+                        "indie rock favorites",
+                        "phonk gym drive songs",
+                        "lofi chill beats",
+                        "latin reggaeton hits",
+                        "bollywood romantic hits",
+                        "punjabi viral hits",
+                        "tamil telugu viral songs",
+                        "kpop trending songs",
+                        "classic rock anthems"
+                    )
+                )
+            }.distinct()
+
+            val accumulated = ArrayList<OnlineTrack>(QUICK_PLAY_TARGET_COUNT + 40)
+            accumulated.addAll(seedTracks)
+
+            // Fetch in small parallel batches until we reach 200 unique tracks
+            for (batch in candidateQueries.chunked(3)) {
+                val uniqueNow = deduplicateQuickPlayTracks(accumulated).filterNot { it.pageUrl in skipped }
+                if (uniqueNow.size >= QUICK_PLAY_TARGET_COUNT) break
+                val batchResults = batch.map { q ->
+                    async {
+                        val ytm = runCatching {
+                            NewPipeService.fetchYouTubeMusicTrendingSongs(genreQuery = q, limit = 30)
+                        }.getOrNull()
+                        val ytmData = (ytm as? OnlineResult.Success)?.data.orEmpty()
+                        if (ytmData.size >= 10) ytmData
+                        else {
+                            val sc = runCatching { NewPipeService.search(q) }.getOrNull()
+                            ytmData + (sc as? OnlineResult.Success)?.data.orEmpty()
+                        }
+                    }
+                }.flatMap { it.await() }
+
+                if (batchResults.isNotEmpty()) {
+                    accumulated.addAll(batchResults)
+                    val refreshed = enforceNoBackToBackArtist(
+                        deduplicateQuickPlayTracks(accumulated).filterNot { it.pageUrl in skipped },
+                        limit = QUICK_PLAY_TARGET_COUNT
+                    )
+                    if (refreshed.size > _uiState.value.quickPlayTracks.size) {
+                        _uiState.update { it.copy(quickPlayTracks = refreshed) }
+                    }
+                    if (refreshed.size >= QUICK_PLAY_TARGET_COUNT) break
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val QUICK_PLAY_TARGET_COUNT = 200
     }
 
     private fun refreshCharts(kind: SoundCloudChartKind, genre: SoundCloudGenre) {
@@ -1517,6 +1903,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        val seedVideoId = SnapWcMp4Extractor.extractYouTubeVideoId(sourcePageUrl).orEmpty()
         val matchedGenre = genreHint.ifBlank {
             _uiState.value.recentTracks.firstOrNull { it.pageUrl == sourcePageUrl && sourcePageUrl.isNotBlank() }?.genre.orEmpty()
         }
@@ -1529,13 +1916,17 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         loadMoreJob?.cancel()
         upNextJob = viewModelScope.launch {
             _upNextState.update {
+                val resetting = forceRefresh || it.seedKey != key || it.activeFilter != filter
                 it.copy(
                     seedKey = key,
                     seedTitle = cleanTitle,
                     seedArtist = cleanArtist,
                     seedPageUrl = sourcePageUrl,
+                    seedVideoId = seedVideoId.ifBlank { if (it.seedKey == key) it.seedVideoId else "" },
                     activeFilter = filter,
-                    tracks = if (forceRefresh || it.seedKey != key || it.activeFilter != filter) emptyList() else it.tracks,
+                    radioChips = if (it.seedKey != key) emptyList() else it.radioChips,
+                    selectedRadioChipLabel = if (resetting) null else it.selectedRadioChipLabel,
+                    tracks = if (resetting) emptyList() else it.tracks,
                     nextPage = null,
                     isLoadingInitial = true,
                     isLoadingMore = false,
@@ -1548,22 +1939,24 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 ?.durationSeconds ?: 0L
 
             val ytmCollected = mutableListOf<OnlineTrack>()
+            var ytmChips: List<YtMusicRadioChip> = emptyList()
+            var resolvedSeedVideoId = seedVideoId
             val searchCollected = mutableListOf<OnlineTrack>()
             val relatedCollected = mutableListOf<OnlineTrack>()
             var firstFailure: OnlineResult<*>? = null
 
-            // Primary recommendation engine: search the exact song on YouTube Music and pull its Radio/Up Next
+            // Primary recommendation engine: pull YouTube Music's real Radio/Up Next queue directly by videoId
             val ytmDeferred = async {
-                NewPipeService.fetchYouTubeMusicRecommendations(
+                NewPipeService.fetchYouTubeMusicRadioQueue(
                     title = cleanTitle,
                     artist = cleanArtist,
+                    seedVideoId = seedVideoId,
                     excludeSeedTitle = cleanTitle,
-                    limit = 30
+                    limit = 80
                 )
             }
 
             if (style != null) {
-                // Genre-locked SoundCloud supplement in parallel (so queue always hits 25-40 tracks)
                 val moodSuffix = when (filter) {
                     UpNextFilter.PARTY -> " party"
                     UpNextFilter.WORKOUT -> " gym workout"
@@ -1578,7 +1971,11 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
                 val searchDeferreds = styleQueries.map { q -> async { NewPipeService.search(q) } }
 
-                (ytmDeferred.await() as? OnlineResult.Success)?.let { ytmCollected += it.data }
+                (ytmDeferred.await() as? OnlineResult.Success)?.let { res ->
+                    ytmCollected += res.data.tracks
+                    ytmChips = res.data.chips
+                    if (res.data.seedVideoId.isNotBlank()) resolvedSeedVideoId = res.data.seedVideoId
+                }
                 searchDeferreds.forEach { d ->
                     when (val res = d.await()) {
                         is OnlineResult.Success -> searchCollected += res.data
@@ -1599,7 +1996,11 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 } else null
 
-                (ytmDeferred.await() as? OnlineResult.Success)?.let { ytmCollected += it.data }
+                (ytmDeferred.await() as? OnlineResult.Success)?.let { res ->
+                    ytmCollected += res.data.tracks
+                    ytmChips = res.data.chips
+                    if (res.data.seedVideoId.isNotBlank()) resolvedSeedVideoId = res.data.seedVideoId
+                }
                 when (val res = scSearchDeferred.await()) {
                     is OnlineResult.Success -> searchCollected += res.data
                     else -> if (firstFailure == null) firstFailure = res
@@ -1613,16 +2014,16 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     val msg = when (fail) {
                         is OnlineResult.Disabled -> fail.message
                         is OnlineResult.Unavailable -> {
-                            AppDiagnostics.warn("SoundCloud", "Up Next unavailable: ${fail.message}", code = "UPNEXT_UNAVAIL")
+                            AppDiagnostics.warn("UpNext", "Up Next unavailable: ${fail.message}", code = "UPNEXT_UNAVAIL")
                             fail.message
                         }
                         is OnlineResult.RateLimited -> {
-                            AppDiagnostics.warn("SoundCloud", "Up Next rate limited: ${fail.message}", code = "HTTP_429")
+                            AppDiagnostics.warn("UpNext", "Up Next rate limited: ${fail.message}", code = "HTTP_429")
                             _uiState.update { st -> st.copy(errorMessage = fail.message) }
                             fail.message
                         }
                         is OnlineResult.Error -> {
-                            AppDiagnostics.error("SoundCloud", "Up Next failed: ${fail.message}", code = "UPNEXT_ERR")
+                            AppDiagnostics.error("UpNext", "Up Next failed: ${fail.message}", code = "UPNEXT_ERR")
                             fail.message
                         }
                         else -> "No recommendations found."
@@ -1632,7 +2033,6 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            // Cached Home backup: ONLY include matching tracks when genre-locked
             val rawCached = _uiState.value.quickPicks + _uiState.value.trendingTracks
             val cachedBackup = if (style != null) {
                 rawCached.filter { matchesStyle(it, style) }
@@ -1642,7 +2042,6 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 emptyList()
             }
 
-            // Filter SoundCloud supplement strictly by genre when detected; keep YT Music recommendations primary
             val scPool = NewPipeService.deduplicateTracks(searchCollected + relatedCollected + cachedBackup, excludeSeedTitle = cleanTitle)
                 .filterNot { it.pageUrl in skipped || (it.pageUrl != sourcePageUrl && it.pageUrl in sessionPlayedUrls) }
             val scRanked = if (style != null) {
@@ -1657,10 +2056,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             val ytmFiltered = NewPipeService.deduplicateTracks(ytmCollected, excludeSeedTitle = cleanTitle)
                 .filterNot { it.pageUrl in skipped || (it.pageUrl != sourcePageUrl && it.pageUrl in sessionPlayedUrls) }
 
-            // Pure YouTube Music radio queue in EXACT order when available; only fall back to
-            // genre-locked SoundCloud tracks if YouTube Music returns empty.
             val cleaned = if (ytmFiltered.isNotEmpty()) {
-                ytmFiltered.take(40)
+                ytmFiltered.take(100)
             } else {
                 enforceNoBackToBackArtist(
                     scRanked,
@@ -1670,6 +2067,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             }
             _upNextState.update {
                 it.copy(
+                    seedVideoId = resolvedSeedVideoId.ifBlank { it.seedVideoId },
+                    radioChips = if (ytmChips.isNotEmpty()) ytmChips else it.radioChips,
                     tracks = cleaned,
                     nextPage = null,
                     isLoadingInitial = false,
@@ -1680,10 +2079,73 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun selectYtRadioChip(chip: YtMusicRadioChip) {
+        val current = _upNextState.value
+        val targetVideoId = chip.videoId.ifBlank { current.seedVideoId }
+        if (targetVideoId.isBlank() && current.seedTitle.isBlank()) return
+
+        upNextJob?.cancel()
+        loadMoreJob?.cancel()
+        upNextJob = viewModelScope.launch {
+            _upNextState.update {
+                it.copy(
+                    selectedRadioChipLabel = chip.label,
+                    isLoadingInitial = true,
+                    isLoadingMore = false,
+                    errorMessage = null
+                )
+            }
+            val res = NewPipeService.fetchYouTubeMusicRadioQueue(
+                title = current.seedTitle,
+                artist = current.seedArtist,
+                seedVideoId = targetVideoId,
+                filterParams = chip.params,
+                filterPlaylistId = chip.playlistId,
+                excludeSeedTitle = current.seedTitle,
+                limit = 80
+            )
+            when (res) {
+                is OnlineResult.Success -> {
+                    val skipped = personalizationStore.state.value.skippedUrls
+                    val filtered = NewPipeService.deduplicateTracks(
+                        res.data.tracks,
+                        excludeSeedTitle = current.seedTitle
+                    ).filterNot {
+                        it.pageUrl in skipped || (it.pageUrl != current.seedPageUrl && it.pageUrl in sessionPlayedUrls)
+                    }.take(100)
+                    _upNextState.update {
+                        it.copy(
+                            seedVideoId = res.data.seedVideoId.ifBlank { it.seedVideoId },
+                            radioChips = if (res.data.chips.isNotEmpty()) res.data.chips else it.radioChips,
+                            selectedRadioChipLabel = chip.label,
+                            tracks = filtered,
+                            nextPage = null,
+                            isLoadingInitial = false,
+                            errorMessage = if (filtered.isEmpty()) "No tracks found for ${chip.label}." else null
+                        )
+                    }
+                    schedulePreloadNextFive(_upNextState.value.activePageUrl)
+                }
+                is OnlineResult.Error -> {
+                    _upNextState.update { it.copy(isLoadingInitial = false, errorMessage = res.message) }
+                }
+                is OnlineResult.RateLimited -> {
+                    _upNextState.update { it.copy(isLoadingInitial = false, errorMessage = res.message) }
+                }
+                is OnlineResult.Unavailable -> {
+                    _upNextState.update { it.copy(isLoadingInitial = false, errorMessage = res.message) }
+                }
+                is OnlineResult.Disabled -> {
+                    _upNextState.update { it.copy(isLoadingInitial = false, errorMessage = res.message) }
+                }
+            }
+        }
+    }
+
     fun selectUpNextFilter(filter: UpNextFilter) {
         val current = _upNextState.value
         if (current.seedTitle.isBlank()) {
-            _upNextState.update { it.copy(activeFilter = filter) }
+            _upNextState.update { it.copy(activeFilter = filter, selectedRadioChipLabel = null) }
             return
         }
         loadUpNextForSong(

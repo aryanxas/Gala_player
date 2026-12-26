@@ -25,6 +25,7 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.example.GalaApplication
 import com.example.MainActivity
@@ -144,7 +145,6 @@ class GalaPlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                app.bassHapticsEngine.setPlaying(isPlaying)
                 if (isPlaying) {
                     if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
                         app.effectsController.attachToSession(player.audioSessionId)
@@ -294,7 +294,7 @@ class GalaPlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<MediaItem>> = serviceScope.future(Dispatchers.IO) {
             val track = visibleTracks().firstOrNull { it.fingerprint == mediaId }
             if (track != null) LibraryResult.ofItem(track.toMediaItem(), null)
-            else LibraryResult.ofError(SessionResult.RESULT_ERROR_BAD_VALUE)
+            else LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
         }
 
         override fun onAddMediaItems(
@@ -372,7 +372,6 @@ class GalaPlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
-        app.bassHapticsEngine.setPlaying(false)
         app.effectsController.release()
         app.visualizerProcessor.decayToSilence()
         mediaLibrarySession?.run {

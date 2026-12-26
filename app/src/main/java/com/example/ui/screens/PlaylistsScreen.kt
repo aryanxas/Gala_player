@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.TrackEntity
 import com.example.ui.components.GalaMotion
+import com.example.ui.components.NoMediaLoopVideo
 import com.example.ui.components.TrackArtwork
 import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.LocalGlassTokens
@@ -448,24 +449,10 @@ fun PlaylistsScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(atm.primary.copy(alpha = 0.22f), atm.secondary.copy(alpha = 0.16f))
-                                            )
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.QueueMusic,
-                                        contentDescription = null,
-                                        tint = atm.primary,
-                                        modifier = Modifier.size(30.dp)
-                                    )
-                                }
+                                NoMediaLoopVideo(
+                                    height = 190.dp,
+                                    cornerRadius = 24.dp
+                                )
                                 Text(
                                     text = "No playlists yet",
                                     style = MaterialTheme.typography.titleLarge,
@@ -784,12 +771,21 @@ fun PlaylistsScreen(
                 ) {
                     if (filtered.isEmpty()) {
                         item {
-                            Text(
-                                text = "No matching songs found in your library.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = atm.textSecondary,
-                                modifier = Modifier.padding(16.dp)
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                NoMediaLoopVideo(height = 160.dp, cornerRadius = 20.dp)
+                                Text(
+                                    text = "No matching songs found in your library.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = atm.textSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     } else {
                         items(filtered, key = { it.fingerprint }) { track ->

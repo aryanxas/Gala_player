@@ -29,6 +29,19 @@ data class PagedOnlineTracks(
     val nextPage: Page? = null
 )
 
+data class YtMusicRadioChip(
+    val label: String,
+    val playlistId: String = "",
+    val videoId: String = "",
+    val params: String = ""
+)
+
+data class YtMusicRadioResult(
+    val tracks: List<OnlineTrack>,
+    val chips: List<YtMusicRadioChip> = emptyList(),
+    val seedVideoId: String = ""
+)
+
 data class ResolvedAudioStream(
     val title: String,
     val artist: String,

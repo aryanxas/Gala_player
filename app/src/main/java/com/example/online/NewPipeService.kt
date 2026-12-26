@@ -427,11 +427,43 @@ object NewPipeService {
         title: String,
         artist: String = "",
         excludeSeedTitle: String? = null,
-        limit: Int = 30
-    ): OnlineResult<List<OnlineTrack>> = withContext(Dispatchers.IO) {
+        limit: Int = 80
+    ): OnlineResult<List<OnlineTrack>> {
+        return when (val res = fetchYouTubeMusicRadioQueue(
+            title = title,
+            artist = artist,
+            excludeSeedTitle = excludeSeedTitle,
+            limit = limit
+        )) {
+            is OnlineResult.Success -> OnlineResult.Success(res.data.tracks)
+            is OnlineResult.Disabled -> res
+            is OnlineResult.Unavailable -> res
+            is OnlineResult.RateLimited -> res
+            is OnlineResult.Error -> res
+        }
+    }
+
+    /**
+     * Fetches the authentic YouTube Music Up Next / Radio queue (`RDAMVM{videoId}`) including
+     * real filter chips (Familiar, Popular, Discover, Deep cuts, Party, etc.) and follows
+     * continuation tokens to populate a full 50–100 song queue.
+     * Skips the `/search` round-trip when [seedVideoId] is already known.
+     */
+    suspend fun fetchYouTubeMusicRadioQueue(
+        title: String,
+        artist: String = "",
+        seedVideoId: String = "",
+        filterParams: String = "",
+        filterPlaylistId: String = "",
+        excludeSeedTitle: String? = null,
+        limit: Int = 80
+    ): OnlineResult<YtMusicRadioResult> = withContext(Dispatchers.IO) {
         if (!NewPipeConfig.ONLINE_ENABLED) return@withContext OnlineResult.Disabled()
         val cleanTitle = extractCoreTitle(title).ifBlank { title.trim() }
-        if (cleanTitle.isBlank()) return@withContext OnlineResult.Success(emptyList())
+        val knownVid = seedVideoId.trim().takeIf { it.length >= 6 }.orEmpty()
+        if (cleanTitle.isBlank() && knownVid.isBlank()) {
+            return@withContext OnlineResult.Success(YtMusicRadioResult(emptyList()))
+        }
         val cleanArtist = artist
             .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\b(unknown|various artists|official|vevo)\b""", RegexOption.IGNORE_CASE), "")
@@ -442,36 +474,47 @@ object NewPipeService {
             cleanTitle
         }
 
-        // Primary: YouTube Music InnerTube WEB_REMIX search -> RDAMVM radio queue
-        val innerTubeTracks = runCatching {
+        // Primary: YouTube Music InnerTube WEB_REMIX `/next` with direct videoId + chip params + continuations
+        val radioResult = runCatching {
             fetchYtMusicInnerTubeRadio(
                 query = searchQuery,
                 seedTitle = excludeSeedTitle ?: title,
+                knownVideoId = knownVid,
+                filterParams = filterParams,
+                filterPlaylistId = filterPlaylistId,
                 limit = limit
             )
         }.onFailure {
-            Log.w(TAG, "YT Music InnerTube radio failed for '$searchQuery': ${it.message}")
-        }.getOrDefault(emptyList())
+            Log.w(TAG, "YT Music InnerTube radio failed for '$searchQuery' (vid=$knownVid): ${it.message}")
+        }.getOrNull()
 
-        if (innerTubeTracks.isNotEmpty()) {
-            Log.i(TAG, "YT Music InnerTube returned ${innerTubeTracks.size} recommendations for '$searchQuery'")
-            return@withContext OnlineResult.Success(innerTubeTracks)
+        if (radioResult != null && radioResult.tracks.isNotEmpty()) {
+            Log.i(
+                TAG,
+                "YT Music InnerTube returned ${radioResult.tracks.size} tracks and ${radioResult.chips.size} chips for vid=${radioResult.seedVideoId}"
+            )
+            return@withContext OnlineResult.Success(radioResult)
         }
 
         // Fallback: NewPipeExtractor YouTube search -> StreamInfo.relatedItems
         val fallbackTracks = runCatching {
             ensureInitialized()
-            val ytSearch = ServiceList.YouTube.getSearchExtractor(searchQuery)
-            ytSearch.fetchPage()
-            val firstVideo = ytSearch.initialPage.items
-                .filterIsInstance<StreamInfoItem>()
-                .firstOrNull { !it.url.isNullOrBlank() && it.duration in 30L..900L }
-                ?: ytSearch.initialPage.items
+            val targetUrl = if (knownVid.isNotBlank()) {
+                "https://www.youtube.com/watch?v=$knownVid"
+            } else {
+                val ytSearch = ServiceList.YouTube.getSearchExtractor(searchQuery)
+                ytSearch.fetchPage()
+                val firstVideo = ytSearch.initialPage.items
                     .filterIsInstance<StreamInfoItem>()
-                    .firstOrNull { !it.url.isNullOrBlank() }
-                ?: return@runCatching emptyList()
+                    .firstOrNull { !it.url.isNullOrBlank() && it.duration in 30L..900L }
+                    ?: ytSearch.initialPage.items
+                        .filterIsInstance<StreamInfoItem>()
+                        .firstOrNull { !it.url.isNullOrBlank() }
+                    ?: return@runCatching emptyList()
+                firstVideo.url
+            }
 
-            val info = StreamInfo.getInfo(ServiceList.YouTube, firstVideo.url)
+            val info = StreamInfo.getInfo(ServiceList.YouTube, targetUrl)
             val seedCore = extractCoreTitle(excludeSeedTitle ?: title)
             info.relatedItems
                 .filterIsInstance<StreamInfoItem>()
@@ -497,7 +540,13 @@ object NewPipeService {
         }.getOrDefault(emptyList())
 
         if (fallbackTracks.isNotEmpty()) {
-            OnlineResult.Success(deduplicateTracks(fallbackTracks, excludeSeedTitle = excludeSeedTitle ?: title).take(limit))
+            OnlineResult.Success(
+                YtMusicRadioResult(
+                    tracks = deduplicateTracks(fallbackTracks, excludeSeedTitle = excludeSeedTitle ?: title).take(limit),
+                    chips = radioResult?.chips.orEmpty(),
+                    seedVideoId = knownVid
+                )
+            )
         } else {
             OnlineResult.Unavailable("No YouTube Music recommendations found.")
         }
@@ -506,8 +555,11 @@ object NewPipeService {
     private fun fetchYtMusicInnerTubeRadio(
         query: String,
         seedTitle: String,
+        knownVideoId: String = "",
+        filterParams: String = "",
+        filterPlaylistId: String = "",
         limit: Int
-    ): List<OnlineTrack> {
+    ): YtMusicRadioResult? {
         val jsonMedia = "application/json; charset=utf-8".toMediaType()
         val clientContext = JSONObject().put(
             "client",
@@ -518,57 +570,61 @@ object NewPipeService {
                 .put("gl", "US")
         )
 
-        // Step 1: Search YouTube Music Songs for the seed song
-        val searchPayload = JSONObject()
-            .put("context", clientContext)
-            .put("query", query)
-            .put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D")
-
-        val searchReq = Request.Builder()
-            .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-            .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
-            .header("Origin", "https://music.youtube.com")
-            .header("Referer", "https://music.youtube.com/")
-            .header("Accept-Language", NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE)
-            .post(searchPayload.toString().toRequestBody(jsonMedia))
-            .build()
-
-        val searchBody = probeClient.newCall(searchReq).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            resp.body?.string().orEmpty()
-        }
-        if (searchBody.isBlank()) return emptyList()
-        val searchRoot = JSONObject(searchBody)
-        var videoId = findFirstYtMusicVideoId(searchRoot)
-        if (videoId.isBlank()) {
-            // Retry without the strict Songs filter (e.g. for compilations/remixes/edits)
-            val broadPayload = JSONObject()
+        var videoId = knownVideoId.trim()
+        if (videoId.length < 6 && query.isNotBlank()) {
+            // Step 1: Search YouTube Music Songs for the seed song
+            val searchPayload = JSONObject()
                 .put("context", clientContext)
                 .put("query", query)
-            val broadReq = Request.Builder()
+                .put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D")
+
+            val searchReq = Request.Builder()
                 .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
                 .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
                 .header("Origin", "https://music.youtube.com")
                 .header("Referer", "https://music.youtube.com/")
-                .post(broadPayload.toString().toRequestBody(jsonMedia))
+                .header("Accept-Language", NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE)
+                .post(searchPayload.toString().toRequestBody(jsonMedia))
                 .build()
-            val broadBody = probeClient.newCall(broadReq).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                resp.body?.string().orEmpty()
+
+            val searchBody = probeClient.newCall(searchReq).execute().use { resp ->
+                if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
             }
-            if (broadBody.isNotBlank()) {
-                videoId = findFirstYtMusicVideoId(JSONObject(broadBody))
+            if (searchBody.isNotBlank()) {
+                videoId = findFirstYtMusicVideoId(JSONObject(searchBody))
+            }
+            if (videoId.length < 6) {
+                // Retry without strict Songs filter (remixes/edits/compilations)
+                val broadPayload = JSONObject()
+                    .put("context", clientContext)
+                    .put("query", query)
+                val broadReq = Request.Builder()
+                    .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+                    .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
+                    .header("Origin", "https://music.youtube.com")
+                    .header("Referer", "https://music.youtube.com/")
+                    .post(broadPayload.toString().toRequestBody(jsonMedia))
+                    .build()
+                val broadBody = probeClient.newCall(broadReq).execute().use { resp ->
+                    if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
+                }
+                if (broadBody.isNotBlank()) {
+                    videoId = findFirstYtMusicVideoId(JSONObject(broadBody))
+                }
             }
         }
-        if (videoId.isBlank()) return emptyList()
+        if (videoId.length < 6) return null
 
-        // Step 2: Fetch YouTube Music Up Next / Radio queue (`RDAMVM{videoId}`)
+        val targetPlaylistId = filterPlaylistId.trim().ifBlank { "RDAMVM$videoId" }
         val nextPayload = JSONObject()
             .put("context", clientContext)
             .put("videoId", videoId)
-            .put("playlistId", "RDAMVM$videoId")
+            .put("playlistId", targetPlaylistId)
             .put("isAudioOnly", true)
             .put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+        if (filterParams.isNotBlank()) {
+            nextPayload.put("params", filterParams)
+        }
 
         val nextReq = Request.Builder()
             .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
@@ -580,20 +636,128 @@ object NewPipeService {
             .build()
 
         val nextBody = probeClient.newCall(nextReq).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
+            if (!resp.isSuccessful) return null
             resp.body?.string().orEmpty()
         }
-        if (nextBody.isBlank()) return emptyList()
+        if (nextBody.isBlank()) return null
 
         val nextRoot = JSONObject(nextBody)
         val raw = ArrayList<OnlineTrack>()
         collectPlaylistPanelTracks(nextRoot, raw)
 
+        val chips = ArrayList<YtMusicRadioChip>()
+        collectYtRadioChips(nextRoot, chips)
+
+        // Follow up to 2 continuation tokens so we populate a full 50–100 song YT Music queue
+        var continuationToken = findNextRadioContinuationToken(nextRoot)
+        var pageCount = 0
+        while (continuationToken.isNotBlank() && raw.size < limit && pageCount < 2) {
+            pageCount++
+            val contPayload = JSONObject()
+                .put("context", clientContext)
+                .put("continuation", continuationToken)
+            val contReq = Request.Builder()
+                .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+                .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/watch?v=$videoId")
+                .header("Accept-Language", NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE)
+                .post(contPayload.toString().toRequestBody(jsonMedia))
+                .build()
+            val contBody = runCatching {
+                probeClient.newCall(contReq).execute().use { resp ->
+                    if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
+                }
+            }.getOrDefault("")
+            if (contBody.isBlank()) break
+            val contRoot = JSONObject(contBody)
+            val beforeCount = raw.size
+            collectPlaylistPanelTracks(contRoot, raw)
+            if (raw.size == beforeCount) break
+            continuationToken = findNextRadioContinuationToken(contRoot)
+        }
+
         val seedCore = extractCoreTitle(seedTitle)
         val filtered = raw
             .filterNot { it.pageUrl.endsWith("v=$videoId") }
             .filterNot { seedCore.isNotBlank() && isSameOrVariantSong(seedCore, extractCoreTitle(it.title)) }
-        return deduplicateTracks(filtered, excludeSeedTitle = seedTitle).take(limit)
+        val finalTracks = deduplicateTracks(filtered, excludeSeedTitle = seedTitle).take(limit)
+        return YtMusicRadioResult(
+            tracks = finalTracks,
+            chips = chips.distinctBy { it.label.lowercase() }.take(12),
+            seedVideoId = videoId
+        )
+    }
+
+    private fun collectYtRadioChips(node: Any?, out: MutableList<YtMusicRadioChip>) {
+        if (out.size >= 16) return
+        when (node) {
+            is JSONObject -> {
+                val chip = node.optJSONObject("chipCloudChipRenderer")
+                if (chip != null) {
+                    val textObj = chip.optJSONObject("text")
+                    val label = textObj?.optString("simpleText")?.takeIf { it.isNotBlank() }
+                        ?: textObj?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")?.trim().orEmpty()
+                    val nav = chip.optJSONObject("navigationEndpoint")
+                    val queueEndpoint = nav?.optJSONObject("queueUpdateCommand")
+                        ?.optJSONObject("fetchContentsCommand")
+                        ?.optJSONObject("watchEndpoint")
+                        ?: nav?.optJSONObject("watchEndpoint")
+                        ?: nav?.optJSONObject("watchPlaylistEndpoint")
+                    val plId = queueEndpoint?.optString("playlistId").orEmpty().trim()
+                    val vidId = queueEndpoint?.optString("videoId").orEmpty().trim()
+                    val params = queueEndpoint?.optString("params").orEmpty().trim()
+                    if (label.isNotBlank() && (params.isNotBlank() || plId.isNotBlank())) {
+                        out.add(
+                            YtMusicRadioChip(
+                                label = label,
+                                playlistId = plId,
+                                videoId = vidId,
+                                params = params
+                            )
+                        )
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectYtRadioChips(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectYtRadioChips(node.opt(i), out)
+                }
+            }
+        }
+    }
+
+    private fun findNextRadioContinuationToken(node: Any?): String {
+        when (node) {
+            is JSONObject -> {
+                val radioCont = node.optJSONObject("nextRadioContinuationData")
+                    ?.optString("continuation").orEmpty().trim()
+                if (radioCont.isNotBlank()) return radioCont
+                val nextCont = node.optJSONObject("nextContinuationData")
+                    ?.optString("continuation").orEmpty().trim()
+                if (nextCont.isNotBlank()) return nextCont
+                val cmdToken = node.optJSONObject("continuationCommand")
+                    ?.optString("token").orEmpty().trim()
+                if (cmdToken.isNotBlank()) return cmdToken
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findNextRadioContinuationToken(node.opt(keys.next()))
+                    if (found.isNotEmpty()) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findNextRadioContinuationToken(node.opt(i))
+                    if (found.isNotEmpty()) return found
+                }
+            }
+        }
+        return ""
     }
 
     private fun findFirstYtMusicVideoId(node: Any?): String {
@@ -864,6 +1028,239 @@ object NewPipeService {
             OnlineResult.Error("Network error finding '$title' on YouTube Music.", e)
         } catch (e: Exception) {
             OnlineResult.Error("Could not match '$title' on YouTube Music.", e)
+        }
+    }
+
+    /**
+     * Resolves a [StarterSongOption] into up to [maxCandidates] ranked YouTube Music tracks
+     * with [StarterSongOption.genre] attached. Supports `/browse/MPREb_...` album/single pages
+     * as well as `search?q=...` links, and keeps unfiltered / long / livestream tracks (e.g. Lo-Fi)
+     * so every onboarding preview box loads artwork and has backup playable videoIds.
+     */
+    suspend fun resolveStarterSongCandidates(
+        song: StarterSongOption,
+        maxCandidates: Int = 5
+    ): OnlineResult<List<OnlineTrack>> = withContext(Dispatchers.IO) {
+        if (!NewPipeConfig.ONLINE_ENABLED) return@withContext OnlineResult.Disabled()
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val remixContext = JSONObject().put(
+            "client",
+            JSONObject()
+                .put("clientName", "WEB_REMIX")
+                .put("clientVersion", "1.20250101.01.00")
+                .put("hl", "en")
+                .put("gl", "US")
+        )
+        val candidates = ArrayList<OnlineTrack>()
+        var browseArtFallback = ""
+
+        fun findBestThumbnail(node: Any?): String {
+            when (node) {
+                is JSONObject -> {
+                    val thumbs = node.optJSONObject("thumbnail")
+                        ?.optJSONObject("musicThumbnailRenderer")
+                        ?.optJSONObject("thumbnail")
+                        ?.optJSONArray("thumbnails")
+                    if (thumbs != null && thumbs.length() > 0) {
+                        val url = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
+                        if (url.isNotBlank()) return url
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val found = findBestThumbnail(node.opt(keys.next()))
+                        if (found.isNotBlank()) return found
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        val found = findBestThumbnail(node.opt(i))
+                        if (found.isNotBlank()) return found
+                    }
+                }
+            }
+            return ""
+        }
+
+        fun postYtMusic(endpoint: String, payload: JSONObject): JSONObject? {
+            return runCatching {
+                val req = Request.Builder()
+                    .url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false")
+                    .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
+                    .header("Origin", "https://music.youtube.com")
+                    .header("Referer", "https://music.youtube.com/")
+                    .header("Accept-Language", NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE)
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .build()
+                val body = probeClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use ""
+                    resp.body?.string().orEmpty()
+                }
+                if (body.isNotBlank()) JSONObject(body) else null
+            }.onFailure {
+                Log.w(TAG, "YT Music $endpoint failed for '${song.title}': ${it.message}")
+            }.getOrNull()
+        }
+
+        fun queryRemixSearch(q: String, params: String?) {
+            val payload = JSONObject()
+                .put("context", remixContext)
+                .put("query", q)
+            if (!params.isNullOrBlank()) payload.put("params", params)
+            val root = postYtMusic("search", payload) ?: return
+            collectYtMusicListItems(root, candidates, maxItems = 25)
+        }
+
+        try {
+            withTimeout(12_000L) {
+                // 1. Direct YouTube Music /browse/<id> lookup when supplied (e.g. Blinding Lights)
+                val browseId = song.browseId
+                if (!browseId.isNullOrBlank()) {
+                    val browseJson = postYtMusic(
+                        endpoint = "browse",
+                        payload = JSONObject()
+                            .put("context", remixContext)
+                            .put("browseId", browseId)
+                    )
+                    if (browseJson != null) {
+                        browseArtFallback = findBestThumbnail(browseJson.optJSONObject("header") ?: browseJson)
+                        val browseItems = ArrayList<OnlineTrack>()
+                        collectYtMusicListItems(browseJson, browseItems, maxItems = 15)
+                        browseItems.forEach { tr ->
+                            candidates.add(
+                                tr.copy(
+                                    thumbnailUrl = tr.thumbnailUrl.ifBlank { browseArtFallback },
+                                    genre = song.genre
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // 2. YouTube Music WEB_REMIX song search (returns Topic/Audio uploads that embed reliably)
+                val primaryQuery = song.searchQuery
+                val urlQuery = song.urlSearchQuery
+                if (candidates.size < maxCandidates) {
+                    queryRemixSearch(primaryQuery, "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D")
+                }
+                // 3. Broad YouTube Music search (captures Lo-Fi / mixes / videos / edits)
+                if (candidates.size < 3) {
+                    queryRemixSearch(primaryQuery, null)
+                }
+                if (candidates.size < 3 && !urlQuery.isNullOrBlank() && !urlQuery.equals(primaryQuery, ignoreCase = true)) {
+                    queryRemixSearch(urlQuery, null)
+                }
+
+                // 4. InnerTube WEB search without strict 45s-600s duration cutoff (handles livestreams/long mixes)
+                if (candidates.size < 2) {
+                    runCatching {
+                        val webContext = JSONObject().put(
+                            "client",
+                            JSONObject()
+                                .put("clientName", "WEB")
+                                .put("clientVersion", "2.20250101.00.00")
+                                .put("hl", "en")
+                                .put("gl", "US")
+                        )
+                        val payload = JSONObject()
+                            .put("context", webContext)
+                            .put("query", primaryQuery)
+                        val req = Request.Builder()
+                            .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+                            .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
+                            .header("Origin", "https://www.youtube.com")
+                            .header("Referer", "https://www.youtube.com/")
+                            .header("Accept-Language", NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE)
+                            .post(payload.toString().toRequestBody(jsonMedia))
+                            .build()
+                        val body = probeClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use ""
+                            resp.body?.string().orEmpty()
+                        }
+                        if (body.isNotBlank()) {
+                            collectYouTubeVideoRenderers(JSONObject(body)) { track, _ ->
+                                candidates.add(track)
+                            }
+                        }
+                    }.onFailure {
+                        Log.w(TAG, "WEB search fallback failed for '${song.title}': ${it.message}")
+                    }
+                }
+
+                // 5. Final NewPipeExtractor fallback
+                if (candidates.isEmpty()) {
+                    runCatching {
+                        ensureInitialized()
+                        val extractor = ServiceList.YouTube.getSearchExtractor(primaryQuery)
+                        extractor.fetchPage()
+                        extractor.initialPage.items
+                            .filterIsInstance<StreamInfoItem>()
+                            .take(10)
+                            .forEach { item ->
+                                val url = item.url ?: return@forEach
+                                val vidId = extractYouTubeVideoId(url)
+                                if (vidId.length < 6) return@forEach
+                                val itemTitle = item.name.orEmpty().trim()
+                                val itemArtist = item.uploaderName.orEmpty()
+                                    .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+                                    .trim()
+                                    .ifBlank { song.artist }
+                                if (itemTitle.isBlank()) return@forEach
+                                candidates.add(
+                                    OnlineTrack(
+                                        title = itemTitle,
+                                        artist = itemArtist,
+                                        pageUrl = "https://music.youtube.com/watch?v=$vidId",
+                                        durationSeconds = item.duration.coerceAtLeast(0L),
+                                        thumbnailUrl = item.thumbnails.lastOrNull()?.url.orEmpty(),
+                                        service = OnlineService.YOUTUBE_MUSIC,
+                                        viewCount = item.viewCount.coerceAtLeast(0L),
+                                        genre = song.genre,
+                                        resolvedVideoId = vidId
+                                    )
+                                )
+                            }
+                    }.onFailure {
+                        Log.w(TAG, "NewPipe starter fallback failed for '${song.title}': ${it.message}")
+                    }
+                }
+
+                val ranked = candidates
+                    .mapNotNull { tr ->
+                        val vidId = SnapWcMp4Extractor.extractYouTubeVideoId(tr.pageUrl)
+                            ?: extractYouTubeVideoId(tr.pageUrl).takeIf { it.length == 11 }
+                            ?: return@mapNotNull null
+                        tr.copy(
+                            pageUrl = "https://music.youtube.com/watch?v=$vidId",
+                            thumbnailUrl = tr.thumbnailUrl.ifBlank { browseArtFallback },
+                            service = OnlineService.YOUTUBE_MUSIC,
+                            genre = song.genre,
+                            resolvedVideoId = vidId
+                        )
+                    }
+                    .distinctBy { it.resolvedVideoId }
+                    .sortedByDescending { tr ->
+                        var score = ChosicSeedCleaner.scoreYouTubeCandidate(song.title, song.artist, tr)
+                        // Slight boost for album/audio uploads which embed more reliably than VEVO music videos
+                        val artistLower = tr.artist.lowercase()
+                        val titleLower = tr.title.lowercase()
+                        if (titleLower.contains("official video") || titleLower.contains("music video")) score -= 8
+                        if (titleLower.contains("audio") || titleLower.contains("lyric") || artistLower.contains("topic")) score += 10
+                        score
+                    }
+                    .take(maxCandidates)
+
+                if (ranked.isEmpty()) {
+                    OnlineResult.Unavailable("No playable YouTube Music match found for '${song.title}'.")
+                } else {
+                    OnlineResult.Success(ranked)
+                }
+            }
+        } catch (_: TimeoutCancellationException) {
+            OnlineResult.Error("Lookup timed out for '${song.title}'.")
+        } catch (e: IOException) {
+            OnlineResult.Error("Network error finding '${song.title}'.", e)
+        } catch (e: Exception) {
+            OnlineResult.Error("Could not load '${song.title}'.", e)
         }
     }
 
@@ -1213,7 +1610,7 @@ object NewPipeService {
     }
 
     private fun collectPlaylistPanelTracks(node: Any?, out: MutableList<OnlineTrack>) {
-        if (out.size >= 60) return
+        if (out.size >= 120) return
         when (node) {
             is JSONObject -> {
                 val panel = node.optJSONObject("playlistPanelVideoRenderer")

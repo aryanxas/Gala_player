@@ -164,30 +164,6 @@ class UiFeedbackManager(context: Context) {
         vibratePulse(durationMs = 24L, amplitude = 165)
     }
 
-    /** Short sample thump when dragging the bass vibration intensity slider in Studio. */
-    fun previewBassPulse(intensity: Float) {
-        val p = currentPrefs
-        if (!p.hapticsEnabled || !p.hapticOnBassBeat) return
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastPreviewPulseMs < 95L) return
-        lastPreviewPulseMs = now
-        val scaled = intensity.coerceIn(0.15f, 1.0f)
-        val durationMs = (18L + (scaled * 28f).toLong()).coerceIn(14L, 52L)
-        val amplitude = (48 + (scaled * 207f).roundToInt()).coerceIn(30, 255)
-        vibratePulse(durationMs, amplitude)
-    }
-
-    /** Bass-synced pulse triggered by BassHapticsEngine during live playback. */
-    fun bassHit(beatStrength: Float) {
-        val p = currentPrefs
-        if (!p.hapticsEnabled || !p.hapticOnBassBeat) return
-        val userScale = p.bassVibrationIntensity.coerceIn(0.15f, 1.0f)
-        val energy = (beatStrength.coerceIn(0.25f, 1.0f) * userScale).coerceIn(0.08f, 1.0f)
-        val durationMs = (16L + (energy * 36f).toLong()).coerceIn(14L, 56L)
-        val amplitude = (38 + (energy * 217f).roundToInt()).coerceIn(28, 255)
-        vibratePulse(durationMs, amplitude)
-    }
-
     private fun playSound(soundId: Int, volume: Float) {
         if (!soundsReady || soundId == 0) return
         val pool = soundPool ?: return

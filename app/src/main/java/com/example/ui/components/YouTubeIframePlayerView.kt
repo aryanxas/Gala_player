@@ -126,6 +126,7 @@ fun YouTubeIframePlayerView(
             .ccLoadPolicy(0)
             .fullscreen(0)
             .autoplay(1)
+            .origin("https://${context.packageName}")
             .build()
     }
 

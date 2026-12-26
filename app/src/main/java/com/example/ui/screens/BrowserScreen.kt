@@ -322,10 +322,10 @@ fun BrowserScreen(
                                 .testTag("browser_exit_logo_button")
                         ) {
                             Image(
-                                painter = painterResource(R.drawable.gala_app_logo_white),
+                                painter = painterResource(R.drawable.ic_gala_browser_g),
                                 contentDescription = "Back to Gala Player",
                                 contentScale = ContentScale.Fit,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(24.dp)
                             )
                         }
 
@@ -353,7 +353,7 @@ fun BrowserScreen(
                                     )
                                 } else {
                                     Image(
-                                        painter = painterResource(R.drawable.ic_gala_browser_g),
+                                        painter = painterResource(R.drawable.ic_gala_browser_hex_g),
                                         contentDescription = "Gala Browser",
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.size(21.dp)

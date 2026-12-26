@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -467,7 +468,11 @@ fun NeonMatrixLiquidFloorVisualizer(
                     // Ambient backlight glow behind square cover
                     Box(
                         modifier = Modifier
-                            .fillMaxSize(1.06f)
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = 1.06f
+                                scaleY = 1.06f
+                            }
                             .background(
                                 Brush.radialGradient(
                                     listOf(accent.copy(alpha = (0.34f + beat * 0.25f).coerceAtMost(0.65f)), Color.Transparent)

@@ -56,13 +56,16 @@ data class GalaPreferData(
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val isNewUser: Boolean = true,
+    val skippedOnboarding: Boolean = false,
+    val hasCompletedTutorial: Boolean = false,
     val selectedStarterGenres: List<String> = emptyList(),
+    val selectedStarterSongs: List<String> = emptyList(),
     val songPreferences: GalaPreferSongPreferences = GalaPreferSongPreferences(),
     val playlists: List<GalaPreferPlaylist> = emptyList(),
     val isLoaded: Boolean = false
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
 
@@ -130,21 +133,38 @@ class GalaPreferStore(context: Context) {
     }
 
     /**
-     * Marks onboarding finished (either selected genres or skipped), writes `isNewUser: false`
+     * Marks onboarding finished (either selected songs/genres or skipped), writes `isNewUser: false`
      * atomically to `.galaprefer`, and seeds initial genre weights.
      */
-    suspend fun completeOnboarding(selectedGenres: List<String>) {
-        val cleaned = selectedGenres.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    suspend fun completeOnboarding(
+        selectedGenres: List<String>,
+        selectedSongs: List<String> = emptyList(),
+        skipped: Boolean = false
+    ) {
+        val cleanedGenres = selectedGenres.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanedSongs = selectedSongs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         mutateAndPersist { cur ->
             val updatedGenres = cur.songPreferences.genreWeights.toMutableMap()
-            cleaned.forEach { genre ->
+            cleanedGenres.forEach { genre ->
                 updatedGenres[genre] = maxOf(updatedGenres[genre] ?: 0f, 5.0f)
             }
             cur.copy(
                 updatedAtMs = System.currentTimeMillis(),
                 isNewUser = false,
-                selectedStarterGenres = cleaned,
+                skippedOnboarding = skipped,
+                selectedStarterGenres = cleanedGenres,
+                selectedStarterSongs = cleanedSongs,
                 songPreferences = cur.songPreferences.copy(genreWeights = updatedGenres),
+                isLoaded = true
+            )
+        }
+    }
+
+    suspend fun completeTutorial() {
+        mutateAndPersist { cur ->
+            cur.copy(
+                updatedAtMs = System.currentTimeMillis(),
+                hasCompletedTutorial = true,
                 isLoaded = true
             )
         }
@@ -286,12 +306,21 @@ class GalaPreferStore(context: Context) {
             val createdAt = root.optLong("createdAt", now)
             val updatedAt = root.optLong("updatedAt", now)
             val isNewUser = if (root.has("isNewUser")) root.optBoolean("isNewUser", true) else true
+            val skippedOnboarding = root.optBoolean("skippedOnboarding", false)
+            val hasCompletedTutorial = root.optBoolean("hasCompletedTutorial", false)
 
             val starterGenres = ArrayList<String>()
             root.optJSONArray("selectedStarterGenres")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val g = arr.optString(i).trim()
                     if (g.isNotEmpty() && g !in starterGenres) starterGenres.add(g)
+                }
+            }
+            val starterSongs = ArrayList<String>()
+            root.optJSONArray("selectedStarterSongs")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i).trim()
+                    if (s.isNotEmpty() && s !in starterSongs) starterSongs.add(s)
                 }
             }
 
@@ -374,7 +403,10 @@ class GalaPreferStore(context: Context) {
                 createdAtMs = createdAt,
                 updatedAtMs = updatedAt,
                 isNewUser = isNewUser,
+                skippedOnboarding = skippedOnboarding,
+                hasCompletedTutorial = hasCompletedTutorial,
                 selectedStarterGenres = starterGenres,
+                selectedStarterSongs = starterSongs,
                 songPreferences = GalaPreferSongPreferences(
                     genreWeights = genreWeights,
                     moodAffinities = moodAffinities,
@@ -469,8 +501,13 @@ class GalaPreferStore(context: Context) {
         root.put("createdAt", data.createdAtMs)
         root.put("updatedAt", data.updatedAtMs)
         root.put("isNewUser", data.isNewUser)
+        root.put("skippedOnboarding", data.skippedOnboarding)
+        root.put("hasCompletedTutorial", data.hasCompletedTutorial)
         root.put("selectedStarterGenres", JSONArray().apply {
             data.selectedStarterGenres.forEach { put(it) }
+        })
+        root.put("selectedStarterSongs", JSONArray().apply {
+            data.selectedStarterSongs.forEach { put(it) }
         })
         val prefs = JSONObject()
         prefs.put("genreWeights", JSONObject().apply {

@@ -113,6 +113,7 @@ import com.example.online.OnlineTrack
 import com.example.online.QueueSource
 import com.example.online.UpNextFilter
 import com.example.online.UpNextQueueState
+import com.example.online.YtMusicRadioChip
 import com.example.ui.theme.FrostedGlassBackdropLayer
 import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.LocalGlassTokens
@@ -278,6 +279,7 @@ fun FullQueueOverlay(
     onSkipNext: () -> Unit,
     // YT actions
     onSelectFilter: (UpNextFilter) -> Unit,
+    onSelectRadioChip: (YtMusicRadioChip) -> Unit = {},
     onPlayYtTrack: (OnlineTrack) -> Unit,
     onLoadMoreYt: () -> Unit,
     onRetryYt: () -> Unit,
@@ -504,13 +506,25 @@ fun FullQueueOverlay(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (queueSource == QueueSource.YT) {
-                items(UpNextFilter.entries) { filter ->
-                    QueueSourceOptionChip(
-                        label = filter.label,
-                        selected = ytState.activeFilter == filter,
-                        onClick = { onSelectFilter(filter) },
-                        testTag = "yt_filter_${filter.name.lowercase()}"
-                    )
+                if (ytState.radioChips.isNotEmpty()) {
+                    items(ytState.radioChips, key = { "yt_chip_${it.label}" }) { chip ->
+                        val safeTag = chip.label.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                        QueueSourceOptionChip(
+                            label = chip.label,
+                            selected = ytState.selectedRadioChipLabel == chip.label,
+                            onClick = { onSelectRadioChip(chip) },
+                            testTag = "yt_radio_chip_$safeTag"
+                        )
+                    }
+                } else {
+                    items(UpNextFilter.entries) { filter ->
+                        QueueSourceOptionChip(
+                            label = filter.label,
+                            selected = ytState.activeFilter == filter,
+                            onClick = { onSelectFilter(filter) },
+                            testTag = "yt_filter_${filter.name.lowercase()}"
+                        )
+                    }
                 }
                 item(key = "yt_opt_add") {
                     QueueSourceOptionChip(

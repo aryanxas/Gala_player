@@ -2,10 +2,15 @@ package com.example.online
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -26,9 +31,10 @@ import kotlin.coroutines.resume
  * Offscreen Android WebView automation engine for https://www.chosic.com/playlist-generator/.
  *
  * Workflow:
- * 1. Loads Chosic Playlist Generator with ad/tracker blocking and render-process containment.
+ * 1. Loads Chosic Playlist Generator in a measured/laid-out offscreen WebView (so getBoundingClientRect
+ *    and visibility checks behave identically to a visible browser) with cookies and ad/tracker blocking.
  * 2. Injects JS to input the cleaned "Track Title Artist" seed query and pick the top suggestion.
- * 3. Sets playlist size to 100 tracks and triggers Generate.
+ * 3. Expands Customize/Options if needed, sets playlist size to 100 tracks, and triggers Generate.
  * 4. Polls for populated track DOM nodes, extracts up to 100 (title, artist, coverUrl) items,
  *    deduplicates against the current seed track, and emits results via JavascriptInterface.
  * 5. Reports CAPTCHA/Turnstile, timeouts, daily limits, or DOM errors gracefully without crashing.
@@ -37,8 +43,10 @@ object ChosicPlaylistGenerator {
 
     const val CHOSIC_GENERATOR_URL = "https://www.chosic.com/playlist-generator/"
     const val JS_BRIDGE_NAME = "GalaChosicBridge"
-    private const val EXTRACT_TIMEOUT_MS = 45_000L
-    private const val DESKTOP_CHROME_UA =
+    private const val EXTRACT_TIMEOUT_MS = 55_000L
+    private const val OFFSCREEN_WIDTH_PX = 1080
+    private const val OFFSCREEN_HEIGHT_PX = 2400
+    private const val MOBILE_CHROME_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val BLOCKED_HOST_TOKENS = listOf(
@@ -117,21 +125,32 @@ object ChosicPlaylistGenerator {
         onProgress: (String) -> Unit
     ): ChosicFetchResult = suspendCancellableCoroutine { continuation ->
         val finished = AtomicBoolean(false)
-        val automationInjected = AtomicBoolean(false)
         val handler = Handler(Looper.getMainLooper())
         var webView: WebView? = null
-        var retryInjectRunnable: Runnable? = null
+        val pendingRunnables = mutableListOf<Runnable>()
+
+        fun schedule(delayMs: Long, action: () -> Unit) {
+            val r = object : Runnable {
+                override fun run() {
+                    pendingRunnables.remove(this)
+                    if (!finished.get()) action()
+                }
+            }
+            pendingRunnables.add(r)
+            handler.postDelayed(r, delayMs)
+        }
 
         fun cleanupAndResume(result: ChosicFetchResult) {
             if (!finished.compareAndSet(false, true)) return
-            retryInjectRunnable?.let { handler.removeCallbacks(it) }
-            retryInjectRunnable = null
+            pendingRunnables.forEach { handler.removeCallbacks(it) }
+            pendingRunnables.clear()
             val view = webView
             webView = null
             if (view != null) {
                 runCatching {
                     view.stopLoading()
                     view.removeJavascriptInterface(JS_BRIDGE_NAME)
+                    view.onPause()
                     view.loadUrl("about:blank")
                     view.clearHistory()
                     view.removeAllViews()
@@ -223,9 +242,28 @@ object ChosicPlaylistGenerator {
             }
         }
 
+        val automationJs = buildAutomationJs(
+            seedQuery = seedQuery,
+            fallbackTitleQuery = fallbackTitleQuery,
+            targetSize = ChosicSeedCleaner.MAX_AS_TRACKS
+        )
+
+        fun injectAutomation(targetView: WebView?) {
+            if (finished.get() || targetView == null) return
+            val url = targetView.url.orEmpty().lowercase(Locale.ROOT)
+            if (!url.contains("chosic.com")) return
+            runCatching { targetView.evaluateJavascript(automationJs, null) }
+        }
+
         try {
             val view = WebView(appContext)
             webView = view
+
+            runCatching {
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(view, true)
+            }
 
             view.settings.apply {
                 javaScriptEnabled = true
@@ -240,10 +278,33 @@ object ChosicPlaylistGenerator {
                 blockNetworkImage = true
                 loadsImagesAutomatically = false
                 cacheMode = WebSettings.LOAD_DEFAULT
-                userAgentString = DESKTOP_CHROME_UA
+                userAgentString = MOBILE_CHROME_UA
             }
 
+            // Give the offscreen WebView a real mobile viewport so CSS layout,
+            // window.innerWidth/innerHeight, and getBoundingClientRect() work properly.
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(OFFSCREEN_WIDTH_PX, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(OFFSCREEN_HEIGHT_PX, View.MeasureSpec.EXACTLY)
+            )
+            view.layout(0, 0, OFFSCREEN_WIDTH_PX, OFFSCREEN_HEIGHT_PX)
+            view.onResume()
+            view.resumeTimers()
+
             view.addJavascriptInterface(bridge, JS_BRIDGE_NAME)
+
+            view.webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        AppDiagnostics.warn(
+                            "ChosicAS",
+                            "WebView JS error: ${consoleMessage.message().take(180)}",
+                            code = "CHOSIC_JS_ERR"
+                        )
+                    }
+                    return true
+                }
+            }
 
             view.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
@@ -275,20 +336,9 @@ object ChosicPlaylistGenerator {
                     val currentUrl = url.orEmpty().lowercase(Locale.ROOT)
                     if (!currentUrl.contains("chosic.com")) return
 
-                    if (automationInjected.compareAndSet(false, true)) {
-                        val js = buildAutomationJs(
-                            seedQuery = seedQuery,
-                            fallbackTitleQuery = fallbackTitleQuery,
-                            targetSize = ChosicSeedCleaner.MAX_AS_TRACKS
-                        )
-                        val r = Runnable {
-                            if (!finished.get()) {
-                                runCatching { view.evaluateJavascript(js, null) }
-                            }
-                        }
-                        retryInjectRunnable = r
-                        handler.postDelayed(r, 850L)
-                    }
+                    // Allow re-injection if Cloudflare or Chosic reloads the document;
+                    // the script itself guards against running twice via window.__galaChosicActive.
+                    schedule(700L) { injectAutomation(view) }
                 }
 
                 override fun onReceivedError(
@@ -298,9 +348,18 @@ object ChosicPlaylistGenerator {
                 ) {
                     super.onReceivedError(view, request, error)
                     if (request?.isForMainFrame == true && !finished.get()) {
-                        val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
-                            ?: "Network error loading Chosic."
-                        cleanupAndResume(ChosicFetchResult.Error(desc))
+                        val desc = error?.description?.toString().orEmpty()
+                        // Ignore transient aborts caused by redirects/reloads
+                        if (desc.contains("ERR_ABORTED", ignoreCase = true) ||
+                            error?.errorCode == ERROR_UNKNOWN && desc.isBlank()
+                        ) {
+                            return
+                        }
+                        cleanupAndResume(
+                            ChosicFetchResult.Error(
+                                desc.ifBlank { "Network error loading Chosic." }
+                            )
+                        )
                     }
                 }
 
@@ -308,9 +367,14 @@ object ChosicPlaylistGenerator {
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
+                    val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        detail?.didCrash()
+                    } else {
+                        null
+                    }
                     AppDiagnostics.warn(
                         "ChosicAS",
-                        "Offscreen WebView render process gone (didCrash=${detail?.didCrash()})",
+                        "Offscreen WebView render process gone (didCrash=$didCrash)",
                         code = "CHOSIC_RENDERER_GONE"
                     )
                     cleanupAndResume(
@@ -321,6 +385,9 @@ object ChosicPlaylistGenerator {
             }
 
             view.loadUrl(CHOSIC_GENERATOR_URL)
+
+            // Backup injection if a slow third-party resource delays onPageFinished
+            schedule(5_500L) { injectAutomation(view) }
         } catch (t: Throwable) {
             AppDiagnostics.error(
                 "ChosicAS",
@@ -332,6 +399,250 @@ object ChosicPlaylistGenerator {
             )
         }
     }
+
+    /**
+     * Shared JavaScript helper defining `extractTracksFromDom()` used by both offscreen
+     * automation and the manual fallback dialog so both extract identically across Chosic layouts.
+     */
+    private const val SHARED_TRACK_EXTRACTOR_JS = """
+  function norm(s) {
+    return (s || '').toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  function cleanText(s) {
+    return (s || '').replace(/\s+/g, ' ').trim();
+  }
+  function extractCover(root) {
+    if (!root) return '';
+    var img = root.querySelector('img');
+    if (!img) return '';
+    var raw = img.getAttribute('data-src') ||
+      img.getAttribute('data-lazy-src') ||
+      img.getAttribute('data-original') ||
+      img.getAttribute('src') ||
+      '';
+    if (!raw) {
+      var srcset = img.getAttribute('srcset') || '';
+      if (srcset) raw = srcset.split(',')[0].trim().split(' ')[0];
+    }
+    raw = (raw || '').trim();
+    return (raw.indexOf('http://') === 0 || raw.indexOf('https://') === 0) ? raw : '';
+  }
+  function splitTitleArtist(rawLine) {
+    var s = cleanText(rawLine);
+    if (!s) return null;
+    var parts = s.split(/\s+[-–—]\s+/);
+    if (parts.length >= 2 && parts[0].length > 0 && parts[1].length > 0) {
+      return { title: parts[0], artist: parts.slice(1).join(' - ') };
+    }
+    var byParts = s.split(/\s+by\s+/i);
+    if (byParts.length >= 2 && byParts[0].length > 0 && byParts[1].length > 0) {
+      return { title: byParts[0], artist: byParts.slice(1).join(' ') };
+    }
+    return null;
+  }
+  function extractYoutubeId(root) {
+    if (!root) return '';
+    var attrs = ['data-youtube-id', 'data-yt-id', 'data-video-id'];
+    for (var ai = 0; ai < attrs.length; ai++) {
+      var av = (root.getAttribute && root.getAttribute(attrs[ai]) || '').trim();
+      if (/^[A-Za-z0-9_-]{11}$/.test(av)) return av;
+    }
+    var mediaEl = root.querySelector('iframe[src*="youtube.com/embed/"], a[href*="youtube.com/watch"], a[href*="youtu.be/"], [data-youtube-id], [data-video-id]');
+    if (mediaEl) {
+      for (var aj = 0; aj < attrs.length; aj++) {
+        var mav = (mediaEl.getAttribute(attrs[aj]) || '').trim();
+        if (/^[A-Za-z0-9_-]{11}$/.test(mav)) return mav;
+      }
+      var href = mediaEl.getAttribute('src') || mediaEl.getAttribute('href') || '';
+      var m = href.match(/(?:embed\/|v=|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+      if (m && m[1]) return m[1];
+    }
+    return '';
+  }
+  function extractTracksFromDom() {
+    var results = [];
+    var seen = {};
+    var JUNK_TITLES = {
+      'preview': 1, 'play': 1, 'save': 1, 'export': 1, 'play on spotify': 1,
+      'open in spotify': 1, 'customize': 1, 'generate': 1, 'generate playlist': 1,
+      'title': 1, 'artist': 1, 'song': 1, 'track': 1, 'filters': 1, 'reset': 1,
+      'popular': 1, 'deep cuts': 1, 'mood': 1, 'filter': 1, 'similar by': 1,
+      'last generated': 1, 'login with spotify': 1, 'all': 1
+    };
+
+    function addTrack(title, artist, coverUrl, youtubeVideoId) {
+      title = cleanText(title);
+      artist = cleanText(artist)
+        .replace(/^by\s+/i, '')
+        .replace(/^[•·\-–—]\s*/, '')
+        .replace(/\s*[•·\-–—]\s*(?:19|20)\d{2}\s*$/, '')
+        .trim();
+      if (!artist && title) {
+        var split = splitTitleArtist(title);
+        if (split) {
+          title = split.title;
+          artist = split.artist.replace(/\s*[•·\-–—]\s*(?:19|20)\d{2}\s*$/, '').trim();
+        }
+      }
+      if (!title || title.length > 160) return;
+      var lt = title.toLowerCase();
+      if (JUNK_TITLES[lt] || /^\d+\s+songs?\b/i.test(lt) || /^similar\s+by/i.test(lt)) return;
+      var key = norm(title) + '|' + norm(artist);
+      if (key === '|' || seen[key]) return;
+      seen[key] = true;
+      results.push({
+        title: title,
+        artist: artist,
+        coverUrl: coverUrl || '',
+        videoId: youtubeVideoId || ''
+      });
+    }
+
+    function isIgnoredContainer(el) {
+      return !!(el && el.closest('header, nav, footer, .faq, #faq, #form-suggestions, #suggestions, .suggest-list, .ui-autocomplete, .autocomplete-suggestions'));
+    }
+
+    // Strategy A: semantic track list rows inside playlist result containers
+    var rowSelectors = [
+      '#tracks .track-item',
+      '#tracks .track-row',
+      '#tracks .track',
+      '#tracks li',
+      '#playlist-results .track',
+      '#playlist-tracks .track',
+      '.playlist-tracks .track',
+      '.playlist-tracks > li',
+      '.playlist-tracks > div',
+      '.tracks-list .track-item',
+      '.tracks-list .track',
+      '.track-list .track',
+      '.track-list-item',
+      '.pl-track',
+      '.pl-item',
+      '.playlist-item',
+      '.song-item',
+      '.song-row',
+      '.track-card',
+      '[data-track-id]',
+      '[data-spotify-id]',
+      '[data-uri*="spotify:track:"]'
+    ];
+    for (var s = 0; s < rowSelectors.length; s++) {
+      var rows = document.querySelectorAll(rowSelectors[s]);
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        if (isIgnoredContainer(row)) continue;
+        var tEl = row.querySelector('.track-name, .song-name, .track-title, .song-title, .title, h3, h4, strong, a[href*="open.spotify.com/track/"]');
+        var aEl = row.querySelector('.artist-name, .track-artist, .song-artist, .artist, .artists, .byline, .subtitle, a[href*="open.spotify.com/artist/"]');
+        var t = (tEl ? tEl.innerText : '') || row.getAttribute('data-title') || row.getAttribute('data-name') || '';
+        var a = (aEl ? aEl.innerText : '') || row.getAttribute('data-artist') || '';
+        if (!t || !a) {
+          var lines = (row.innerText || '').split('\n').map(cleanText).filter(function(x) {
+            return x.length > 0 && !/^\d{1,3}$/.test(x) && !/^\d+:\d{2}$/.test(x) &&
+              x.toLowerCase().indexOf('preview') === -1 &&
+              x.toLowerCase().indexOf('open in spotify') === -1;
+          });
+          if (!t && lines.length >= 1) t = lines[0];
+          if (!a && lines.length >= 2) {
+            for (var li = 0; li < lines.length; li++) {
+              if (norm(lines[li]) !== norm(t)) { a = lines[li]; break; }
+            }
+          }
+        }
+        if (t) addTrack(t, a, extractCover(row), extractYoutubeId(row));
+      }
+      if (results.length >= 5) return results;
+    }
+
+    // Strategy B: rows containing Spotify track links (resilient to CSS class renames)
+    var spLinks = document.querySelectorAll('a[href*="open.spotify.com/track/"]');
+    for (var l = 0; l < spLinks.length; l++) {
+      var link = spLinks[l];
+      if (isIgnoredContainer(link)) continue;
+      var container = link.closest('tr, li, .track, .song, .row, [class*="track"], [class*="song"], [class*="item"]') || link.parentElement;
+      if (!container) continue;
+      var ltEl = container.querySelector('.track-name, .song-name, .track-title, .title, h3, h4, strong');
+      var laEl = container.querySelector('.artist-name, .track-artist, .song-artist, .artist, .artists, a[href*="open.spotify.com/artist/"]');
+      var titleText = cleanText(ltEl ? ltEl.innerText : link.innerText);
+      var artistText = cleanText(laEl ? laEl.innerText : '');
+      if (!artistText) {
+        var rawLines = (container.innerText || '').split('\n').map(cleanText).filter(function(x) {
+          return x.length > 1 && !/^\d{1,3}$/.test(x) && !/^\d+:\d{2}$/.test(x) &&
+            x.toLowerCase().indexOf('spotify') === -1 && x.toLowerCase().indexOf('preview') === -1;
+        });
+        for (var rl = 0; rl < rawLines.length; rl++) {
+          if (norm(rawLines[rl]) !== norm(titleText)) {
+            artistText = rawLines[rl];
+            break;
+          }
+        }
+      }
+      if (titleText) addTrack(titleText, artistText, extractCover(container), extractYoutubeId(container));
+    }
+    if (results.length >= 3) return results;
+
+    // Strategy C: table rows inside main results area
+    var trs = document.querySelectorAll('table tbody tr');
+    for (var tr = 0; tr < trs.length; tr++) {
+      var trow = trs[tr];
+      if (isIgnoredContainer(trow)) continue;
+      var tds = trow.querySelectorAll('td');
+      if (tds.length >= 2) {
+        var c0 = cleanText(tds[0].innerText);
+        var c1 = cleanText(tds[1].innerText);
+        var c2 = tds.length >= 3 ? cleanText(tds[2].innerText) : '';
+        if (/^\d{1,3}$/.test(c0) && c1) {
+          addTrack(c1, c2, extractCover(trow), extractYoutubeId(trow));
+        } else if (c0 && c1) {
+          addTrack(c0, c1, extractCover(trow), extractYoutubeId(trow));
+        }
+      }
+    }
+    if (results.length >= 3) return results;
+
+    // Strategy D: structured data-artist / data-title elements
+    var dataNodes = document.querySelectorAll('[data-artist][data-title], [data-artist][data-name], [data-artist][data-track]');
+    for (var d = 0; d < dataNodes.length; d++) {
+      var dn = dataNodes[d];
+      if (isIgnoredContainer(dn)) continue;
+      var dt = dn.getAttribute('data-title') || dn.getAttribute('data-name') || dn.getAttribute('data-track') || '';
+      var da = dn.getAttribute('data-artist') || '';
+      if (dt) addTrack(dt, da, extractCover(dn), extractYoutubeId(dn));
+    }
+    if (results.length >= 3) return results;
+
+    // Strategy E: Chosic mobile track cards (thumbnail + bold title + "Artist · YYYY" + action icons)
+    var cards = document.querySelectorAll('li, article, div');
+    for (var c = 0; c < cards.length; c++) {
+      var card = cards[c];
+      if (isIgnoredContainer(card) || results.length >= 110) continue;
+      var rawText = (card.innerText || '').trim();
+      if (rawText.length < 6 || rawText.length > 260) continue;
+      if (!/[•·]\s*(?:19|20)\d{2}\b/.test(rawText)) continue;
+      if (card.querySelectorAll('img').length > 2) continue;
+      if (!card.querySelector('img')) continue;
+      // Avoid matching outer wrapper containing multiple year-tagged cards
+      var yearMatches = rawText.match(/[•·]\s*(?:19|20)\d{2}\b/g);
+      if (yearMatches && yearMatches.length > 1) continue;
+      var clines = rawText.split('\n').map(cleanText).filter(function(x) {
+        return x.length > 0 && !/^\d+:\d{2}$/.test(x) &&
+          x.toLowerCase().indexOf('preview') === -1 &&
+          x.toLowerCase().indexOf('open in spotify') === -1;
+      });
+      if (clines.length >= 2) {
+        var yearIdx = -1;
+        for (var yi = 0; yi < clines.length; yi++) {
+          if (/[•·]\s*(?:19|20)\d{2}\b/.test(clines[yi])) { yearIdx = yi; break; }
+        }
+        if (yearIdx >= 1) {
+          addTrack(clines[yearIdx - 1], clines[yearIdx], extractCover(card), extractYoutubeId(card));
+        }
+      }
+    }
+
+    return results;
+  }
+    """
 
     /**
      * Generates the multi-stage DOM automation script injected into Chosic Playlist Generator.
@@ -357,13 +668,17 @@ object ChosicPlaylistGenerator {
   var TARGET_SIZE = $targetSize;
   var activeQuery = PRIMARY_QUERY;
   var triedFallback = false;
+  var songTabClicked = false;
+  var customizeOpened = false;
+  var sizeConfigured = false;
+  var generateClicked = false;
   var stage = 'SEARCH_INPUT';
   var stageTicks = 0;
   var lastTrackCount = 0;
   var stableTicks = 0;
   var matchedSeedLabel = '';
   var totalTicks = 0;
-  var MAX_TOTAL_TICKS = 90; // ~45s at 500ms interval
+  var MAX_TOTAL_TICKS = 105; // ~52s at 500ms interval
 
   function progress(msg) {
     try { bridge.onProgress(msg); } catch (e) {}
@@ -388,6 +703,8 @@ object ChosicPlaylistGenerator {
     }
   }
 
+  $SHARED_TRACK_EXTRACTOR_JS
+
   function isVisible(el) {
     if (!el) return false;
     var style = window.getComputedStyle(el);
@@ -395,18 +712,19 @@ object ChosicPlaylistGenerator {
       return false;
     }
     var r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  }
-
-  function norm(s) {
-    return (s || '').toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (r.width > 0 && r.height > 0) return true;
+    if (el.offsetWidth > 0 || el.offsetHeight > 0) return true;
+    return (window.innerWidth === 0 || window.innerHeight === 0) && el.offsetParent !== null;
   }
 
   function setNativeInputValue(input, value) {
+    fireClick(input);
+    input.focus();
     try {
       var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
       var setter = proto && Object.getOwnPropertyDescriptor(proto, 'value');
       if (setter && setter.set) {
+        setter.set.call(input, '');
         setter.set.call(input, value);
       } else {
         input.value = value;
@@ -414,18 +732,23 @@ object ChosicPlaylistGenerator {
     } catch (e) {
       input.value = value;
     }
-    input.focus();
-    ['input', 'keydown', 'keyup', 'change'].forEach(function(type) {
-      try {
-        var ev;
-        if (type === 'keydown' || type === 'keyup') {
-          ev = new KeyboardEvent(type, { bubbles: true, cancelable: true, key: 'a' });
-        } else {
-          ev = new Event(type, { bubbles: true, cancelable: true });
-        }
-        input.dispatchEvent(ev);
-      } catch (e) {}
-    });
+    var lastChar = value.length > 0 ? value.charAt(value.length - 1) : 'a';
+    try {
+      input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: lastChar }));
+    } catch (e) {}
+    try {
+      if (typeof InputEvent === 'function') {
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: value }));
+      } else {
+        input.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
+      }
+    } catch (e) {
+      try { input.dispatchEvent(new Event('input', { bubbles: true, cancelable: true })); } catch (e2) {}
+    }
+    try {
+      input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key: lastChar }));
+      input.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
+    } catch (e) {}
   }
 
   function fireClick(el) {
@@ -457,31 +780,54 @@ object ChosicPlaylistGenerator {
     return null;
   }
 
-  function detectBlockingRateLimit() {
-    var alerts = document.querySelectorAll('[role="alert"], .error-message, .limit-reached, .modal.show, .modal[style*="block"], .toast, .alert-danger, .alert-warning');
+  function detectBlockingError() {
+    var alerts = document.querySelectorAll('[role="alert"], .error-message, .limit-reached, .modal.show, .modal[style*="block"], .toast, .alert-danger, .alert-warning, .error');
     for (var i = 0; i < alerts.length; i++) {
       var el = alerts[i];
       if (!isVisible(el)) continue;
       if (el.closest('footer, .faq, #faq, [class*="faq"]')) continue;
       var t = (el.innerText || '').toLowerCase();
-      if (t.indexOf('limit') !== -1 || t.indexOf('5 playlists') !== -1 || t.indexOf('too many requests') !== -1 || t.indexOf('try again later') !== -1) {
-        return (el.innerText || '').trim().slice(0, 140);
+      if (t.indexOf('limit') !== -1 || t.indexOf('5 playlists') !== -1 ||
+          t.indexOf('too many requests') !== -1 || t.indexOf('try again later') !== -1 ||
+          t.indexOf('please select a song') !== -1 || t.indexOf('no tracks found') !== -1 ||
+          t.indexOf('something went wrong') !== -1) {
+        return cleanText(el.innerText || '').slice(0, 140);
       }
     }
     return null;
   }
 
   function ensureSongCategory() {
-    var candidates = document.querySelectorAll('button, a, li, label, [role="tab"], [role="radio"]');
-    for (var i = 0; i < candidates.length; i++) {
-      var el = candidates[i];
-      if (el.closest('header, nav, footer, .faq')) continue;
-      var txt = (el.innerText || '').trim().toLowerCase();
-      if (txt === 'song' && isVisible(el)) {
-        fireClick(el);
-        return;
+    if (songTabClicked) return;
+    // On Chosic's real mobile layout, "Song" is a <select> dropdown (defaults to Song).
+    // Never click generic buttons/links labeled "Song" which can disrupt the form.
+    var selects = document.querySelectorAll('select');
+    for (var i = 0; i < selects.length; i++) {
+      var sel = selects[i];
+      if (sel.closest('header, nav, footer, .faq')) continue;
+      for (var o = 0; o < sel.options.length; o++) {
+        var txt = cleanText(sel.options[o].text || '').toLowerCase();
+        if (txt === 'song' || txt === 'songs') {
+          songTabClicked = true;
+          if (sel.selectedIndex !== o) {
+            sel.value = sel.options[o].value;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          return;
+        }
       }
     }
+  }
+
+  function isExcludedInput(inp) {
+    if (!inp || inp.disabled || inp.readOnly) return true;
+    var type = (inp.getAttribute('type') || 'text').toLowerCase();
+    if (type === 'email' || type === 'hidden' || type === 'password' ||
+        type === 'checkbox' || type === 'radio' || type === 'number' || type === 'range' || type === 'submit') {
+      return true;
+    }
+    var meta = ((inp.name || '') + ' ' + (inp.id || '') + ' ' + (inp.placeholder || '')).toLowerCase();
+    return /email|newsletter|subscribe|comment|login|password|coupon/.test(meta);
   }
 
   function findSearchInput() {
@@ -490,25 +836,39 @@ object ChosicPlaylistGenerator {
       '#autocomplete-input',
       '#track-search',
       'input[name="search-word"]',
-      'input[name*="search" i]',
       'input[placeholder*="song" i]',
       'input[placeholder*="track" i]',
       'input[placeholder*="seed" i]',
+      'input[placeholder*="artist" i]',
+      'input[name*="search" i]',
       'input[placeholder*="search" i]',
       'input[type="search"]'
     ];
     for (var i = 0; i < selectors.length; i++) {
       var el = document.querySelector(selectors[i]);
-      if (el && isVisible(el) && !el.closest('header, nav, footer')) return el;
+      if (el && !isExcludedInput(el) && isVisible(el) && !el.closest('header, nav, footer')) return el;
     }
     var inputs = document.querySelectorAll('input[type="text"], input:not([type])');
     for (var j = 0; j < inputs.length; j++) {
       var inp = inputs[j];
-      if (!inp.closest('header, nav, footer') && isVisible(inp) && !inp.disabled && !inp.readOnly) {
+      if (!isExcludedInput(inp) && !inp.closest('header, nav, footer') && isVisible(inp)) {
         return inp;
       }
     }
     return null;
+  }
+
+  function isPlaceholderSuggestion(text) {
+    var l = norm(text);
+    if (!l || l.length < 2) return true;
+    return l.indexOf('no results') !== -1 ||
+      l.indexOf('nothing found') !== -1 ||
+      l.indexOf('no match') !== -1 ||
+      l === 'loading' ||
+      l.indexOf('loading ') === 0 ||
+      l.indexOf('searching') !== -1 ||
+      l.indexOf('type to search') !== -1 ||
+      l.indexOf('enter a song') !== -1;
   }
 
   function findSuggestions(inputEl) {
@@ -520,13 +880,17 @@ object ChosicPlaylistGenerator {
       '#form-suggestions > div',
       '#suggestions li',
       '#suggestions > div',
+      '.suggest-list li',
+      '.suggest-list > div',
       '.ui-autocomplete li',
       '.autocomplete-suggestions .autocomplete-suggestion',
       '.autocomplete-suggestion',
+      '.autocomplete-items > div',
       '.search-suggestions li',
       '.search-suggestions > div',
       '.search-results .result',
       '.search-results li',
+      '.track-suggestion',
       '[role="listbox"] [role="option"]',
       '.dropdown-menu.show .dropdown-item',
       '.tt-suggestion'
@@ -538,8 +902,8 @@ object ChosicPlaylistGenerator {
         var item = list[k];
         if (!isVisible(item)) continue;
         if (item.closest('header, nav, footer, .faq')) continue;
-        var text = (item.innerText || '').trim();
-        if (text.length >= 2 && text.length <= 220) {
+        var text = cleanText(item.innerText || '');
+        if (text.length >= 2 && text.length <= 220 && !isPlaceholderSuggestion(text)) {
           found.push(item);
         }
       }
@@ -548,13 +912,15 @@ object ChosicPlaylistGenerator {
     // Fallback: inspect visible sibling container near input
     if (inputEl && inputEl.parentElement) {
       var parent = inputEl.parentElement;
-      for (var depth = 0; depth < 3 && parent; depth++) {
-        var rows = parent.querySelectorAll('ul li, [role="option"], [data-id], [data-spotify-id], .item');
+      for (var depth = 0; depth < 4 && parent; depth++) {
+        var rows = parent.querySelectorAll('ul li, [role="option"], [data-id], [data-spotify-id], .item, [data-type="track"]');
         for (var r = 0; r < rows.length; r++) {
           var row = rows[r];
           if (isVisible(row) && row !== inputEl && !row.contains(inputEl)) {
-            var rt = (row.innerText || '').trim();
-            if (rt.length >= 3 && rt.length <= 220) found.push(row);
+            var rt = cleanText(row.innerText || '');
+            if (rt.length >= 3 && rt.length <= 220 && !isPlaceholderSuggestion(rt)) {
+              found.push(row);
+            }
           }
         }
         if (found.length > 0) return found;
@@ -585,22 +951,41 @@ object ChosicPlaylistGenerator {
     return best;
   }
 
-  function setPlaylistSizeTo100() {
-    // Open "Customize" panel if hidden
+  function hasVisibleSize100Control() {
+    var els = document.querySelectorAll('button, label, option, input[value="100"], span, select');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el.closest('header, nav, footer, .faq')) continue;
+      if (el.tagName === 'SELECT') {
+        for (var o = 0; o < el.options.length; o++) {
+          if (el.options[o].value === '100' || cleanText(el.options[o].text) === '100') {
+            if (isVisible(el)) return true;
+          }
+        }
+      } else if (((el.innerText || '').trim() === '100' || el.value === '100') && isVisible(el)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function openCustomizeIfNeeded() {
+    if (customizeOpened || hasVisibleSize100Control()) return false;
     var toggles = document.querySelectorAll('button, a, summary, div[role="button"], span');
     for (var i = 0; i < toggles.length; i++) {
       var tg = toggles[i];
       if (tg.closest('header, nav, footer, .faq')) continue;
-      var label = (tg.innerText || '').trim().toLowerCase();
-      if (label === 'customize' || label === 'options' || label === 'options+') {
-        var expanded = tg.getAttribute('aria-expanded');
-        if (expanded === 'false' || !hasVisibleSize100Control()) {
-          fireClick(tg);
-        }
-        break;
+      var label = cleanText(tg.innerText || '').toLowerCase();
+      if (label === 'customize' || label === 'options' || label === 'options+' || label === 'filters') {
+        customizeOpened = true;
+        fireClick(tg);
+        return true;
       }
     }
+    return false;
+  }
 
+  function setPlaylistSizeTo100() {
     // Strategy 1: <select> with option 100
     var selects = document.querySelectorAll('select');
     for (var s = 0; s < selects.length; s++) {
@@ -608,7 +993,7 @@ object ChosicPlaylistGenerator {
       if (sel.closest('header, nav, footer, .faq')) continue;
       for (var o = 0; o < sel.options.length; o++) {
         var opt = sel.options[o];
-        if (opt.value === String(TARGET_SIZE) || (opt.text || '').trim() === String(TARGET_SIZE)) {
+        if (opt.value === String(TARGET_SIZE) || cleanText(opt.text || '') === String(TARGET_SIZE)) {
           sel.value = opt.value;
           sel.dispatchEvent(new Event('input', { bubbles: true }));
           sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -617,7 +1002,7 @@ object ChosicPlaylistGenerator {
       }
     }
 
-    // Strategy 2: radio / checkbox / range / number input
+    // Strategy 2: radio / range / number input
     var numInputs = document.querySelectorAll('input[type="radio"], input[type="number"], input[type="range"]');
     for (var n = 0; n < numInputs.length; n++) {
       var ni = numInputs[n];
@@ -640,7 +1025,7 @@ object ChosicPlaylistGenerator {
     for (var b = 0; b < btns.length; b++) {
       var el = btns[b];
       if (el.closest('header, nav, footer, .faq')) continue;
-      if ((el.innerText || '').trim() === String(TARGET_SIZE) && isVisible(el)) {
+      if (cleanText(el.innerText || '') === String(TARGET_SIZE) && isVisible(el)) {
         var ctx = (el.parentElement && el.parentElement.innerText || '').toLowerCase();
         if (ctx.indexOf('25') !== -1 || ctx.indexOf('50') !== -1 || ctx.indexOf('75') !== -1 || ctx.indexOf('track') !== -1) {
           fireClick(el);
@@ -651,156 +1036,23 @@ object ChosicPlaylistGenerator {
     return false;
   }
 
-  function hasVisibleSize100Control() {
-    var els = document.querySelectorAll('button, label, option, input[value="100"], span');
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (el.closest('header, nav, footer, .faq')) continue;
-      if (((el.innerText || '').trim() === '100' || el.value === '100') && isVisible(el)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   function findAndClickGenerate() {
-    var candidates = document.querySelectorAll('#generate-btn, #generate, button.generate, input[type="submit"], button, a[role="button"], .btn');
+    var candidates = document.querySelectorAll('#generate-btn, #generate, button.generate, .generate-button, input[type="submit"], button[type="submit"], button, a[role="button"], .btn');
     for (var i = 0; i < candidates.length; i++) {
       var el = candidates[i];
       if (el.closest('header, nav, footer, .faq')) continue;
       if (!isVisible(el) || el.disabled) continue;
       var txt = norm(el.innerText || el.value || '');
-      if (txt === 'generate' || txt === 'generate playlist' || txt === 'find similar songs' ||
-          el.id === 'generate-btn' || el.id === 'generate') {
+      if (el.id === 'generate-btn' || el.id === 'generate' ||
+          txt === 'generate' || txt === 'generate playlist' ||
+          txt.indexOf('generate') === 0 ||
+          txt === 'find similar songs' || txt.indexOf('find similar') === 0 ||
+          txt === 'create playlist') {
         fireClick(el);
         return true;
       }
     }
     return false;
-  }
-
-  function extractCover(root) {
-    if (!root) return '';
-    var img = root.querySelector('img');
-    if (!img) return '';
-    var raw = img.getAttribute('data-src') ||
-      img.getAttribute('data-lazy-src') ||
-      img.getAttribute('data-original') ||
-      img.getAttribute('src') ||
-      '';
-    if (!raw) {
-      var srcset = img.getAttribute('srcset') || '';
-      if (srcset) raw = srcset.split(',')[0].trim().split(' ')[0];
-    }
-    raw = (raw || '').trim();
-    if (raw.indexOf('http://') === 0 || raw.indexOf('https://') === 0) return raw;
-    return '';
-  }
-
-  function cleanText(s) {
-    return (s || '').replace(/\s+/g, ' ').trim();
-  }
-
-  function extractTracksFromDom() {
-    var results = [];
-    var seen = {};
-
-    function addTrack(title, artist, coverUrl) {
-      title = cleanText(title);
-      artist = cleanText(artist).replace(/^by\s+/i, '').replace(/^[•·\-–—]\s*/, '');
-      if (!title || title.length > 160) return;
-      var lt = title.toLowerCase();
-      if (lt === 'preview' || lt === 'save' || lt === 'export' || lt === 'play on spotify' ||
-          lt === 'customize' || lt === 'generate' || lt === 'title' || lt === 'artist') return;
-      var key = norm(title) + '|' + norm(artist);
-      if (key === '|' || seen[key]) return;
-      seen[key] = true;
-      results.push({ title: title, artist: artist, coverUrl: coverUrl || '' });
-    }
-
-    // Strategy A: semantic track list rows inside playlist result containers
-    var rowSelectors = [
-      '#tracks .track-item',
-      '#tracks .track-row',
-      '#tracks .track',
-      '#playlist-results .track',
-      '#playlist-tracks .track',
-      '.playlist-tracks .track',
-      '.playlist-tracks > li',
-      '.tracks-list .track-item',
-      '.tracks-list .track',
-      '.track-list-item',
-      '.pl-track',
-      '[data-track-id]',
-      '[data-spotify-id]'
-    ];
-    for (var s = 0; s < rowSelectors.length; s++) {
-      var rows = document.querySelectorAll(rowSelectors[s]);
-      for (var i = 0; i < rows.length; i++) {
-        var row = rows[i];
-        if (row.closest('header, nav, footer, .faq, #form-suggestions, #suggestions, .ui-autocomplete')) continue;
-        var tEl = row.querySelector('.track-name, .song-name, .track-title, .song-title, .title, h3, h4, strong, a[href*="open.spotify.com/track/"]');
-        var aEl = row.querySelector('.artist-name, .track-artist, .song-artist, .artist, .artists, .byline, .subtitle, a[href*="open.spotify.com/artist/"]');
-        var t = tEl ? tEl.innerText : '';
-        var a = aEl ? aEl.innerText : '';
-        if (!t) {
-          var lines = (row.innerText || '').split('\n').map(cleanText).filter(function(x) { return x.length > 0 && !/^\d{1,3}$/.test(x); });
-          if (lines.length >= 2) {
-            t = lines[0];
-            a = lines[1];
-          }
-        }
-        if (t) addTrack(t, a, extractCover(row));
-      }
-      if (results.length >= 5) return results;
-    }
-
-    // Strategy B: rows containing Spotify track links (super resilient to CSS class renames)
-    var spLinks = document.querySelectorAll('a[href*="open.spotify.com/track/"]');
-    for (var l = 0; l < spLinks.length; l++) {
-      var link = spLinks[l];
-      if (link.closest('header, nav, footer, .faq, #form-suggestions, #suggestions')) continue;
-      var container = link.closest('tr, li, .track, .song, .row, [class*="track"], [class*="song"], [class*="item"]') || link.parentElement;
-      if (!container) continue;
-      var ltEl = container.querySelector('.track-name, .song-name, .title, h3, h4, strong');
-      var laEl = container.querySelector('.artist-name, .track-artist, .artist, .artists, a[href*="open.spotify.com/artist/"]');
-      var titleText = cleanText(ltEl ? ltEl.innerText : link.innerText);
-      var artistText = cleanText(laEl ? laEl.innerText : '');
-      if (!artistText) {
-        var rawLines = (container.innerText || '').split('\n').map(cleanText).filter(function(x) {
-          return x.length > 1 && !/^\d{1,3}$/.test(x) && !/^\d+:\d{2}$/.test(x) &&
-            x.toLowerCase().indexOf('spotify') === -1 && x.toLowerCase().indexOf('preview') === -1;
-        });
-        for (var rl = 0; rl < rawLines.length; rl++) {
-          if (norm(rawLines[rl]) !== norm(titleText)) {
-            artistText = rawLines[rl];
-            break;
-          }
-        }
-      }
-      if (titleText) addTrack(titleText, artistText, extractCover(container));
-    }
-    if (results.length >= 3) return results;
-
-    // Strategy C: table rows inside main results area
-    var trs = document.querySelectorAll('table tbody tr');
-    for (var tr = 0; tr < trs.length; tr++) {
-      var trow = trs[tr];
-      if (trow.closest('header, nav, footer, .faq')) continue;
-      var tds = trow.querySelectorAll('td');
-      if (tds.length >= 2) {
-        var c0 = cleanText(tds[0].innerText);
-        var c1 = cleanText(tds[1].innerText);
-        var c2 = tds.length >= 3 ? cleanText(tds[2].innerText) : '';
-        if (/^\d{1,3}$/.test(c0) && c1) {
-          addTrack(c1, c2, extractCover(trow));
-        } else if (c0 && c1) {
-          addTrack(c0, c1, extractCover(trow));
-        }
-      }
-    }
-
-    return results;
   }
 
   function tick() {
@@ -823,9 +1075,9 @@ object ChosicPlaylistGenerator {
 
     var existing = extractTracksFromDom();
     if (stage === 'WAIT_RESULTS') {
-      var rateErr = detectBlockingRateLimit();
-      if (rateErr && existing.length === 0) {
-        fail(rateErr);
+      var blockErr = detectBlockingError();
+      if (blockErr && existing.length === 0) {
+        fail(blockErr);
         return;
       }
       if (existing.length >= 90) {
@@ -833,7 +1085,8 @@ object ChosicPlaylistGenerator {
         emitTracks(existing);
         return;
       }
-      if (existing.length > 0) {
+      // Wait past the single seed header card shown with a spinner before the 100 songs populate
+      if (existing.length >= 2) {
         if (existing.length === lastTrackCount) {
           stableTicks++;
           if ((existing.length >= 10 && stableTicks >= 4) || stableTicks >= 8) {
@@ -845,7 +1098,7 @@ object ChosicPlaylistGenerator {
           stableTicks = 0;
           progress('Extracting similar songs… (' + existing.length + ' found)');
         }
-      } else if (stageTicks > 24) {
+      } else if (stageTicks > 36) {
         fail('Chosic did not return similar songs for this track. Try opening Chosic manually.');
         return;
       }
@@ -862,7 +1115,7 @@ object ChosicPlaylistGenerator {
         setNativeInputValue(input, activeQuery);
         stage = 'WAIT_SUGGESTION';
         stageTicks = 0;
-      } else if (stageTicks > 18) {
+      } else if (stageTicks > 20) {
         fail('Could not locate Chosic search box (page layout may have changed).');
         return;
       }
@@ -879,6 +1132,10 @@ object ChosicPlaylistGenerator {
         matchedSeedLabel = cleanText(top.innerText || activeQuery).slice(0, 80);
         progress('Selected top match…');
         fireClick(top);
+        var innerTarget = top.querySelector && top.querySelector('a, button');
+        if (innerTarget && innerTarget !== top) {
+          fireClick(innerTarget);
+        }
         stage = 'CONFIGURE_AND_GENERATE';
         stageTicks = 0;
       } else if (stageTicks >= 10 && !triedFallback && FALLBACK_QUERY && norm(FALLBACK_QUERY) !== norm(activeQuery)) {
@@ -889,7 +1146,7 @@ object ChosicPlaylistGenerator {
           setNativeInputValue(inp, activeQuery);
         }
         stageTicks = 0;
-      } else if (stageTicks >= 18) {
+      } else if (stageTicks >= 20) {
         fail('No matching song suggestion found on Chosic for "' + activeQuery + '".');
         return;
       }
@@ -899,22 +1156,19 @@ object ChosicPlaylistGenerator {
     }
 
     if (stage === 'CONFIGURE_AND_GENERATE') {
-      if (stageTicks === 0) {
-        progress('Setting playlist size to 100…');
-        setPlaylistSizeTo100();
-      } else if (stageTicks === 2) {
-        progress('Generating ~100 similar songs…');
-        var clicked = findAndClickGenerate();
-        if (clicked) {
-          stage = 'WAIT_RESULTS';
-          stageTicks = 0;
+      // Chosic generates 100 songs by default and shows Customize only after clicking Generate.
+      if (existing.length >= 2) {
+        stage = 'WAIT_RESULTS';
+        stageTicks = 0;
+      } else if (stageTicks >= 1) {
+        if (!generateClicked) {
+          progress('Generating 100 similar songs…');
         }
-      } else if (stageTicks > 10) {
-        var retryClick = findAndClickGenerate();
-        if (retryClick || extractTracksFromDom().length > 0) {
+        if (findAndClickGenerate()) {
+          generateClicked = true;
           stage = 'WAIT_RESULTS';
           stageTicks = 0;
-        } else {
+        } else if (stageTicks > 14) {
           fail('Could not trigger Generate on Chosic. Try opening Chosic manually.');
           return;
         }
@@ -925,14 +1179,14 @@ object ChosicPlaylistGenerator {
     }
   }
 
-  setTimeout(tick, 250);
+  setTimeout(tick, 300);
 })();
         """.trimIndent()
     }
 
     /**
      * Standalone extractor script for the interactive Chosic WebView fallback dialog.
-     * Extracts whatever generated tracks are currently rendered on the page and sends them to Kotlin.
+     * Uses the same multi-strategy DOM extractor as offscreen automation.
      */
     fun buildManualExtractJs(seedLabel: String): String {
         val qLabel = JSONObject.quote(seedLabel)
@@ -940,70 +1194,8 @@ object ChosicPlaylistGenerator {
 (function() {
   var bridge = window.$JS_BRIDGE_NAME;
   if (!bridge) return;
-  function norm(s) {
-    return (s || '').toLowerCase().replace(/[^a-z0-9\s]+/g, ' ').replace(/\s+/g, ' ').trim();
-  }
-  function cleanText(s) {
-    return (s || '').replace(/\s+/g, ' ').trim();
-  }
-  function extractCover(root) {
-    if (!root) return '';
-    var img = root.querySelector('img');
-    if (!img) return '';
-    var raw = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('src') || '';
-    raw = (raw || '').trim();
-    return (raw.indexOf('http://') === 0 || raw.indexOf('https://') === 0) ? raw : '';
-  }
-  var results = [];
-  var seen = {};
-  function addTrack(title, artist, coverUrl) {
-    title = cleanText(title);
-    artist = cleanText(artist).replace(/^by\s+/i, '').replace(/^[•·\-–—]\s*/, '');
-    if (!title || title.length > 160) return;
-    var lt = title.toLowerCase();
-    if (lt === 'preview' || lt === 'save' || lt === 'export' || lt === 'play on spotify' ||
-        lt === 'customize' || lt === 'generate' || lt === 'title' || lt === 'artist') return;
-    var key = norm(title) + '|' + norm(artist);
-    if (key === '|' || seen[key]) return;
-    seen[key] = true;
-    results.push({ title: title, artist: artist, coverUrl: coverUrl || '' });
-  }
-  var selectors = [
-    '#tracks .track-item', '#tracks .track-row', '#tracks .track',
-    '#playlist-results .track', '.playlist-tracks .track', '.playlist-tracks > li',
-    '.tracks-list .track-item', '.tracks-list .track', '.track-list-item',
-    '.pl-track', '[data-track-id]', '[data-spotify-id]'
-  ];
-  for (var s = 0; s < selectors.length && results.length < 5; s++) {
-    var rows = document.querySelectorAll(selectors[s]);
-    for (var i = 0; i < rows.length; i++) {
-      var row = rows[i];
-      if (row.closest('header, nav, footer, .faq, #form-suggestions, #suggestions')) continue;
-      var tEl = row.querySelector('.track-name, .song-name, .track-title, .song-title, .title, h3, h4, strong, a[href*="open.spotify.com/track/"]');
-      var aEl = row.querySelector('.artist-name, .track-artist, .song-artist, .artist, .artists, .byline, .subtitle, a[href*="open.spotify.com/artist/"]');
-      var t = tEl ? tEl.innerText : '';
-      var a = aEl ? aEl.innerText : '';
-      if (!t) {
-        var lines = (row.innerText || '').split('\n').map(cleanText).filter(function(x) { return x.length > 0 && !/^\d{1,3}$/.test(x); });
-        if (lines.length >= 2) { t = lines[0]; a = lines[1]; }
-      }
-      if (t) addTrack(t, a, extractCover(row));
-    }
-  }
-  if (results.length < 3) {
-    var spLinks = document.querySelectorAll('a[href*="open.spotify.com/track/"]');
-    for (var l = 0; l < spLinks.length; l++) {
-      var link = spLinks[l];
-      if (link.closest('header, nav, footer, .faq, #form-suggestions, #suggestions')) continue;
-      var container = link.closest('tr, li, .track, .song, .row, [class*="track"], [class*="song"], [class*="item"]') || link.parentElement;
-      if (!container) continue;
-      var ltEl = container.querySelector('.track-name, .song-name, .title, h3, h4, strong');
-      var laEl = container.querySelector('.artist-name, .track-artist, .artist, .artists, a[href*="open.spotify.com/artist/"]');
-      var titleText = cleanText(ltEl ? ltEl.innerText : link.innerText);
-      var artistText = cleanText(laEl ? laEl.innerText : '');
-      if (titleText) addTrack(titleText, artistText, extractCover(container));
-    }
-  }
+  $SHARED_TRACK_EXTRACTOR_JS
+  var results = extractTracksFromDom();
   if (results.length > 0) {
     bridge.onTracksReady(JSON.stringify(results.slice(0, ${ChosicSeedCleaner.MAX_AS_TRACKS})), $qLabel);
   } else {

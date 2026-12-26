@@ -94,7 +94,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -137,6 +139,7 @@ object BackgroundVideoAudioHolder {
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerViewerOverlay(
     playlist: List<LocalVideoItem>,
@@ -146,7 +149,8 @@ fun VideoPlayerViewerOverlay(
     onUpdateSettings: (VideoPlayerSettings) -> Unit,
     onPauseMusicPlayer: () -> Unit,
     onShowMessage: (String) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    vaultManager: PrivateVaultManager? = null
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findVideoActivity() }
@@ -187,8 +191,10 @@ fun VideoPlayerViewerOverlay(
     var batteryPct by remember { mutableIntStateOf(readBatteryPercent(context)) }
     var handoffToBg by remember { mutableStateOf(false) }
 
-    val exoPlayer = remember {
-        ExoPlayer.Builder(context.applicationContext)
+    val isPrivateVaultStream = currentVideo.contentUri.scheme == VaultVideoEntry.VAULT_URI_SCHEME
+
+    val exoPlayer = remember(isPrivateVaultStream, vaultManager) {
+        val builder = ExoPlayer.Builder(context.applicationContext)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -197,7 +203,10 @@ fun VideoPlayerViewerOverlay(
                 true
             )
             .setHandleAudioBecomingNoisy(true)
-            .build()
+        if (isPrivateVaultStream && vaultManager != null) {
+            builder.setMediaSourceFactory(DefaultMediaSourceFactory(EncryptedVaultDataSource.Factory(vaultManager)))
+        }
+        builder.build()
     }
 
     // Pause background music so video audio never collides
@@ -237,15 +246,19 @@ fun VideoPlayerViewerOverlay(
         }
     }
 
-    // Load current video & apply resume logic
+    // Load current video & apply resume logic (never record recent/positions for encrypted vault videos)
     LaunchedEffect(currentVideo.stableKey) {
-        store.recordRecent(currentVideo.stableKey)
+        val isVaultItem = currentVideo.contentUri.scheme == VaultVideoEntry.VAULT_URI_SCHEME
+        if (!isVaultItem) {
+            store.recordRecent(currentVideo.stableKey)
+        }
         videoSize = VideoSize.UNKNOWN
         durationMs = currentVideo.durationMs
-        val savedPos = store.getPosition(currentVideo.stableKey)
-        val shouldAsk = settings.resumeMode == VideoResumeMode.ASK && savedPos > 5_000L &&
+        val savedPos = if (isVaultItem) 0L else store.getPosition(currentVideo.stableKey)
+        val shouldAsk = !isVaultItem && settings.resumeMode == VideoResumeMode.ASK && savedPos > 5_000L &&
             (currentVideo.durationMs <= 0L || savedPos < currentVideo.durationMs - 5_000L)
         val startAt = when {
+            isVaultItem -> 0L
             shouldAsk -> 0L
             settings.resumeMode == VideoResumeMode.RESUME && savedPos > 3_000L -> savedPos
             else -> 0L
@@ -273,7 +286,9 @@ fun VideoPlayerViewerOverlay(
                     durationMs = exoPlayer.duration
                 }
                 if (state == Player.STATE_ENDED) {
-                    store.savePosition(currentVideo.stableKey, 0L, durationMs)
+                    if (currentVideo.contentUri.scheme != VaultVideoEntry.VAULT_URI_SCHEME) {
+                        store.savePosition(currentVideo.stableKey, 0L, durationMs)
+                    }
                     if (settings.autoplayNext && currentIndex < playlist.lastIndex) {
                         currentIndex++
                     }
@@ -288,11 +303,13 @@ fun VideoPlayerViewerOverlay(
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
-            val savePos = exoPlayer.currentPosition
-            val saveDur = exoPlayer.duration.coerceAtLeast(durationMs)
-            store.savePosition(currentVideo.stableKey, savePos, saveDur)
-            if (handoffToBg) {
-                BackgroundVideoAudioHolder.start(context, currentVideo, savePos)
+            if (!isPrivateVaultStream) {
+                val savePos = exoPlayer.currentPosition
+                val saveDur = exoPlayer.duration.coerceAtLeast(durationMs)
+                store.savePosition(currentVideo.stableKey, savePos, saveDur)
+                if (handoffToBg) {
+                    BackgroundVideoAudioHolder.start(context, currentVideo, savePos)
+                }
             }
             exoPlayer.release()
         }

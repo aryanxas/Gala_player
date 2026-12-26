@@ -33,18 +33,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    override fun onStart() {
-        super.onStart()
-        (application as? GalaApplication)?.bassHapticsEngine?.setAppForeground(true)
-    }
-
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    override fun onStop() {
-        (application as? GalaApplication)?.bassHapticsEngine?.setAppForeground(false)
-        super.onStop()
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIntent(intent)

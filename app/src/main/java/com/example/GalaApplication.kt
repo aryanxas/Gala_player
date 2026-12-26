@@ -14,7 +14,6 @@ import com.example.data.preferences.TrackOverridesStore
 import com.example.data.repository.GalaRepository
 import com.example.data.scanner.MediaStoreScanner
 import com.example.online.NewPipeService
-import com.example.feedback.BassHapticsEngine
 import com.example.feedback.UiFeedbackManager
 import com.example.playback.AudioEffectsController
 import com.example.playback.PcmVisualizerProcessor
@@ -50,8 +49,6 @@ class GalaApplication : Application() {
         private set
     lateinit var uiFeedback: UiFeedbackManager
         private set
-    lateinit var bassHapticsEngine: BassHapticsEngine
-        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -68,14 +65,12 @@ class GalaApplication : Application() {
         effectsController = AudioEffectsController()
         playbackClient = PlaybackControllerClient(this)
         uiFeedback = UiFeedbackManager(this)
-        bassHapticsEngine = BassHapticsEngine(this, visualizerProcessor, uiFeedback)
         appScope.launch {
             galaPreferStore.loadIfNeeded()
         }
         appScope.launch {
             preferences.preferences.collect { prefs ->
                 uiFeedback.updatePreferences(prefs)
-                bassHapticsEngine.updatePreferences(prefs)
             }
         }
     }

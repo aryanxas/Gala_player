@@ -183,6 +183,7 @@ import com.example.online.ResolvedAudioStream
 import com.example.online.SnapWcMp4Extractor
 import com.example.online.UpNextFilter
 import com.example.online.UpNextQueueState
+import com.example.online.YtMusicRadioChip
 import com.example.ui.components.ChosicInteractiveFallbackDialog
 import com.example.ui.components.FullQueueOverlay
 import com.example.ui.components.UpNextMixDrawer
@@ -261,6 +262,7 @@ fun NowPlayingOverlay(
     isOfflineMode: Boolean = false,
     upNextState: UpNextQueueState = UpNextQueueState(),
     onSelectUpNextFilter: (UpNextFilter) -> Unit = {},
+    onSelectUpNextRadioChip: (YtMusicRadioChip) -> Unit = {},
     onPlayUpNextTrack: (OnlineTrack) -> Unit = {},
     onLoadMoreUpNext: () -> Unit = {},
     onRetryUpNext: () -> Unit = {},
@@ -303,6 +305,9 @@ fun NowPlayingOverlay(
         mutableStateOf(activeOnlineStream?.hasVideo == true)
     }
 
+    val hasActiveVideo = activeOnlineStream?.hasVideo == true
+    val isOnlineVideoMode = activeOnlineStream != null && hasActiveVideo && isVideoModeEnabled
+
     BackHandler {
         when {
             isLandscapeFullscreen -> isLandscapeFullscreen = false
@@ -315,6 +320,12 @@ fun NowPlayingOverlay(
     var activeTab by remember { mutableStateOf(NowPlayingTab.PLAYER) }
     var showVisualizerList by remember { mutableStateOf(false) }
     var showVisualizerSettings by remember { mutableStateOf(false) }
+    LaunchedEffect(isOnlineVideoMode) {
+        if (isOnlineVideoMode) {
+            showVisualizerList = false
+            showVisualizerSettings = false
+        }
+    }
     var showAudioInfoDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showLyricsEditor by remember { mutableStateOf(false) }
@@ -906,7 +917,6 @@ fun NowPlayingOverlay(
                             )
                         }
 
-                        val hasActiveVideo = activeOnlineStream?.hasVideo == true
                         val showVideoStage = hasActiveVideo && isVideoModeEnabled
 
                         val videoAudioTogglePill: @Composable () -> Unit = {
@@ -1030,7 +1040,7 @@ fun NowPlayingOverlay(
                             Box(
                                 modifier = frameMod
                                     .aspectRatio(1f)
-                                    .then(stageSwipeModifier),
+                                    .then(if (isOnlineVideoMode) Modifier else stageSwipeModifier),
                                 contentAlignment = Alignment.Center
                             ) {
                                 // Live frame & ambient reactive visualizer always active in Video mode
@@ -1481,85 +1491,90 @@ fun NowPlayingOverlay(
                         Column {
                             Spacer(modifier = Modifier.height(6.dp))
 
-                            // Bottom Dock: [White Gear Icon Only] | [Visualizer Pill] (weight 1f) | [Queue Pill] (weight 1f)
+                            // Bottom Dock: hide visualizer settings & picker in online Video mode
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                IconButton(
-                                    onClick = {
-                                        showVisualizerList = false
-                                        showVisualizerSettings = true
-                                    },
-                                    modifier = Modifier.testTag("np_visualizer_settings_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Settings,
-                                        contentDescription = "Customize visualizer",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                horizontalArrangement = if (isOnlineVideoMode) {
+                                    Arrangement.Center
+                                } else {
+                                    Arrangement.spacedBy(8.dp)
                                 }
-
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(40.dp)
-                                        .clip(CircleShape)
-                                        .border(
-                                            1.dp,
-                                            if (showVisualizerList) atm.primary else Color.White.copy(alpha = 0.18f),
-                                            CircleShape
-                                        )
-                                        .clickable { showVisualizerList = !showVisualizerList }
-                                        .testTag("np_visualizer_picker_button"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    FrostedGlassBackdropLayer(
-                                        tokens = npGlassTokens,
-                                        shape = CircleShape,
-                                        tintFill = if (showVisualizerList) {
-                                            atm.primary.copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.24f else 0.42f)
-                                        } else {
-                                            Color(0xFF0A0E14).copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.22f else 0.56f)
+                            ) {
+                                if (!isOnlineVideoMode) {
+                                    IconButton(
+                                        onClick = {
+                                            showVisualizerList = false
+                                            showVisualizerSettings = true
                                         },
-                                        useSheen = true,
-                                        blurMultiplier = 1.0f,
-                                        modifier = Modifier.matchParentSize()
-                                    )
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center
+                                        modifier = Modifier.testTag("np_visualizer_settings_button")
                                     ) {
                                         Icon(
-                                            Icons.Rounded.GraphicEq,
-                                            contentDescription = null,
+                                            imageVector = Icons.Rounded.Settings,
+                                            contentDescription = "Customize visualizer",
                                             tint = Color.White,
-                                            modifier = Modifier.size(17.dp)
+                                            modifier = Modifier.size(22.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = visualizerStyle.displayName.substringBefore(' '),
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .clip(CircleShape)
+                                            .border(
+                                                1.dp,
+                                                if (showVisualizerList) atm.primary else Color.White.copy(alpha = 0.18f),
+                                                CircleShape
+                                            )
+                                            .clickable { showVisualizerList = !showVisualizerList }
+                                            .testTag("np_visualizer_picker_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        FrostedGlassBackdropLayer(
+                                            tokens = npGlassTokens,
+                                            shape = CircleShape,
+                                            tintFill = if (showVisualizerList) {
+                                                atm.primary.copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.24f else 0.42f)
+                                            } else {
+                                                Color(0xFF0A0E14).copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.22f else 0.56f)
+                                            },
+                                            useSheen = true,
+                                            blurMultiplier = 1.0f,
+                                            modifier = Modifier.matchParentSize()
                                         )
-                                        Spacer(modifier = Modifier.width(2.dp))
-                                        Icon(
-                                            imageVector = if (showVisualizerList) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                                            contentDescription = "Toggle visualizer list",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.GraphicEq,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = visualizerStyle.displayName.substringBefore(' '),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(modifier = Modifier.width(2.dp))
+                                            Icon(
+                                                imageVector = if (showVisualizerList) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                                                contentDescription = "Toggle visualizer list",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
 
                                 Box(
-                                    modifier = Modifier
-                                        .weight(1f)
+                                    modifier = (if (isOnlineVideoMode) Modifier.width(200.dp) else Modifier.weight(1f))
                                         .height(40.dp)
                                         .clip(CircleShape)
                                         .border(
@@ -1610,7 +1625,7 @@ fun NowPlayingOverlay(
 
                 // Floating Visualizer List Popover anchored directly ABOVE the bottom dock arrow!
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showVisualizerList,
+                    visible = showVisualizerList && !isOnlineVideoMode,
                     enter = fadeIn(tween(150)) + scaleIn(
                         initialScale = 0.90f,
                         transformOrigin = TransformOrigin(0.45f, 1f),
@@ -1807,6 +1822,7 @@ fun NowPlayingOverlay(
                 onPlayPause = onPlayPause,
                 onSkipNext = onSkipNext,
                 onSelectFilter = onSelectUpNextFilter,
+                onSelectRadioChip = onSelectUpNextRadioChip,
                 onPlayYtTrack = onPlayUpNextTrack,
                 onLoadMoreYt = onLoadMoreUpNext,
                 onRetryYt = onRetryUpNext,
@@ -1844,7 +1860,7 @@ fun NowPlayingOverlay(
     }
 
     // Visualizer Customization Bottom Sheet (opened by the solid white Gear button)
-    if (showVisualizerSettings) {
+    if (showVisualizerSettings && !isOnlineVideoMode) {
         ModalBottomSheet(
             onDismissRequest = { showVisualizerSettings = false },
             containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,

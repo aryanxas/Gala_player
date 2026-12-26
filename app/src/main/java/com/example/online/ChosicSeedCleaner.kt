@@ -13,7 +13,8 @@ enum class QueueSource(val shortLabel: String) {
 data class ChosicTrackCandidate(
     val title: String,
     val artist: String,
-    val coverUrl: String = ""
+    val coverUrl: String = "",
+    val youtubeVideoId: String = ""
 )
 
 sealed class ChosicFetchResult {
@@ -63,7 +64,7 @@ object ChosicSeedCleaner {
     const val MAX_AS_TRACKS = 100
     const val CHOSIC_URL_PREFIX = "chosic://track/"
 
-    private val BRACKET_CONTENT_REGEX = Regex("""\([^)]*\)|\[[^\]]*]|\{[^}]*}""")
+    private val BRACKET_CONTENT_REGEX = Regex("""\([^)]*\)|\[[^\]]*\]|\{[^}]*\}""")
     private val NOISE_BRACKET_REGEX = Regex(
         """[\(\[\{][^\)\]\}]*\b(official|video|audio|lyric|lyrics|lyrical|visualizer|visualiser|mv|m/v|hd|4k|hq|slowed|ultra\s*slowed|super\s*slowed|sped\s*up|speed\s*up|reverb|reverbed|nightcore|daycore|bass\s*boosted|feat\.?|ft\.?|featuring|prod\.?|remix|edit|version|ver\.?|remaster(?:ed)?|radio\s*edit|extended|clean|explicit|full\s*song|full\s*video|status|whatsapp|8d|16d|live|acoustic|from\s+["'“”])[^\)\]\}]*[\)\]\}]""",
         RegexOption.IGNORE_CASE
@@ -92,10 +93,12 @@ object ChosicSeedCleaner {
     private val GENERIC_ARTIST_LABELS = setOf(
         "unknown", "unknown artist", "various artists", "youtube music", "soundcloud", "music", "official", "vevo"
     )
+    private val TRAILING_YEAR_TAG_REGEX = Regex("""\s*[•·\-–—]\s*(?:19|20)\d{2}\s*$""")
     private val UI_JUNK_TITLES = setOf(
         "preview", "play", "play on spotify", "save", "export", "customize",
         "generate", "generate playlist", "reset", "load more", "sign in", "login",
-        "title", "song", "artist", "track", "go premium", "related artists", "related genres"
+        "title", "song", "artist", "track", "go premium", "related artists", "related genres",
+        "popular", "deep cuts", "similar by", "mood", "filter", "last generated", "login with spotify"
     )
     private val SPECIAL_MODIFIER_WORDS = listOf(
         "slowed", "sped up", "speed up", "reverb", "nightcore", "daycore",
@@ -317,12 +320,14 @@ object ChosicSeedCleaner {
                 var title = ""
                 var artist = ""
                 var coverUrl = ""
+                var youtubeVideoId = ""
                 reader.beginObject()
                 while (reader.hasNext()) {
                     when (reader.nextName()) {
                         "title", "name" -> title = readSafeString(reader)
                         "artist", "artists" -> artist = readSafeString(reader)
                         "coverUrl", "cover", "image", "thumbnailUrl" -> coverUrl = readSafeString(reader)
+                        "videoId", "youtubeId", "youtubeVideoId", "ytId" -> youtubeVideoId = readSafeString(reader)
                         else -> reader.skipValue()
                     }
                 }
@@ -332,7 +337,8 @@ object ChosicSeedCleaner {
                         ChosicTrackCandidate(
                             title = title.trim(),
                             artist = artist.trim(),
-                            coverUrl = sanitizeCoverUrl(coverUrl)
+                            coverUrl = sanitizeCoverUrl(coverUrl),
+                            youtubeVideoId = youtubeVideoId.trim()
                         )
                     )
                 }
@@ -387,7 +393,8 @@ object ChosicSeedCleaner {
             val artist = raw.artist.replace(MULTI_SPACE_REGEX, " ").trim()
                 .removePrefix("by ")
                 .removePrefix("By ")
-                .trim(' ', '-', '–', '—', '•', ',')
+                .replace(TRAILING_YEAR_TAG_REGEX, "")
+                .trim(' ', '-', '–', '—', '•', '·', ',')
 
             if (title.isBlank() || title.length > 160) continue
             val lowerTitle = title.lowercase(Locale.ROOT)
@@ -405,6 +412,7 @@ object ChosicSeedCleaner {
             // Deduplicate near-identical title+artist entries inside the same Chosic batch
             if (result.any { isSameTrack(it.title, it.artist, title, artist) }) continue
 
+            val directVidId = raw.youtubeVideoId.trim().takeIf { it.length >= 6 }.orEmpty()
             result.add(
                 OnlineTrack(
                     title = title,
@@ -415,7 +423,7 @@ object ChosicSeedCleaner {
                     service = OnlineService.YOUTUBE_MUSIC,
                     viewCount = -1L,
                     genre = "Chosic AS",
-                    resolvedVideoId = ""
+                    resolvedVideoId = directVidId
                 )
             )
         }

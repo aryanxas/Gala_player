@@ -603,29 +603,10 @@ fun EmptyLibraryHero(
             .padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(210.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(atm.surfaceCard)
-        ) {
-            Image(
-                painter = painterResource(R.drawable.img_empty_library_1797822727649),
-                contentDescription = "Empty music library illustration",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, atm.backgroundBase.copy(alpha = 0.65f))
-                        )
-                    )
-            )
-        }
+        NoMediaLoopVideo(
+            height = 230.dp,
+            cornerRadius = 24.dp
+        )
         Spacer(modifier = Modifier.height(24.dp))
         Text(
             text = "Your real music lives here",

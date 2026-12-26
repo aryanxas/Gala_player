@@ -78,6 +78,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TrackEntity
@@ -86,6 +87,7 @@ import com.example.model.SortOption
 import com.example.ui.components.EmptyLibraryHero
 import com.example.ui.components.GalaMotion
 import com.example.ui.components.GalaMusicSearchField
+import com.example.ui.components.NoMediaLoopVideo
 import com.example.ui.components.TrackArtwork
 import com.example.ui.components.TrackRowItem
 import com.example.ui.components.VinylPullToRefreshContainer
@@ -780,22 +782,40 @@ fun LibraryScreen(
                                 }
                             } else if (localCountForTab == 0) {
                                 item(key = "lib_search_empty") {
-                                    Text(
-                                        text = "No matches found for \"${searchQuery.trim()}\"",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = atm.textSecondary,
-                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        NoMediaLoopVideo(height = 175.dp, cornerRadius = 22.dp)
+                                        Text(
+                                            text = "No matches found for \"${searchQuery.trim()}\"",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = atm.textSecondary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
                             }
                         } else if (localCountForTab == 0) {
                             item(key = "lib_search_empty_offline") {
-                                Text(
-                                    text = "No local matches for \"${searchQuery.trim()}\" in ${tab.label}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = atm.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    NoMediaLoopVideo(height = 175.dp, cornerRadius = 22.dp)
+                                    Text(
+                                        text = "No local matches for \"${searchQuery.trim()}\" in ${tab.label}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = atm.textSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     }

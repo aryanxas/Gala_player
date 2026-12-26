@@ -544,19 +544,12 @@ fun QuickPlayFlowCarousel(
 
     val count = items.size
     val isInfinite = count > 1
-    // Use a float-precision-safe loop count (<< 2^24) so pager offset/layer math never loses precision.
-    val loopMultiplier = 200
+    // Float-precision-safe loop count (<< 2^24) so 200 items * 500 loops = 100,000 virtual pages,
+    // plus silent boundary recentering below for true indefinite looping.
+    val loopMultiplier = 500
     val virtualPageCount = if (isInfinite) count * loopMultiplier else 1
-    val initialRealIndex = remember(count) {
-        if (count >= 5) count / 2 else 0
-    }.coerceIn(0, (count - 1).coerceAtLeast(0))
-    val initialPage = remember(count, initialRealIndex) {
-        if (isInfinite) {
-            count * (loopMultiplier / 2) + initialRealIndex
-        } else {
-            0
-        }
-    }
+    val centerLoopBase = if (isInfinite) count * (loopMultiplier / 2) else 0
+    val initialPage = centerLoopBase
 
     val pagerState = rememberPagerState(
         initialPage = initialPage,
@@ -565,6 +558,18 @@ fun QuickPlayFlowCarousel(
     val scope = rememberCoroutineScope()
 
     fun realIndexOf(page: Int): Int = ((page % count) + count) % count
+
+    // Silently wrap back near the middle if the user ever scrolls close to either edge,
+    // guaranteeing endless looping forever while repeating strictly after all `count` items.
+    LaunchedEffect(pagerState.settledPage, count) {
+        if (!isInfinite) return@LaunchedEffect
+        val edgeBuffer = count * 10
+        val settled = pagerState.settledPage
+        if (settled < edgeBuffer || settled > virtualPageCount - edgeBuffer) {
+            val realIdx = realIndexOf(settled)
+            pagerState.scrollToPage(centerLoopBase + realIdx)
+        }
+    }
 
     LaunchedEffect(pagerState.currentPage, items) {
         items.getOrNull(realIndexOf(pagerState.currentPage))?.let { active ->

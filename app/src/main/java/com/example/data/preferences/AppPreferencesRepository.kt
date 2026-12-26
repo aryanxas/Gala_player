@@ -43,7 +43,7 @@ data class GalaPreferences(
     val visualizerBounce: Float = 1.15f,
     val visualizerDamping: Float = 0.62f,
     val visualizerGlow: Float = 1.0f,
-    val eqEnabled: Boolean = true,
+    val eqEnabled: Boolean = false,
     val activeEqPresetId: String = "builtin_cozy",
     val playbackSpeed: Float = 1.0f,
     val sortOption: SortOption = SortOption.BPM_ASC,
@@ -73,9 +73,9 @@ data class GalaPreferences(
     val soundOnTogglesSliders: Boolean = true,
     val soundOnTrackChange: Boolean = true,
     val soundOnBassFull: Boolean = true,
-    // Haptic feedback (OFF by default)
-    val hapticsEnabled: Boolean = false,
-    val hapticOnBassBeat: Boolean = true,
+    // Haptic feedback (ON by default)
+    val hapticsEnabled: Boolean = true,
+    val hapticOnBassBeat: Boolean = false,
     val hapticOnButtons: Boolean = true,
     val hapticOnTabs: Boolean = true,
     val hapticOnTogglesSliders: Boolean = true,
@@ -196,7 +196,7 @@ class AppPreferencesRepository(private val context: Context) {
             visualizerBounce = prefs[Keys.VISUALIZER_BOUNCE] ?: 1.15f,
             visualizerDamping = prefs[Keys.VISUALIZER_DAMPING] ?: 0.62f,
             visualizerGlow = prefs[Keys.VISUALIZER_GLOW] ?: 1.0f,
-            eqEnabled = prefs[Keys.EQ_ENABLED] ?: true,
+            eqEnabled = prefs[Keys.EQ_ENABLED] ?: false,
             activeEqPresetId = prefs[Keys.ACTIVE_EQ_PRESET] ?: "builtin_cozy",
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.60f, 1.40f),
             sortOption = prefs[Keys.SORT_OPTION]?.let { name ->
@@ -229,8 +229,8 @@ class AppPreferencesRepository(private val context: Context) {
             soundOnTogglesSliders = prefs[Keys.SOUND_ON_TOGGLES_SLIDERS] ?: true,
             soundOnTrackChange = prefs[Keys.SOUND_ON_TRACK_CHANGE] ?: true,
             soundOnBassFull = prefs[Keys.SOUND_ON_BASS_FULL] ?: true,
-            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: false,
-            hapticOnBassBeat = prefs[Keys.HAPTIC_ON_BASS_BEAT] ?: true,
+            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+            hapticOnBassBeat = false,
             hapticOnButtons = prefs[Keys.HAPTIC_ON_BUTTONS] ?: true,
             hapticOnTabs = prefs[Keys.HAPTIC_ON_TABS] ?: true,
             hapticOnTogglesSliders = prefs[Keys.HAPTIC_ON_TOGGLES_SLIDERS] ?: true,
@@ -397,7 +397,7 @@ class AppPreferencesRepository(private val context: Context) {
             it[Keys.VISUALIZER_BOUNCE] = 1.15f
             it[Keys.VISUALIZER_DAMPING] = 0.62f
             it[Keys.VISUALIZER_GLOW] = 1.0f
-            it[Keys.EQ_ENABLED] = true
+            it[Keys.EQ_ENABLED] = false
             it[Keys.ACTIVE_EQ_PRESET] = "builtin_flat"
             it[Keys.PLAYBACK_SPEED] = 1.0f
             it[Keys.SWIPE_TO_CHANGE] = true
@@ -407,8 +407,8 @@ class AppPreferencesRepository(private val context: Context) {
             it[Keys.SOUND_ON_TOGGLES_SLIDERS] = true
             it[Keys.SOUND_ON_TRACK_CHANGE] = true
             it[Keys.SOUND_ON_BASS_FULL] = true
-            it[Keys.HAPTICS_ENABLED] = false
-            it[Keys.HAPTIC_ON_BASS_BEAT] = true
+            it[Keys.HAPTICS_ENABLED] = true
+            it[Keys.HAPTIC_ON_BASS_BEAT] = false
             it[Keys.HAPTIC_ON_BUTTONS] = true
             it[Keys.HAPTIC_ON_TABS] = true
             it[Keys.HAPTIC_ON_TOGGLES_SLIDERS] = true

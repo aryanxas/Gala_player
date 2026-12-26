@@ -1,15 +1,21 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -125,15 +131,20 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.ui.components.NoMediaLoopVideo
 import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.video.BackgroundVideoAudioHolder
 import com.example.video.LocalVideoItem
+import com.example.video.PrivateVaultManager
+import com.example.video.VaultMoveResult
+import com.example.video.VaultVideoEntry
 import com.example.video.VideoAspectMode
 import com.example.video.VideoFilterScope
 import com.example.video.VideoFolder
@@ -195,6 +206,8 @@ fun VideoPlayerScreen(
     val scope = rememberCoroutineScope()
     val atm = LocalGalaAtmosphere.current
     val store = remember(context) { VideoPlayerStore(context) }
+    val vaultManager = remember(context) { PrivateVaultManager(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var settings by remember { mutableStateOf(store.loadSettings()) }
     var hiddenFolders by remember { mutableStateOf(store.loadHiddenFolders()) }
@@ -224,6 +237,143 @@ fun VideoPlayerScreen(
 
     var viewerPlaylist by remember { mutableStateOf<List<LocalVideoItem>?>(null) }
     var viewerStartIndex by remember { mutableStateOf(0) }
+
+    // Encrypted Private Vault state
+    var vaultConfigured by remember { mutableStateOf(vaultManager.isConfigured()) }
+    var vaultUnlocked by remember { mutableStateOf(false) }
+    var vaultEntries by remember { mutableStateOf<List<VaultVideoEntry>>(emptyList()) }
+    var vaultAuthError by remember { mutableStateOf<String?>(null) }
+    var vaultAuthBusy by remember { mutableStateOf(false) }
+    var vaultOpTitle by remember { mutableStateOf<String?>(null) }
+    var vaultOpSubtitle by remember { mutableStateOf("") }
+    var vaultOpProgress by remember { mutableStateOf(0f) }
+    var vaultDeleteConfirmEntry by remember { mutableStateOf<VaultVideoEntry?>(null) }
+    var pendingMoveVideos by remember { mutableStateOf<List<LocalVideoItem>?>(null) }
+    var showVaultGateModal by remember { mutableStateOf(false) }
+    var pendingDeleteSenders by remember { mutableStateOf<List<IntentSender>>(emptyList()) }
+    var suppressAutoLockOnce by remember { mutableStateOf(false) }
+
+    fun lockAndWipeVault() {
+        val wasPlayingVault = viewerPlaylist?.any { it.contentUri.scheme == VaultVideoEntry.VAULT_URI_SCHEME } == true
+        if (wasPlayingVault) {
+            viewerPlaylist = null
+            onFullscreenViewerChanged(false)
+        }
+        vaultManager.lockAndWipe()
+        vaultEntries = emptyList()
+        vaultUnlocked = false
+        vaultAuthError = null
+        vaultAuthBusy = false
+    }
+
+    val deleteIntentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { _ ->
+        val remaining = pendingDeleteSenders.drop(1)
+        pendingDeleteSenders = remaining
+        if (remaining.isNotEmpty()) {
+            suppressAutoLockOnce = true
+            runCatching {
+                // Next queued MediaStore delete request
+            }
+        }
+        refreshTrigger++
+    }
+
+    LaunchedEffect(pendingDeleteSenders) {
+        val next = pendingDeleteSenders.firstOrNull() ?: return@LaunchedEffect
+        suppressAutoLockOnce = true
+        runCatching {
+            deleteIntentLauncher.launch(IntentSenderRequest.Builder(next).build())
+        }.onFailure {
+            pendingDeleteSenders = pendingDeleteSenders.drop(1)
+            suppressAutoLockOnce = false
+        }
+    }
+
+    fun executeMoveToVault(targets: List<LocalVideoItem>) {
+        if (targets.isEmpty()) return
+        scope.launch {
+            vaultOpTitle = "Encrypting Private Folder"
+            vaultOpProgress = 0f
+            var movedCount = 0
+            val deleteSenders = ArrayList<IntentSender>()
+            for ((idx, video) in targets.withIndex()) {
+                vaultOpSubtitle = "Encrypting ${idx + 1}/${targets.size}: ${video.fileName}"
+                val result = vaultManager.moveVideoToVault(video) { p ->
+                    vaultOpProgress = ((idx + p) / targets.size.toFloat()).coerceIn(0f, 1f)
+                }
+                when (result) {
+                    is VaultMoveResult.Success -> {
+                        movedCount++
+                        VideoLibraryRepository.removeFromThumbCache(video.stableKey)
+                        store.removeVideoKeyFromAllStores(video.stableKey)
+                        if (result.deleteIntentSender != null && !result.originalDeleted) {
+                            deleteSenders.add(result.deleteIntentSender)
+                        }
+                    }
+                    is VaultMoveResult.Failure -> {
+                        onShowMessage(result.message)
+                    }
+                }
+            }
+            vaultOpTitle = null
+            vaultOpProgress = 0f
+            recentKeys = store.loadRecentKeys()
+            playlists = store.loadPlaylists()
+            hiddenVideos = store.loadHiddenVideos()
+            privateVideos = store.loadPrivateVideos()
+            aliases = store.loadAliases()
+            if (vaultUnlocked) {
+                vaultEntries = vaultManager.getCurrentEntries()
+            }
+            if (deleteSenders.isNotEmpty()) {
+                pendingDeleteSenders = pendingDeleteSenders + deleteSenders
+            }
+            if (subView !is VideoBrowserSubView.PrivateFolder) {
+                lockAndWipeVault()
+            }
+            refreshTrigger++
+            if (movedCount > 0) {
+                val msg = if (movedCount == 1) {
+                    "Moved & encrypted in Private Folder"
+                } else {
+                    "Moved & encrypted $movedCount videos in Private Folder"
+                }
+                onShowMessage(msg)
+            }
+        }
+    }
+
+    // Strict Auto-Lock & Cache Wipe whenever user backgrounds/closes app or leaves Video Player
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_DESTROY) {
+                if (suppressAutoLockOnce && event == Lifecycle.Event.ON_PAUSE) {
+                    return@LifecycleEventObserver
+                }
+                if (suppressAutoLockOnce && event == Lifecycle.Event.ON_STOP) {
+                    suppressAutoLockOnce = false
+                    return@LifecycleEventObserver
+                }
+                if (vaultUnlocked || vaultManager.isUnlocked) {
+                    lockAndWipeVault()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            lockAndWipeVault()
+        }
+    }
+
+    // Auto-lock immediately if user navigates away from Private Folder subview
+    LaunchedEffect(subView) {
+        if (subView !is VideoBrowserSubView.PrivateFolder && (vaultUnlocked || vaultManager.isUnlocked)) {
+            lockAndWipeVault()
+        }
+    }
 
     fun updateSettings(next: VideoPlayerSettings) {
         settings = next
@@ -283,6 +433,9 @@ fun VideoPlayerScreen(
     }
 
     BackHandler(enabled = subView !is VideoBrowserSubView.Root && viewerPlaylist == null) {
+        if (subView is VideoBrowserSubView.PrivateFolder) {
+            lockAndWipeVault()
+        }
         subView = when (subView) {
             is VideoBrowserSubView.PlaylistDetail -> VideoBrowserSubView.Playlists
             is VideoBrowserSubView.HiddenManager -> VideoBrowserSubView.Settings
@@ -498,6 +651,7 @@ fun VideoPlayerScreen(
                         }
                         val subCountText = when (sv) {
                             VideoBrowserSubView.Playlists -> "${playlists.size} playlists"
+                            VideoBrowserSubView.PrivateFolder -> if (!vaultUnlocked) "Encrypted · Locked" else "${vaultEntries.size} ${if (vaultEntries.size == 1) "video" else "videos"}"
                             else -> {
                                 val c = displayVideosForSubView.size
                                 if (c == 1) "1 video" else "$c videos"
@@ -710,6 +864,89 @@ fun VideoPlayerScreen(
                     // Body Content
                     val bottomPad = contentPadding.calculateBottomPadding() + 16.dp
                     when {
+                        sv is VideoBrowserSubView.PrivateFolder -> {
+                            if (!vaultUnlocked) {
+                                PrivateVaultLockScreen(
+                                    isSetupMode = !vaultConfigured,
+                                    encryptedFileCount = vaultManager.vaultFileCount(),
+                                    errorMessage = vaultAuthError,
+                                    isBusy = vaultAuthBusy,
+                                    onSetupConfirm = { pw ->
+                                        vaultAuthBusy = true
+                                        vaultAuthError = null
+                                        scope.launch {
+                                            val ok = vaultManager.setupPassword(pw.toCharArray())
+                                            vaultAuthBusy = false
+                                            if (ok) {
+                                                vaultConfigured = true
+                                                vaultUnlocked = true
+                                                vaultEntries = vaultManager.getCurrentEntries()
+                                            } else {
+                                                vaultAuthError = "Could not create vault lock."
+                                            }
+                                        }
+                                    },
+                                    onUnlockAttempt = { pw ->
+                                        vaultAuthBusy = true
+                                        vaultAuthError = null
+                                        scope.launch {
+                                            val unlocked = vaultManager.unlock(pw.toCharArray())
+                                            vaultAuthBusy = false
+                                            if (unlocked != null) {
+                                                vaultUnlocked = true
+                                                vaultEntries = unlocked
+                                            } else {
+                                                vaultAuthError = "Incorrect password. Try again."
+                                            }
+                                        }
+                                    },
+                                    onCancel = {
+                                        lockAndWipeVault()
+                                        subView = VideoBrowserSubView.Root
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                PrivateVaultContent(
+                                    entries = vaultEntries,
+                                    contentPadding = contentPadding,
+                                    onPlayEntry = { entry ->
+                                        val pl = vaultEntries.map { it.toLocalVideoItem() }
+                                        val idx = vaultEntries.indexOfFirst { it.vaultId == entry.vaultId }.coerceAtLeast(0)
+                                        viewerPlaylist = pl
+                                        viewerStartIndex = idx
+                                    },
+                                    onRestoreEntry = { entry ->
+                                        scope.launch {
+                                            vaultOpTitle = "Decrypting & Restoring"
+                                            vaultOpSubtitle = "Restoring ${entry.originalFileName}..."
+                                            vaultOpProgress = 0f
+                                            val res = vaultManager.restoreFromVault(entry) { p ->
+                                                vaultOpProgress = p
+                                            }
+                                            vaultOpTitle = null
+                                            vaultOpProgress = 0f
+                                            res.onSuccess { dest ->
+                                                vaultEntries = vaultManager.getCurrentEntries()
+                                                refreshTrigger++
+                                                onShowMessage("Restored to $dest")
+                                            }.onFailure { err ->
+                                                onShowMessage("Restore failed: ${err.message ?: "error"}")
+                                            }
+                                        }
+                                    },
+                                    onDeleteEntry = { entry ->
+                                        vaultDeleteConfirmEntry = entry
+                                    },
+                                    onLockNow = {
+                                        lockAndWipeVault()
+                                        subView = VideoBrowserSubView.Root
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
                         !permissionGranted -> {
                             Box(
                                 modifier = Modifier
@@ -955,9 +1192,9 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Floating play button (if enabled and videos exist)
+        // Floating play button (if enabled, videos exist, and NOT inside Private Folder)
         val hasLibraryVideos = visibleVideosFlat.isNotEmpty()
-        if (settings.showFloatingPlayButton && hasLibraryVideos && subView !is VideoBrowserSubView.Settings && subView !is VideoBrowserSubView.HiddenManager && viewerPlaylist == null) {
+        if (settings.showFloatingPlayButton && hasLibraryVideos && subView !is VideoBrowserSubView.Settings && subView !is VideoBrowserSubView.HiddenManager && subView !is VideoBrowserSubView.PrivateFolder && viewerPlaylist == null) {
             Surface(
                 shape = CircleShape,
                 color = atm.primary.takeIf { it != Color.Transparent } ?: VideoAccentBlue,
@@ -1006,7 +1243,8 @@ fun VideoPlayerScreen(
                     onClose = {
                         viewerPlaylist = null
                         recentKeys = store.loadRecentKeys()
-                    }
+                    },
+                    vaultManager = vaultManager
                 )
             }
         }
@@ -1072,20 +1310,37 @@ fun VideoPlayerScreen(
                     icon = Icons.Rounded.FolderSpecial,
                     label = if (isPrivate) "Remove from Private Folder" else "Move to Private Folder",
                     onClick = {
-                        when (target) {
-                            is VideoSheetTarget.FolderTarget -> {
-                                val next = if (isPrivate) privateFolders - target.folder.folderPath else privateFolders + target.folder.folderPath
-                                privateFolders = next
-                                store.savePrivateFolders(next)
+                        if (isPrivate) {
+                            when (target) {
+                                is VideoSheetTarget.FolderTarget -> {
+                                    val next = privateFolders - target.folder.folderPath
+                                    privateFolders = next
+                                    store.savePrivateFolders(next)
+                                }
+                                is VideoSheetTarget.VideoTarget -> {
+                                    val next = privateVideos - target.video.stableKey
+                                    privateVideos = next
+                                    store.savePrivateVideos(next)
+                                }
                             }
-                            is VideoSheetTarget.VideoTarget -> {
-                                val next = if (isPrivate) privateVideos - target.video.stableKey else privateVideos + target.video.stableKey
-                                privateVideos = next
-                                store.savePrivateVideos(next)
+                            onShowMessage("Removed from Private Folder")
+                            activeSheetTarget = null
+                        } else {
+                            val targets = when (target) {
+                                is VideoSheetTarget.FolderTarget -> target.folder.videos
+                                is VideoSheetTarget.VideoTarget -> listOf(target.video)
+                            }
+                            activeSheetTarget = null
+                            if (targets.isEmpty()) {
+                                onShowMessage("No videos to encrypt.")
+                            } else if (vaultUnlocked) {
+                                executeMoveToVault(targets)
+                            } else {
+                                pendingMoveVideos = targets
+                                vaultAuthError = null
+                                showVaultGateModal = true
                             }
                         }
-                        onShowMessage(if (isPrivate) "Removed from Private Folder" else "Moved to Private Folder")
-                        activeSheetTarget = null
                     }
                 )
                 SheetMenuRow(
@@ -1383,6 +1638,103 @@ fun VideoPlayerScreen(
                     addToPlaylistVideo = null
                     addToPlaylistFolder = null
                 }) { Text("Create", color = VideoAccentBlue, fontWeight = FontWeight.Bold) }
+            }
+        )
+    }
+
+    // Password / Setup gate overlay when tapping "Move to Private Folder" while locked
+    if (showVaultGateModal && pendingMoveVideos != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.86f))
+        ) {
+            PrivateVaultLockScreen(
+                isSetupMode = !vaultConfigured,
+                encryptedFileCount = vaultManager.vaultFileCount(),
+                errorMessage = vaultAuthError,
+                isBusy = vaultAuthBusy,
+                onSetupConfirm = { pw ->
+                    vaultAuthBusy = true
+                    vaultAuthError = null
+                    scope.launch {
+                        val ok = vaultManager.setupPassword(pw.toCharArray())
+                        vaultAuthBusy = false
+                        if (ok) {
+                            vaultConfigured = true
+                            val targets = pendingMoveVideos.orEmpty()
+                            showVaultGateModal = false
+                            pendingMoveVideos = null
+                            executeMoveToVault(targets)
+                        } else {
+                            vaultAuthError = "Could not create vault lock."
+                        }
+                    }
+                },
+                onUnlockAttempt = { pw ->
+                    vaultAuthBusy = true
+                    vaultAuthError = null
+                    scope.launch {
+                        val unlocked = vaultManager.unlock(pw.toCharArray())
+                        vaultAuthBusy = false
+                        if (unlocked != null) {
+                            val targets = pendingMoveVideos.orEmpty()
+                            showVaultGateModal = false
+                            pendingMoveVideos = null
+                            executeMoveToVault(targets)
+                        } else {
+                            vaultAuthError = "Incorrect password. Try again."
+                        }
+                    }
+                },
+                onCancel = {
+                    showVaultGateModal = false
+                    pendingMoveVideos = null
+                    vaultAuthError = null
+                    lockAndWipeVault()
+                }
+            )
+        }
+    }
+
+    // Encryption / Decryption progress modal
+    vaultOpTitle?.let { opTitle ->
+        VaultOperationProgressDialog(
+            title = opTitle,
+            subtitle = vaultOpSubtitle,
+            progress = vaultOpProgress
+        )
+    }
+
+    // Permanent vault deletion confirmation
+    vaultDeleteConfirmEntry?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { vaultDeleteConfirmEntry = null },
+            containerColor = VideoSheetBg,
+            title = { Text("Delete permanently?", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "\"${entry.originalFileName}\" will be permanently erased from your Private Folder. This cannot be undone.",
+                    color = VideoMutedText
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { vaultDeleteConfirmEntry = null }) {
+                    Text("Cancel", color = VideoMutedText)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val target = entry
+                    vaultDeleteConfirmEntry = null
+                    scope.launch {
+                        val ok = vaultManager.deleteFromVault(target)
+                        vaultEntries = vaultManager.getCurrentEntries()
+                        onShowMessage(if (ok) "Deleted permanently" else "Could not delete file")
+                    }
+                }) {
+                    Text("Delete", color = Color(0xFFFF6B6B), fontWeight = FontWeight.Bold)
+                }
             }
         )
     }
@@ -1733,11 +2085,14 @@ private fun EmptyVideoPlaceholder(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.4f), modifier = Modifier.size(44.dp))
-            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-            Text(subtitle, color = VideoMutedText, fontSize = 13.sp)
+            NoMediaLoopVideo(
+                height = 200.dp,
+                cornerRadius = 24.dp
+            )
+            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, textAlign = TextAlign.Center)
+            Text(subtitle, color = VideoMutedText, fontSize = 13.sp, textAlign = TextAlign.Center)
         }
     }
 }

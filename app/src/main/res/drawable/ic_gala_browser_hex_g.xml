@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="100"
+    android:viewportHeight="100">
+    <!-- Main upper-left hexagonal G body in pure white (#FFFFFF) on transparent background -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M28,8 L77,8 L86,26 L39,26 L25,50 L39,74 L56,74 L43,92 L28,92 L6,50 Z" />
+    <!-- Lower-right chevron hook in pure white (#FFFFFF) on transparent background -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M63,47 L77,47 L93,69 L77,92 L59,92 L73,69 Z" />
+</vector>

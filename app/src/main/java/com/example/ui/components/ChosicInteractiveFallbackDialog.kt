@@ -95,38 +95,18 @@ fun ChosicInteractiveFallbackDialog(
     val currentSeedLabel by rememberUpdatedState(seedQuery.ifBlank { seedTitle })
 
     val bridge = remember {
-        object {
-            @JavascriptInterface
-            fun onTracksReady(tracksJson: String, seedMatchedLabel: String) {
-                mainHandler.post {
-                    val accepted = currentOnExtracted(tracksJson, seedMatchedLabel)
-                    if (!accepted) {
-                        statusText = "No usable songs found after filtering. Try generating again."
-                    }
+        ChosicFallbackJsBridge(
+            mainHandler = mainHandler,
+            onExtracted = { tracksJson, seedMatchedLabel ->
+                val accepted = currentOnExtracted(tracksJson, seedMatchedLabel)
+                if (!accepted) {
+                    statusText = "No usable songs found after filtering. Try generating again."
                 }
+            },
+            onStatus = { message ->
+                statusText = message
             }
-
-            @JavascriptInterface
-            fun onCaptchaDetected(reason: String) {
-                mainHandler.post {
-                    statusText = reason.ifBlank { "Please finish verification inside the page below." }
-                }
-            }
-
-            @JavascriptInterface
-            fun onError(message: String) {
-                mainHandler.post {
-                    statusText = message.ifBlank { "Could not extract tracks yet." }
-                }
-            }
-
-            @JavascriptInterface
-            fun onProgress(stage: String) {
-                if (stage.isNotBlank()) {
-                    mainHandler.post { statusText = stage }
-                }
-            }
-        }
+        )
     }
 
     DisposableEffect(Unit) {
@@ -284,6 +264,11 @@ fun ChosicInteractiveFallbackDialog(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             webViewRef = this
+                            runCatching {
+                                val cm = android.webkit.CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(this, true)
+                            }
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
@@ -345,6 +330,38 @@ fun ChosicInteractiveFallbackDialog(
                     }
                 )
             }
+        }
+    }
+}
+
+private class ChosicFallbackJsBridge(
+    private val mainHandler: Handler,
+    private val onExtracted: (tracksJson: String, seedMatchedLabel: String) -> Unit,
+    private val onStatus: (message: String) -> Unit
+) {
+    @JavascriptInterface
+    fun onTracksReady(tracksJson: String, seedMatchedLabel: String) {
+        mainHandler.post { onExtracted(tracksJson, seedMatchedLabel) }
+    }
+
+    @JavascriptInterface
+    fun onCaptchaDetected(reason: String) {
+        mainHandler.post {
+            onStatus(reason.ifBlank { "Please finish verification inside the page below." })
+        }
+    }
+
+    @JavascriptInterface
+    fun onError(message: String) {
+        mainHandler.post {
+            onStatus(message.ifBlank { "Could not extract tracks yet." })
+        }
+    }
+
+    @JavascriptInterface
+    fun onProgress(stage: String) {
+        if (stage.isNotBlank()) {
+            mainHandler.post { onStatus(stage) }
         }
     }
 }

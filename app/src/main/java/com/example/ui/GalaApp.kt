@@ -800,14 +800,7 @@ fun GalaApp(
                                 icon = {
                                     when (dest) {
                                         GalaDestination.BROWSER -> Icon(
-                                            painter = painterResource(
-                                                if (selected) R.drawable.ic_galaxy_filled else R.drawable.ic_galaxy_outlined
-                                            ),
-                                            contentDescription = dest.label,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        GalaDestination.VIDEOS -> Icon(
-                                            painter = painterResource(R.drawable.ic_gala_browser_g),
+                                            painter = painterResource(R.drawable.ic_gala_browser_hex_g),
                                             contentDescription = dest.label,
                                             modifier = Modifier.size(21.dp)
                                         )
@@ -1518,20 +1511,7 @@ fun GalaApp(
                                             ) {
                                                 when (dest) {
                                                     GalaDestination.BROWSER -> Icon(
-                                                        painter = painterResource(
-                                                            if (selected) R.drawable.ic_galaxy_filled else R.drawable.ic_galaxy_outlined
-                                                        ),
-                                                        contentDescription = dest.label,
-                                                        tint = tint,
-                                                        modifier = Modifier
-                                                            .size(22.dp)
-                                                            .graphicsLayer {
-                                                                scaleX = iconScale
-                                                                scaleY = iconScale
-                                                            }
-                                                    )
-                                                    GalaDestination.VIDEOS -> Icon(
-                                                        painter = painterResource(R.drawable.ic_gala_browser_g),
+                                                        painter = painterResource(R.drawable.ic_gala_browser_hex_g),
                                                         contentDescription = dest.label,
                                                         tint = tint,
                                                         modifier = Modifier
@@ -1653,8 +1633,6 @@ fun GalaApp(
                         onToggleSoundTrackChange = viewModel::setSoundOnTrackChange,
                         onToggleSoundBassFull = viewModel::setSoundOnBassFull,
                         onToggleHapticsMaster = viewModel::setHapticsEnabled,
-                        onToggleHapticBassBeat = viewModel::setHapticOnBassBeat,
-                        onBassIntensityChange = viewModel::setBassVibrationIntensity,
                         onToggleHapticButtons = viewModel::setHapticOnButtons,
                         onToggleHapticTabs = viewModel::setHapticOnTabs,
                         onToggleHapticTogglesSliders = viewModel::setHapticOnTogglesSliders,
@@ -1968,6 +1946,10 @@ fun GalaApp(
                                 uiFeedback?.tabSwitch()
                                 onlineViewModel.selectUpNextFilter(filter)
                             },
+                            onSelectUpNextRadioChip = { chip ->
+                                uiFeedback?.tabSwitch()
+                                onlineViewModel.selectYtRadioChip(chip)
+                            },
                             onPlayUpNextTrack = { onlineTrack ->
                                 uiFeedback?.buttonTap()
                                 onlineViewModel.resolveForPlayback(
@@ -2262,12 +2244,21 @@ fun GalaApp(
                 GalaEntrySplash(onFinished = { showSplash = false })
             } else if (galaPreferState.isLoaded && galaPreferState.isNewUser) {
                 com.example.ui.screens.OnboardingScreen(
-                    onComplete = { selectedGenres ->
-                        viewModel.completeOnboarding(selectedGenres)
-                        onlineViewModel.seedFromStarterGenres(selectedGenres)
+                    onComplete = { selectedGenres, selectedSongs ->
+                        viewModel.completeOnboarding(selectedGenres, selectedSongs)
+                        onlineViewModel.seedFromStarterGenres(selectedGenres, selectedSongs)
                     },
                     onSkip = {
                         viewModel.skipOnboarding()
+                        onlineViewModel.seedFromStarterGenres(emptyList(), emptyList())
+                    }
+                )
+            } else if (galaPreferState.isLoaded && !galaPreferState.isNewUser && !galaPreferState.hasCompletedTutorial) {
+                com.example.ui.screens.GalaTutorialOverlay(
+                    onSwitchPreviewDestination = { dest -> destination = dest },
+                    onFinish = {
+                        destination = GalaDestination.HOME
+                        viewModel.completeTutorial()
                     }
                 )
             }

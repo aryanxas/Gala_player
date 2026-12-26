@@ -15,12 +15,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,23 +30,16 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,13 +62,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -85,110 +82,41 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import coil.compose.AsyncImage
+import com.example.online.GALA_STARTER_SONGS
+import com.example.online.NewPipeConfig
 import com.example.online.NewPipeService
 import com.example.online.OnlineResult
 import com.example.online.OnlineTrack
+import com.example.online.SnapWcMp4Extractor
+import com.example.online.StarterSongOption
+import com.example.online.genresForStarterSongs
+import com.example.ui.components.YouTubeIframeController
+import com.example.ui.components.YouTubeIframePlayerView
 import com.example.ui.theme.LocalGlassTokens
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-
-data class StarterGenreOption(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val sampleTrackLabel: String,
-    val previewQuery: String,
-    val accentColor: Color,
-    val icon: ImageVector
-)
-
-val GALA_STARTER_GENRES: List<StarterGenreOption> = listOf(
-    StarterGenreOption(
-        id = "English Songs",
-        title = "English Songs",
-        subtitle = "Global pop, indie & chart anthems",
-        sampleTrackLabel = "Midnight Pop · Global Hits",
-        previewQuery = "english pop songs hits",
-        accentColor = Color(0xFF00E5FF),
-        icon = Icons.Rounded.Public
-    ),
-    StarterGenreOption(
-        id = "Phonks",
-        title = "Phonks",
-        subtitle = "Drift bass, Brazilian funk & night drive",
-        sampleTrackLabel = "Neon Drift Phonk Mix",
-        previewQuery = "brazilian drift phonk",
-        accentColor = Color(0xFFFF4D6D),
-        icon = Icons.Rounded.Speed
-    ),
-    StarterGenreOption(
-        id = "Japanese Songs",
-        title = "Japanese Songs",
-        subtitle = "J-Pop, city pop & anime soundtracks",
-        sampleTrackLabel = "Tokyo Night City Pop",
-        previewQuery = "japanese city pop jpop",
-        accentColor = Color(0xFFB388FF),
-        icon = Icons.Rounded.AutoAwesome
-    ),
-    StarterGenreOption(
-        id = "K-Pop Songs",
-        title = "K-Pop Songs",
-        subtitle = "High-energy Seoul dance & hooks",
-        sampleTrackLabel = "Seoul Lights Dance Mix",
-        previewQuery = "kpop dance hits",
-        accentColor = Color(0xFFFF80AB),
-        icon = Icons.Rounded.Star
-    ),
-    StarterGenreOption(
-        id = "Hindi Songs",
-        title = "Hindi Songs",
-        subtitle = "Bollywood melodies, lo-fi & classics",
-        sampleTrackLabel = "Bollywood Late Night Lo-Fi",
-        previewQuery = "hindi bollywood songs",
-        accentColor = Color(0xFFFFB74D),
-        icon = Icons.Rounded.MusicNote
-    ),
-    StarterGenreOption(
-        id = "Classical",
-        title = "Classical",
-        subtitle = "Piano nocturnes, strings & calm focus",
-        sampleTrackLabel = "Nocturne Piano & Strings",
-        previewQuery = "classical piano violin",
-        accentColor = Color(0xFF80CBC4),
-        icon = Icons.Rounded.GraphicEq
-    ),
-    StarterGenreOption(
-        id = "Famous Tamil Songs",
-        title = "Famous Tamil Songs",
-        subtitle = "Kollywood melodies, mass beats & vibe",
-        sampleTrackLabel = "Chennai Melodies & Beats",
-        previewQuery = "famous tamil songs",
-        accentColor = Color(0xFFFF7043),
-        icon = Icons.Rounded.QueueMusic
-    ),
-    StarterGenreOption(
-        id = "Feel Good Songs",
-        title = "Feel Good Songs",
-        subtitle = "Uplifting grooves & sunny mood boosters",
-        sampleTrackLabel = "Sunny Uplift Indie Vibes",
-        previewQuery = "feel good happy songs",
-        accentColor = Color(0xFF69F0AE),
-        icon = Icons.Rounded.SentimentSatisfiedAlt
-    )
-)
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 private val CyanAccent = Color(0xFF00E5FF)
 
 /**
  * Full-screen dark Crystal Glass onboarding shown ONLY on very first launch when no valid
- * hidden `.galaprefer` file exists on the device. Never reachable from Settings/Studio.
+ * hidden `.galaprefer` file exists on disk.
+ * Displays all 20 starter songs in compact, selectable, playable preview boxes with the
+ * song name and artist directly beneath each box.
+ * Uses YouTubeIframePlayerView for instant, reliable preview playback with ExoPlayer
+ * direct-audio fallback if a video restricts embedding.
  */
 @OptIn(UnstableApi::class)
 @Composable
 fun OnboardingScreen(
-    onComplete: (List<String>) -> Unit,
+    onComplete: (selectedGenres: List<String>, selectedSongs: List<String>) -> Unit,
     onSkip: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -198,18 +126,55 @@ fun OnboardingScreen(
 
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var activePreviewId by remember { mutableStateOf<String?>(null) }
+    var activeVideoId by remember { mutableStateOf<String?>(null) }
+    var activeCandidateIndex by remember { mutableStateOf(0) }
     var loadingPreviewId by remember { mutableStateOf<String?>(null) }
     var isPreviewPlaying by remember { mutableStateOf(false) }
+    var usingAudioFallback by remember { mutableStateOf(false) }
     var previewProgress by remember { mutableFloatStateOf(0f) }
+    var previewDurationMs by remember { mutableLongStateOf(30_000L) }
     var previewErrorId by remember { mutableStateOf<String?>(null) }
-    val resolvedTitles = remember { mutableStateMapOf<String, String>() }
-    val cachedTracks = remember { mutableStateMapOf<String, OnlineTrack>() }
+    var ytController by remember { mutableStateOf<YouTubeIframeController?>(null) }
+
+    val cachedCandidates = remember { mutableStateMapOf<String, List<OnlineTrack>>() }
+    val artworkUrls = remember { mutableStateMapOf<String, String>() }
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var isFinishing by remember { mutableStateOf(false) }
 
-    val previewPlayer = remember(context) {
+    // Pre-fetch real cover art thumbnails + ranked playable YouTube Music videoIds (supports /browse/ & search URLs)
+    LaunchedEffect(Unit) {
+        if (!NewPipeConfig.ONLINE_ENABLED) return@LaunchedEffect
+        val semaphore = Semaphore(4)
+        GALA_STARTER_SONGS.map { song ->
+            async {
+                semaphore.withPermit {
+                    runCatching {
+                        val res = NewPipeService.resolveStarterSongCandidates(song, maxCandidates = 5)
+                        val list = (res as? OnlineResult.Success)?.data.orEmpty()
+                        if (list.isNotEmpty()) {
+                            cachedCandidates[song.id] = list
+                            val thumb = list.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl
+                            if (!thumb.isNullOrBlank()) {
+                                artworkUrls[song.id] = thumb
+                            }
+                        }
+                    }
+                }
+            }
+        }.awaitAll()
+    }
+
+    // Direct-audio fallback ExoPlayer used ONLY if all YouTube IFrame candidates restrict embedding
+    val fallbackPlayer = remember(context) {
         val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Linux; Android 14) GalaPlayer/1.0")
+            .setUserAgent(NewPipeConfig.DEFAULT_USER_AGENT)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Referer" to "https://www.youtube.com/",
+                    "Origin" to "https://www.youtube.com",
+                    "Accept-Language" to NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE
+                )
+            )
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(12_000)
             .setAllowCrossProtocolRedirects(true)
@@ -218,121 +183,220 @@ fun OnboardingScreen(
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_ONE
-                volume = 0.85f
+                volume = 0.92f
             }
+    }
+
+    fun stopFallbackAudio() {
+        runCatching {
+            fallbackPlayer.stop()
+            fallbackPlayer.clearMediaItems()
+        }
+        usingAudioFallback = false
     }
 
     fun stopPreview() {
         previewJob?.cancel()
         previewJob = null
-        runCatching {
-            previewPlayer.stop()
-            previewPlayer.clearMediaItems()
-        }
+        runCatching { ytController?.pause() }
+        stopFallbackAudio()
         activePreviewId = null
+        activeVideoId = null
         loadingPreviewId = null
         isPreviewPlaying = false
         previewProgress = 0f
     }
 
-    DisposableEffect(previewPlayer) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPreviewPlaying = playing
-            }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && loadingPreviewId != null) {
-                    loadingPreviewId = null
+    fun tryDirectAudioFallback(song: StarterSongOption, candidates: List<OnlineTrack>) {
+        val songId = song.id
+        activeVideoId = null
+        usingAudioFallback = true
+        loadingPreviewId = songId
+        isPreviewPlaying = false
+        previewJob?.cancel()
+        previewJob = scope.launch {
+            for (ytTrack in candidates) {
+                if (activePreviewId != songId) return@launch
+                val ytResolved = NewPipeService.resolveWithSoundCloudFallback(
+                    track = ytTrack.copy(genre = song.genre),
+                    context = context,
+                    forceAudioFallback = true
+                )
+                if (activePreviewId != songId) return@launch
+                if (ytResolved is OnlineResult.Success &&
+                    !ytResolved.data.isYouTubeIframe &&
+                    ytResolved.data.streamUrl.startsWith("http")
+                ) {
+                    val started = runCatching {
+                        fallbackPlayer.setMediaItem(MediaItem.Builder().setUri(ytResolved.data.streamUrl).build())
+                        fallbackPlayer.prepare()
+                        if (song.bestPartStartSec > 0) {
+                            fallbackPlayer.seekTo(song.bestPartStartSec * 1000L)
+                        }
+                        fallbackPlayer.playWhenReady = true
+                    }.isSuccess
+                    if (started) return@launch
                 }
             }
-        }
-        previewPlayer.addListener(listener)
-        onDispose {
-            previewJob?.cancel()
-            previewPlayer.removeListener(listener)
-            runCatching { previewPlayer.release() }
+            loadingPreviewId = null
+            activePreviewId = null
+            usingAudioFallback = false
+            previewErrorId = songId
         }
     }
 
-    // Track smooth preview progress (loops every 30s preview slice)
-    LaunchedEffect(activePreviewId, isPreviewPlaying) {
-        if (activePreviewId == null || !isPreviewPlaying) return@LaunchedEffect
+    fun advanceCandidateOrFallback(song: StarterSongOption) {
+        val songId = song.id
+        val list = cachedCandidates[songId].orEmpty()
+        val nextIdx = activeCandidateIndex + 1
+        if (nextIdx < list.size) {
+            val nextTrack = list[nextIdx]
+            val nextVidId = nextTrack.resolvedVideoId.ifBlank {
+                SnapWcMp4Extractor.extractYouTubeVideoId(nextTrack.pageUrl).orEmpty()
+            }
+            if (nextVidId.isNotBlank()) {
+                activeCandidateIndex = nextIdx
+                activeVideoId = nextVidId
+                loadingPreviewId = songId
+                isPreviewPlaying = false
+                ytController?.loadVideo(nextVidId, song.bestPartStartSec.toFloat())
+                return
+            }
+        }
+        if (list.isNotEmpty()) {
+            tryDirectAudioFallback(song, list)
+        } else {
+            loadingPreviewId = null
+            activePreviewId = null
+            activeVideoId = null
+            previewErrorId = songId
+        }
+    }
+
+    DisposableEffect(fallbackPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                if (usingAudioFallback) isPreviewPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (usingAudioFallback && playbackState == Player.STATE_READY) {
+                    loadingPreviewId = null
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (usingAudioFallback) {
+                    previewErrorId = activePreviewId
+                    loadingPreviewId = null
+                    isPreviewPlaying = false
+                    usingAudioFallback = false
+                    activePreviewId = null
+                }
+            }
+        }
+        fallbackPlayer.addListener(listener)
+        onDispose {
+            previewJob?.cancel()
+            runCatching { ytController?.pause() }
+            fallbackPlayer.removeListener(listener)
+            runCatching { fallbackPlayer.release() }
+        }
+    }
+
+    // Track progress relative to the song's best-part timestamp when using ExoPlayer fallback
+    LaunchedEffect(activePreviewId, isPreviewPlaying, usingAudioFallback) {
+        if (!usingAudioFallback || activePreviewId == null || !isPreviewPlaying) return@LaunchedEffect
+        val startMs = (GALA_STARTER_SONGS.firstOrNull { it.id == activePreviewId }?.bestPartStartSec ?: 0) * 1000L
+        val windowMs = 30_000L
         while (isActive) {
-            val pos = previewPlayer.currentPosition.coerceAtLeast(0L)
-            val previewWindowMs = 30_000L
-            val dur = previewPlayer.duration.takeIf { it > 0L }?.coerceAtMost(previewWindowMs) ?: previewWindowMs
-            previewProgress = ((pos % dur).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            val pos = fallbackPlayer.currentPosition.coerceAtLeast(0L)
+            val elapsed = (pos - startMs).coerceAtLeast(0L)
+            if (elapsed >= windowMs) {
+                fallbackPlayer.seekTo(startMs)
+                previewProgress = 0f
+            } else {
+                previewProgress = (elapsed.toFloat() / windowMs.toFloat()).coerceIn(0f, 1f)
+            }
             delay(80L)
         }
     }
 
-    fun togglePreview(genre: StarterGenreOption) {
-        previewErrorId = null
-        if (activePreviewId == genre.id && isPreviewPlaying) {
-            previewPlayer.pause()
-            isPreviewPlaying = false
-            return
+    // Auto-advance if a YouTube candidate stalls while loading
+    LaunchedEffect(activePreviewId, activeVideoId, loadingPreviewId, usingAudioFallback) {
+        val loadingId = loadingPreviewId ?: return@LaunchedEffect
+        if (usingAudioFallback || activeVideoId == null || activePreviewId != loadingId) return@LaunchedEffect
+        delay(10_000L)
+        if (loadingPreviewId == loadingId && !isPreviewPlaying && !usingAudioFallback) {
+            val song = GALA_STARTER_SONGS.firstOrNull { it.id == loadingId } ?: return@LaunchedEffect
+            advanceCandidateOrFallback(song)
         }
-        if (activePreviewId == genre.id && loadingPreviewId == null && previewPlayer.mediaItemCount > 0) {
-            previewPlayer.play()
-            isPreviewPlaying = true
+    }
+
+    fun togglePreview(song: StarterSongOption) {
+        previewErrorId = null
+
+        // Toggle pause/resume on the currently active preview
+        if (activePreviewId == song.id) {
+            if (isPreviewPlaying) {
+                if (usingAudioFallback) fallbackPlayer.pause() else ytController?.pause()
+                isPreviewPlaying = false
+            } else if (loadingPreviewId == null) {
+                if (usingAudioFallback && fallbackPlayer.mediaItemCount > 0) {
+                    fallbackPlayer.play()
+                    isPreviewPlaying = true
+                } else if (activeVideoId != null && ytController != null) {
+                    ytController?.play()
+                    isPreviewPlaying = true
+                }
+            }
             return
         }
 
-        // Stop any other active preview immediately
+        // Switch cleanly to a new song
         previewJob?.cancel()
-        runCatching {
-            previewPlayer.stop()
-            previewPlayer.clearMediaItems()
-        }
-        activePreviewId = genre.id
-        loadingPreviewId = genre.id
+        stopFallbackAudio()
+        activePreviewId = song.id
+        activeCandidateIndex = 0
+        loadingPreviewId = song.id
         previewProgress = 0f
+        previewDurationMs = 30_000L
         isPreviewPlaying = false
 
+        val existing = cachedCandidates[song.id].orEmpty()
+        val firstVidId = existing.firstOrNull()?.let { tr ->
+            tr.resolvedVideoId.ifBlank { SnapWcMp4Extractor.extractYouTubeVideoId(tr.pageUrl).orEmpty() }
+        }
+        if (!firstVidId.isNullOrBlank()) {
+            activeVideoId = firstVidId
+            ytController?.loadVideo(firstVidId, song.bestPartStartSec.toFloat())
+            return
+        }
+
+        // Look up the song via its provided YouTube Music URL if not pre-fetched yet
+        activeVideoId = null
         previewJob = scope.launch {
-            val candidateTrack = cachedTracks[genre.id] ?: run {
-                val res = NewPipeService.search(genre.previewQuery)
-                val first = (res as? OnlineResult.Success)?.data?.firstOrNull()
-                if (first != null) {
-                    cachedTracks[genre.id] = first
-                    resolvedTitles[genre.id] = "${first.title} · ${first.artist}"
+            val res = NewPipeService.resolveStarterSongCandidates(song, maxCandidates = 5)
+            val list = (res as? OnlineResult.Success)?.data.orEmpty()
+            if (activePreviewId != song.id) return@launch
+            if (list.isNotEmpty()) {
+                cachedCandidates[song.id] = list
+                val thumb = list.firstOrNull { it.thumbnailUrl.isNotBlank() }?.thumbnailUrl
+                if (!thumb.isNullOrBlank()) artworkUrls[song.id] = thumb
+                val vidId = list.first().resolvedVideoId.ifBlank {
+                    SnapWcMp4Extractor.extractYouTubeVideoId(list.first().pageUrl).orEmpty()
                 }
-                first
-            }
-
-            if (candidateTrack == null) {
-                if (activePreviewId == genre.id) {
-                    loadingPreviewId = null
-                    activePreviewId = null
-                    previewErrorId = genre.id
-                }
-                return@launch
-            }
-
-            val resolved = NewPipeService.resolveWithSoundCloudFallback(candidateTrack)
-            if (activePreviewId != genre.id) return@launch
-
-            if (resolved is OnlineResult.Success) {
-                val stream = resolved.data
-                resolvedTitles[genre.id] = "${stream.title} · ${stream.artist}"
-                runCatching {
-                    val mediaItem = MediaItem.Builder()
-                        .setUri(stream.streamUrl)
-                        .build()
-                    previewPlayer.setMediaItem(mediaItem)
-                    previewPlayer.prepare()
-                    previewPlayer.playWhenReady = true
-                }.onFailure {
-                    loadingPreviewId = null
-                    activePreviewId = null
-                    previewErrorId = genre.id
+                if (vidId.isNotBlank()) {
+                    activeCandidateIndex = 0
+                    activeVideoId = vidId
+                    ytController?.loadVideo(vidId, song.bestPartStartSec.toFloat())
+                } else {
+                    tryDirectAudioFallback(song, list)
                 }
             } else {
                 loadingPreviewId = null
                 activePreviewId = null
-                previewErrorId = genre.id
+                previewErrorId = song.id
             }
         }
     }
@@ -340,7 +404,7 @@ fun OnboardingScreen(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(
@@ -354,7 +418,85 @@ fun OnboardingScreen(
             )
             .testTag("onboarding_screen")
     ) {
-        // Subtle ambient cyan glow orbs
+        val columns = when {
+            maxWidth >= 600.dp -> 4
+            maxWidth < 360.dp -> 2
+            else -> 3
+        }
+
+        // Hidden 1dp audio host for reliable YouTube Music IFrame playback
+        val hostVideoId = activeVideoId
+        if (!hostVideoId.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .size(1.dp)
+                    .alpha(0.01f)
+            ) {
+                val activeStartSec = GALA_STARTER_SONGS.firstOrNull { it.id == activePreviewId }?.bestPartStartSec ?: 0
+                val activeStartMs = activeStartSec * 1000L
+                YouTubeIframePlayerView(
+                    videoId = hostVideoId,
+                    startSeconds = activeStartSec.toFloat(),
+                    isVisibleInStage = false,
+                    backgroundPlayback = true,
+                    onControllerReady = { controller ->
+                        ytController = controller
+                    },
+                    onControllerDisposed = {
+                        ytController = null
+                    },
+                    onStateChanged = { playing, buffering ->
+                        if (!usingAudioFallback && activeVideoId == hostVideoId) {
+                            isPreviewPlaying = playing
+                            if (playing) {
+                                loadingPreviewId = null
+                            } else if (buffering && activePreviewId != null) {
+                                loadingPreviewId = activePreviewId
+                            }
+                        }
+                    },
+                    onProgressChanged = { posMs ->
+                        if (!usingAudioFallback && activeVideoId == hostVideoId) {
+                            val windowMs = previewDurationMs.coerceIn(10_000L, 30_000L)
+                            val elapsedMs = (posMs - activeStartMs).coerceAtLeast(0L)
+                            if (posMs > 0L) loadingPreviewId = null
+                            if (elapsedMs >= windowMs) {
+                                ytController?.seekTo(activeStartSec.toFloat())
+                                previewProgress = 0f
+                            } else {
+                                previewProgress = (elapsedMs.toFloat() / windowMs.toFloat()).coerceIn(0f, 1f)
+                            }
+                        }
+                    },
+                    onDurationChanged = { durMs ->
+                        if (durMs > 0L) {
+                            val remaining = (durMs - activeStartMs).coerceAtLeast(10_000L)
+                            previewDurationMs = remaining.coerceAtMost(30_000L)
+                        }
+                    },
+                    onEnded = {
+                        if (!usingAudioFallback && activeVideoId == hostVideoId) {
+                            ytController?.seekTo(activeStartSec.toFloat())
+                            ytController?.play()
+                        }
+                    },
+                    onError = { _ ->
+                        val songId = activePreviewId ?: return@YouTubeIframePlayerView
+                        val song = GALA_STARTER_SONGS.firstOrNull { it.id == songId }
+                        if (song != null) {
+                            advanceCandidateOrFallback(song)
+                        } else {
+                            loadingPreviewId = null
+                            activePreviewId = null
+                            activeVideoId = null
+                            previewErrorId = songId
+                        }
+                    }
+                )
+            }
+        }
+
+        // Subtle ambient cyan + indigo glow orbs
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -371,23 +513,23 @@ fun OnboardingScreen(
                 .fillMaxSize()
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(Color(0xFF6366F1).copy(alpha = 0.11f), Color.Transparent),
+                        colors = listOf(Color(0xFF6366F1).copy(alpha = 0.12f), Color.Transparent),
                         center = Offset(860f, 1400f),
-                        radius = 720f
+                        radius = 740f
                     )
                 )
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header
+            // Bold, wide header
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        start = 22.dp,
-                        end = 22.dp,
-                        top = statusTop + 20.dp,
-                        bottom = 12.dp
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = statusTop + 18.dp,
+                        bottom = 10.dp
                     )
             ) {
                 Row(
@@ -396,14 +538,14 @@ fun OnboardingScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(9.dp)
                             .clip(CircleShape)
                             .background(CyanAccent)
                     )
                     Text(
                         text = "FIRST-TIME SETUP",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            letterSpacing = 1.6.sp,
+                            letterSpacing = 1.8.sp,
                             fontWeight = FontWeight.Bold
                         ),
                         color = CyanAccent.copy(alpha = 0.90f)
@@ -411,60 +553,63 @@ fun OnboardingScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Welcome to Gala Player",
+                    text = "Pick your sound",
                     style = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 27.sp
+                        fontWeight = FontWeight.Black,
+                        fontSize = 29.sp,
+                        letterSpacing = 0.8.sp
                     ),
                     color = Color(0xFFF8FAFC)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Pick your favorite vibes to build your feed",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Tap to select tracks you love, or press play to preview",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                     color = Color(0xFFB4C0D4)
                 )
             }
 
-            // Scrollable 8-genre cards with inline mini preview bar beneath each card
-            LazyColumn(
+            // Small preview boxes grid with song name below
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .testTag("onboarding_song_grid"),
                 contentPadding = PaddingValues(
-                    start = 18.dp,
-                    end = 18.dp,
+                    start = 16.dp,
+                    end = 16.dp,
                     top = 6.dp,
-                    bottom = 132.dp + navBottom
+                    bottom = 136.dp + navBottom
                 ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                verticalArrangement = Arrangement.spacedBy(15.dp)
             ) {
-                items(GALA_STARTER_GENRES, key = { it.id }) { genre ->
-                    val isSelected = genre.id in selectedIds
-                    val isActive = activePreviewId == genre.id
-                    val isLoading = loadingPreviewId == genre.id
-                    val hasError = previewErrorId == genre.id
-                    val sampleLabel = resolvedTitles[genre.id] ?: genre.sampleTrackLabel
+                items(GALA_STARTER_SONGS, key = { it.id }) { song ->
+                    val isSelected = song.id in selectedIds
+                    val isActive = activePreviewId == song.id
+                    val isLoading = loadingPreviewId == song.id
+                    val hasError = previewErrorId == song.id
 
-                    StarterGenreCardWithPreview(
-                        genre = genre,
+                    StarterSongPreviewBox(
+                        song = song,
+                        artworkUrl = artworkUrls[song.id],
                         isSelected = isSelected,
                         isPreviewActive = isActive,
                         isPreviewPlaying = isActive && isPreviewPlaying,
                         isPreviewLoading = isLoading,
                         hasPreviewError = hasError,
-                        sampleTrackLabel = sampleLabel,
                         progress = if (isActive) previewProgress else 0f,
                         onToggleSelect = {
-                            selectedIds = if (isSelected) selectedIds - genre.id else selectedIds + genre.id
+                            selectedIds = if (isSelected) selectedIds - song.id else selectedIds + song.id
                         },
-                        onTogglePreview = { togglePreview(genre) }
+                        onTogglePreview = { togglePreview(song) }
                     )
                 }
             }
         }
 
-        // Bottom floating frosted Continue bar
+        // Bottom floating frosted Continue + Skip bar
         val continueEnabled = selectedIds.isNotEmpty() && !isFinishing
         Box(
             modifier = Modifier
@@ -474,24 +619,28 @@ fun OnboardingScreen(
                     Brush.verticalGradient(
                         listOf(
                             Color.Transparent,
-                            Color(0xFF04060B).copy(alpha = 0.86f),
-                            Color(0xFF04060B).copy(alpha = 0.96f)
+                            Color(0xFF04060B).copy(alpha = 0.88f),
+                            Color(0xFF04060B).copy(alpha = 0.98f)
                         )
                     )
                 )
-                .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = navBottom + 14.dp)
+                .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = navBottom + 12.dp)
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Button(
                     onClick = {
                         if (isFinishing) return@Button
                         isFinishing = true
                         stopPreview()
-                        onComplete(selectedIds.toList())
+                        val chosenSongs = GALA_STARTER_SONGS
+                            .filter { it.id in selectedIds }
+                            .map { it.displayKey }
+                        val chosenGenres = genresForStarterSongs(chosenSongs)
+                        onComplete(chosenGenres, chosenSongs)
                     },
                     enabled = continueEnabled,
                     shape = RoundedCornerShape(28.dp),
@@ -503,19 +652,21 @@ fun OnboardingScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .height(52.dp)
                         .border(
                             width = 1.dp,
-                            color = if (continueEnabled) Color.White.copy(alpha = 0.45f) else glassTokens.rimTopColor.copy(alpha = 0.25f),
+                            color = if (continueEnabled) Color.White.copy(alpha = 0.45f)
+                            else glassTokens.rimTopColor.copy(alpha = 0.25f),
                             shape = RoundedCornerShape(28.dp)
                         )
                         .testTag("onboarding_continue_button")
                 ) {
                     Text(
-                        text = if (selectedIds.isEmpty()) "Select at least 1 vibe" else "Continue to Gala (${selectedIds.size})",
+                        text = if (selectedIds.isEmpty()) "Select at least 1 song"
+                        else "Continue (${selectedIds.size} selected)",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            fontSize = 15.5.sp
+                            fontSize = 15.sp
                         )
                     )
                 }
@@ -530,7 +681,7 @@ fun OnboardingScreen(
                 ) {
                     Text(
                         text = "Skip for now",
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                         color = Color(0xFF9EAAB8)
                     )
                 }
@@ -540,48 +691,42 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun StarterGenreCardWithPreview(
-    genre: StarterGenreOption,
+private fun StarterSongPreviewBox(
+    song: StarterSongOption,
+    artworkUrl: String?,
     isSelected: Boolean,
     isPreviewActive: Boolean,
     isPreviewPlaying: Boolean,
     isPreviewLoading: Boolean,
     hasPreviewError: Boolean,
-    sampleTrackLabel: String,
     progress: Float,
     onToggleSelect: () -> Unit,
     onTogglePreview: () -> Unit
 ) {
-    val cardShape = RoundedCornerShape(18.dp)
-    val previewShape = RoundedCornerShape(12.dp)
+    val boxShape = RoundedCornerShape(14.dp)
     val borderColor by animateColorAsState(
-        targetValue = if (isSelected) CyanAccent else Color.White.copy(alpha = 0.16f),
-        animationSpec = tween(220),
-        label = "genreBorder_${genre.id}"
-    )
-    val cardBg by animateColorAsState(
-        targetValue = if (isSelected) {
-            CyanAccent.copy(alpha = 0.13f)
-        } else {
-            Color(0xFF101521).copy(alpha = 0.62f)
+        targetValue = when {
+            isSelected -> CyanAccent
+            isPreviewActive -> song.accentColor.copy(alpha = 0.85f)
+            else -> Color.White.copy(alpha = 0.14f)
         },
-        animationSpec = tween(220),
-        label = "genreBg_${genre.id}"
+        animationSpec = tween(200),
+        label = "songBorder_${song.id}"
     )
     val animatedScale by animateFloatAsState(
-        targetValue = if (isSelected) 1.008f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
-        label = "genreScale_${genre.id}"
+        targetValue = if (isSelected) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 460f),
+        label = "songScale_${song.id}"
     )
     val smoothProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(120, easing = LinearEasing),
-        label = "previewProg_${genre.id}"
+        animationSpec = tween(110, easing = LinearEasing),
+        label = "songProg_${song.id}"
     )
-    val pulseTransition = rememberInfiniteTransition(label = "loadingPulse_${genre.id}")
+    val pulseTransition = rememberInfiniteTransition(label = "songPulse_${song.id}")
     val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.85f,
+        initialValue = 0.30f,
+        targetValue = 0.90f,
         animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
         label = "pulseAlpha"
     )
@@ -592,206 +737,258 @@ private fun StarterGenreCardWithPreview(
             .graphicsLayer {
                 scaleX = animatedScale
                 scaleY = animatedScale
-            },
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+            }
+            .clickable(onClick = onToggleSelect)
+            .testTag("onboarding_song_card_${song.id}"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Main selectable Crystal Glass Genre Card
+        // Small rounded square preview box
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .aspectRatio(1f)
                 .then(
                     if (isSelected) {
                         Modifier.shadow(
                             elevation = 10.dp,
-                            shape = cardShape,
-                            ambientColor = CyanAccent.copy(alpha = 0.35f),
-                            spotColor = CyanAccent.copy(alpha = 0.35f)
+                            shape = boxShape,
+                            ambientColor = CyanAccent.copy(alpha = 0.45f),
+                            spotColor = CyanAccent.copy(alpha = 0.45f)
                         )
                     } else Modifier
                 )
-                .clip(cardShape)
-                .background(cardBg)
+                .clip(boxShape)
                 .background(
-                    Brush.horizontalGradient(
-                        listOf(genre.accentColor.copy(alpha = if (isSelected) 0.16f else 0.08f), Color.Transparent)
+                    Brush.linearGradient(
+                        colors = listOf(
+                            song.accentColor.copy(alpha = 0.45f),
+                            Color(0xFF0E1320)
+                        )
                     )
                 )
                 .border(
-                    width = if (isSelected) 1.4.dp else 0.9.dp,
+                    width = if (isSelected) 2.dp else 0.9.dp,
                     color = borderColor,
-                    shape = cardShape
+                    shape = boxShape
                 )
-                .clickable(onClick = onToggleSelect)
-                .padding(horizontal = 14.dp, vertical = 13.dp)
-                .testTag("onboarding_genre_card_${genre.id.lowercase().replace(" ", "_")}")
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            // Cover art fallback glyph
+            Icon(
+                imageVector = Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.42f),
+                modifier = Modifier
+                    .size(34.dp)
+                    .align(Alignment.Center)
+            )
+
+            // Real cover art loaded asynchronously from YouTube Music
+            if (!artworkUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = artworkUrl,
+                    contentDescription = "${song.title} cover art",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            // Subtle dark scrim so controls stay crisp over any cover art
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = if (isSelected) 0.25f else 0.10f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.62f)
+                            )
+                        )
+                    )
+            )
+
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(CyanAccent.copy(alpha = 0.16f))
+                )
+            }
+
+            // Top-left genre badge attached to every starter song
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 6.dp, top = 6.dp, end = 34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .border(
+                        width = 0.7.dp,
+                        color = song.accentColor.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = song.genre,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 10.sp
+                    ),
+                    color = song.accentColor.copy(alpha = 0.96f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            // Top-right selection checkmark badge
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) CyanAccent else Color.Black.copy(alpha = 0.48f))
+                    .border(
+                        width = 1.dp,
+                        color = if (isSelected) CyanAccent else Color.White.copy(alpha = 0.42f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = Color(0xFF031016),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+
+            // Bottom-left Play/Pause preview button (48.dp touch target)
+            IconButton(
+                onClick = onTogglePreview,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .minimumInteractiveComponentSize()
+                    .testTag("onboarding_play_${song.id}")
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(genre.accentColor.copy(alpha = 0.18f))
-                        .border(0.8.dp, genre.accentColor.copy(alpha = 0.45f), RoundedCornerShape(13.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = genre.icon,
-                        contentDescription = null,
-                        tint = genre.accentColor,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = genre.title,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
-                        ),
-                        color = Color(0xFFF8FAFC),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = genre.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFF9FB0C7),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Checkmark selection badge
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
+                        .size(30.dp)
                         .clip(CircleShape)
-                        .background(if (isSelected) CyanAccent else Color.White.copy(alpha = 0.08f))
+                        .background(
+                            if (isPreviewActive) CyanAccent else Color.Black.copy(alpha = 0.66f)
+                        )
                         .border(
-                            width = 1.dp,
-                            color = if (isSelected) CyanAccent else Color.White.copy(alpha = 0.24f),
+                            width = 0.8.dp,
+                            color = if (isPreviewActive) Color.White.copy(alpha = 0.6f)
+                            else Color.White.copy(alpha = 0.28f),
                             shape = CircleShape
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isSelected) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = "Selected",
+                    when {
+                        isPreviewLoading -> CircularProgressIndicator(
+                            color = Color(0xFF031016),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        isPreviewPlaying -> Icon(
+                            imageVector = Icons.Rounded.Pause,
+                            contentDescription = "Pause ${song.title}",
                             tint = Color(0xFF031016),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(17.dp)
+                        )
+                        else -> Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Preview ${song.title}",
+                            tint = if (isPreviewActive) Color(0xFF031016) else Color.White,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
+                }
+            }
+
+            // Bottom-right best-part timestamp pill (e.g. 0:52)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 6.dp, bottom = 9.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(
+                        if (isPreviewActive) CyanAccent.copy(alpha = 0.90f)
+                        else Color.Black.copy(alpha = 0.66f)
+                    )
+                    .border(
+                        width = 0.7.dp,
+                        color = if (isPreviewActive) Color.White.copy(alpha = 0.55f)
+                        else Color.White.copy(alpha = 0.24f),
+                        shape = RoundedCornerShape(7.dp)
+                    )
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .testTag("onboarding_timestamp_${song.id}")
+            ) {
+                Text(
+                    text = song.bestPartLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 10.sp
+                    ),
+                    color = if (isPreviewActive) Color(0xFF031016) else Color(0xFFF1F5F9),
+                    maxLines = 1
+                )
+            }
+
+            // Thin glowing preview progress bar at bottom edge
+            if (isPreviewActive) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(
+                                fraction = if (isPreviewLoading) 1f else smoothProgress.coerceAtLeast(0.04f)
+                            )
+                            .height(3.dp)
+                            .background(
+                                if (isPreviewLoading) CyanAccent.copy(alpha = pulseAlpha) else CyanAccent
+                            )
+                    )
                 }
             }
         }
 
-        // Inline Mini Preview Bar directly below each genre card
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp)
-                .clip(previewShape)
-                .background(Color(0xFF0B0F18).copy(alpha = 0.72f))
-                .border(
-                    width = 0.75.dp,
-                    color = if (isPreviewActive) CyanAccent.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.10f),
-                    shape = previewShape
-                )
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 2.dp, end = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onTogglePreview,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("onboarding_preview_btn_${genre.id.lowercase().replace(" ", "_")}")
-                ) {
-                    when {
-                        isPreviewLoading -> CircularProgressIndicator(
-                            color = CyanAccent,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        isPreviewPlaying -> Icon(
-                            imageVector = Icons.Rounded.Pause,
-                            contentDescription = "Pause ${genre.title} preview",
-                            tint = CyanAccent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        else -> Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Preview ${genre.title}",
-                            tint = if (isPreviewActive) CyanAccent else Color.White.copy(alpha = 0.84f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            hasPreviewError -> "Preview unavailable offline · Tap to retry"
-                            isPreviewLoading -> "Loading preview…"
-                            else -> sampleTrackLabel
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 12.sp,
-                            fontWeight = if (isPreviewActive) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        color = when {
-                            hasPreviewError -> Color(0xFFFFB74D)
-                            isPreviewActive -> CyanAccent
-                            else -> Color(0xFFCAD5E4)
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isPreviewPlaying) "PLAYING" else "PREVIEW",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 9.5.sp,
-                        letterSpacing = 0.8.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = if (isPreviewPlaying) CyanAccent else Color(0xFF7D8DA4)
-                )
-            }
-
-            // Thin animated cyan progress bar
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(Color.White.copy(alpha = 0.08f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(
-                            fraction = when {
-                                isPreviewLoading -> 1f
-                                isPreviewActive -> smoothProgress.coerceAtLeast(0.03f)
-                                else -> 0f
-                            }
-                        )
-                        .height(2.5.dp)
-                        .background(
-                            if (isPreviewLoading) CyanAccent.copy(alpha = pulseAlpha) else CyanAccent
-                        )
-                )
-            }
+        // Song name & artist directly below preview box
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = song.title,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    lineHeight = 15.sp
+                ),
+                color = if (isSelected) CyanAccent else Color(0xFFF5F8FC),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (hasPreviewError) "Tap play to retry" else song.artist,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.sp
+                ),
+                color = if (hasPreviewError) Color(0xFFFFB74D) else Color(0xFF96A3B8),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

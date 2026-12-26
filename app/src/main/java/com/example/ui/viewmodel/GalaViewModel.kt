@@ -438,9 +438,13 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun completeOnboarding(selectedGenres: List<String>) {
+    fun completeOnboarding(selectedGenres: List<String>, selectedSongs: List<String> = emptyList()) {
         viewModelScope.launch {
-            galaPreferStore.completeOnboarding(selectedGenres)
+            galaPreferStore.completeOnboarding(
+                selectedGenres = selectedGenres,
+                selectedSongs = selectedSongs,
+                skipped = false
+            )
             if (selectedGenres.isNotEmpty()) {
                 prefsRepo.setTasteColdStartSeeds(selectedGenres.toSet())
             }
@@ -449,7 +453,17 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun skipOnboarding() {
         viewModelScope.launch {
-            galaPreferStore.completeOnboarding(emptyList())
+            galaPreferStore.completeOnboarding(
+                selectedGenres = emptyList(),
+                selectedSongs = emptyList(),
+                skipped = true
+            )
+        }
+    }
+
+    fun completeTutorial() {
+        viewModelScope.launch {
+            galaPreferStore.completeTutorial()
         }
     }
 
@@ -1434,10 +1448,6 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setHapticsEnabled(enabled) }
     }
 
-    fun setHapticOnBassBeat(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setHapticOnBassBeat(enabled) }
-    }
-
     fun setHapticOnButtons(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setHapticOnButtons(enabled) }
     }
@@ -1452,12 +1462,6 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHapticOnTrackChange(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setHapticOnTrackChange(enabled) }
-    }
-
-    fun setBassVibrationIntensity(intensity: Float) {
-        val clamped = intensity.coerceIn(0.15f, 1.0f)
-        app.uiFeedback.previewBassPulse(clamped)
-        viewModelScope.launch { prefsRepo.setBassVibrationIntensity(clamped) }
     }
 
     fun activateProtocol69() {

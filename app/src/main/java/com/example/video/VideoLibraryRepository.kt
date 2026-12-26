@@ -222,6 +222,28 @@ class VideoPlayerStore(context: Context) {
         prefs.edit().putLong("$KEY_POS_PREFIX${videoKey.hashCode()}", safePos).apply()
     }
 
+    /** Removes a moved/vaulted video key from recent history, playlists, hidden/private sets, aliases, and saved position. */
+    fun removeVideoKeyFromAllStores(videoKey: String) {
+        val nextRecent = loadRecentKeys().filterNot { it == videoKey }
+        val arr = JSONArray()
+        nextRecent.forEach { arr.put(it) }
+        val nextHidden = loadHiddenVideos() - videoKey
+        val nextPrivate = loadPrivateVideos() - videoKey
+        val nextAliases = loadAliases().toMutableMap().apply { remove(videoKey) }
+        val aliasObj = JSONObject().apply { nextAliases.forEach { (k, v) -> put(k, v) } }
+        val nextPlaylists = loadPlaylists().map { pl ->
+            pl.copy(videoKeys = pl.videoKeys.filterNot { it == videoKey })
+        }
+        savePlaylists(nextPlaylists)
+        prefs.edit()
+            .putString(KEY_RECENT_JSON, arr.toString())
+            .putStringSet(KEY_HIDDEN_VIDEOS, nextHidden)
+            .putStringSet(KEY_PRIVATE_VIDEOS, nextPrivate)
+            .putString(KEY_ALIASES_JSON, aliasObj.toString())
+            .remove("$KEY_POS_PREFIX${videoKey.hashCode()}")
+            .apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "gala_video_player_prefs"
         private const val KEY_SHOW_NOMEDIA = "show_nomedia"
@@ -393,6 +415,7 @@ object VideoLibraryRepository {
     ) {
         if (depth > maxDepth || !dir.isDirectory || !dir.canRead()) return
         val name = dir.name
+        if (name.equals(PrivateVaultManager.VAULT_DIR_NAME, ignoreCase = true)) return
         if (name.startsWith(".") && !includeHidden) return
         if (name.equals("data", ignoreCase = true) && dir.parentFile?.name.equals("Android", ignoreCase = true)) return
         if (name.equals("obb", ignoreCase = true) && dir.parentFile?.name.equals("Android", ignoreCase = true)) return
@@ -532,5 +555,9 @@ object VideoLibraryRepository {
         }.getOrDefault(false)
         if (deleted) thumbCache.remove(video.stableKey)
         deleted
+    }
+
+    fun removeFromThumbCache(key: String) {
+        thumbCache.remove(key)
     }
 }

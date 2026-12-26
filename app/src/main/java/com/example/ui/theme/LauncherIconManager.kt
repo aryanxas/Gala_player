@@ -14,9 +14,9 @@ enum class LauncherIconStyle(
 ) {
     GLASS_G(
         id = "GLASS_G",
-        label = "Neon Wave",
+        label = "Gala G",
         aliasClassName = "com.example.MainActivityGlass",
-        previewRes = R.drawable.gala_app_logo
+        previewRes = R.drawable.ic_gala_browser_g
     ),
     ROYAL_GOLD(
         id = "ROYAL_GOLD",
