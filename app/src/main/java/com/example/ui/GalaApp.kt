@@ -272,14 +272,6 @@ fun GalaApp(
             )
         }
     }
-    LaunchedEffect(preferences.offlineMode) {
-        if (preferences.offlineMode && destination == GalaDestination.BROWSER) {
-            destination = GalaDestination.VIDEOS
-        } else if (!preferences.offlineMode && destination == GalaDestination.VIDEOS) {
-            isVideoFullscreenOpen = false
-            destination = GalaDestination.BROWSER
-        }
-    }
     var showStudioOverlay by rememberSaveable { mutableStateOf(false) }
     var showFontSelectorOverlay by rememberSaveable { mutableStateOf(false) }
     var showGlassStudioOverlay by rememberSaveable { mutableStateOf(false) }
@@ -297,6 +289,15 @@ fun GalaApp(
     val appUpdateViewModel: AppUpdateViewModel = viewModel()
     val onlineViewModel: OnlineViewModel = viewModel()
     val browserViewModel: BrowserViewModel = viewModel()
+    LaunchedEffect(preferences.offlineMode) {
+        onlineViewModel.setOfflineMode(preferences.offlineMode)
+        if (preferences.offlineMode && destination == GalaDestination.BROWSER) {
+            destination = GalaDestination.VIDEOS
+        } else if (!preferences.offlineMode && destination == GalaDestination.VIDEOS) {
+            isVideoFullscreenOpen = false
+            destination = GalaDestination.BROWSER
+        }
+    }
     val updateState by appUpdateViewModel.uiState.collectAsStateWithLifecycle()
     val showUpdateDialog by appUpdateViewModel.showDialog.collectAsStateWithLifecycle()
     val onlineUiState by onlineViewModel.uiState.collectAsStateWithLifecycle()
@@ -305,6 +306,24 @@ fun GalaApp(
     val asQueueState by onlineViewModel.asQueueState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+
+    val playLocalTrack: (TrackEntity, List<TrackEntity>) -> Unit = remember(viewModel, onlineViewModel) {
+        { track, list ->
+            onlineViewModel.cancelPendingPlaybackResolve()
+            onlineViewModel.clearActiveOnlineMarker()
+            viewModel.playTrackFromList(track, list)
+        }
+    }
+    val applyOfflineMode: (Boolean) -> Unit = remember(viewModel, onlineViewModel) {
+        { nextOffline ->
+            onlineViewModel.setOfflineMode(nextOffline)
+            if (nextOffline) {
+                onlineViewModel.clearActiveOnlineMarker()
+                viewModel.clearOnlineStream()
+            }
+            viewModel.setOfflineMode(nextOffline)
+        }
+    }
 
     // Display model so NowPlayingOverlay stays open and fluid for both local and online tracks
     val nowPlayingDisplayTrack = remember(currentTrack, activeOnlineStream, onlineUiState.likedUrls) {
@@ -402,9 +421,11 @@ fun GalaApp(
                     currentArtist = cur?.artist,
                     userInitiatedSkip = false
                 ) { nextStream ->
-                    viewModel.playOnlineStream(nextStream)
-                    if (nextStream.isYouTubeIframe && nextStream.youtubeVideoId.isNotBlank()) {
-                        activeYtControllerRef.value?.loadVideo(nextStream.youtubeVideoId, 0f)
+                    if (!latestOfflineMode && !viewModel.preferences.value.offlineMode && viewModel.activeOnlineStream.value != null) {
+                        viewModel.playOnlineStream(nextStream)
+                        if (nextStream.isYouTubeIframe && nextStream.youtubeVideoId.isNotBlank()) {
+                            activeYtControllerRef.value?.loadVideo(nextStream.youtubeVideoId, 0f)
+                        }
                     }
                     runCatching {
                         if (transitionLock?.isHeld == true) transitionLock.release()
@@ -724,13 +745,36 @@ fun GalaApp(
             val isWide = maxWidth >= 600.dp
             val inBrowser = destination == GalaDestination.BROWSER
 
+            val hasFullscreenOverlay = isNowPlayingExpanded || showStudioOverlay || showEqualizerOverlay || showGlassStudioOverlay || showFontSelectorOverlay
+            val rootDepthScale by animateFloatAsState(
+                targetValue = if (hasFullscreenOverlay) 0.96f else 1f,
+                animationSpec = GalaMotion.cubicFloatSpec(
+                    durationMs = if (hasFullscreenOverlay) GalaMotion.OVERLAY_ENTER_MS else GalaMotion.OVERLAY_EXIT_MS,
+                    easing = if (hasFullscreenOverlay) GalaMotion.EmphasizedDecel else GalaMotion.FluidEase
+                ),
+                label = "rootDepthScale"
+            )
+            val rootDepthAlpha by animateFloatAsState(
+                targetValue = if (hasFullscreenOverlay) 0.82f else 1f,
+                animationSpec = GalaMotion.cubicFloatSpec(
+                    durationMs = if (hasFullscreenOverlay) GalaMotion.OVERLAY_ENTER_MS else GalaMotion.OVERLAY_EXIT_MS,
+                    easing = GalaMotion.StandardCubic
+                ),
+                label = "rootDepthAlpha"
+            )
+
             // Recorded Z0–Z2 backdrop layer sampled & blurred by Z3 floating chrome (mini-player, nav dock, search bar)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = rootDepthScale
+                        scaleY = rootDepthScale
+                        alpha = rootDepthAlpha
+                    }
                     .glassBackdropSource(
                         state = mainBackdropState,
-                        enabled = !inBrowser && glassTokens.effectiveBlurEnabled
+                        enabled = !inBrowser && !isVideoFullscreenOpen && glassTokens.effectiveBlurEnabled
                     )
             ) {
             CompositionLocalProvider(LocalGlassBackdropState provides null) {
@@ -836,9 +880,9 @@ fun GalaApp(
                     AnimatedContent(
                         targetState = destination,
                         transitionSpec = {
-                            GalaMotion.directionalTabTransition(
-                                forward = targetState.ordinal >= initialState.ordinal
-                            )
+                            val fromIdx = visibleDestinations.indexOf(initialState).takeIf { it >= 0 } ?: initialState.ordinal
+                            val toIdx = visibleDestinations.indexOf(targetState).takeIf { it >= 0 } ?: targetState.ordinal
+                            GalaMotion.directionalTabTransition(forward = toIdx >= fromIdx)
                         },
                         label = "navContent",
                         modifier = Modifier.fillMaxSize()
@@ -859,7 +903,7 @@ fun GalaApp(
                                 onImportFiles = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                                 onPlayTrack = { t, list ->
                                     uiFeedback?.buttonTap()
-                                    viewModel.playTrackFromList(t, list)
+                                    playLocalTrack(t, list)
                                 },
                                 onTrackMore = {
                                     uiFeedback?.buttonTap()
@@ -868,6 +912,8 @@ fun GalaApp(
                                 },
                                 onPlaySmartMix = {
                                     uiFeedback?.buttonTap()
+                                    onlineViewModel.cancelPendingPlaybackResolve()
+                                    onlineViewModel.clearActiveOnlineMarker()
                                     viewModel.playSmartMix(it)
                                 },
                                 onQuickBpmFilter = { range ->
@@ -880,13 +926,7 @@ fun GalaApp(
                                     viewModel.cycleAtmosphereMode()
                                 },
                                 onToggleOffline = {
-                                    val nextOffline = !preferences.offlineMode
-                                    if (nextOffline) {
-                                        onlineViewModel.cancelUpNextForOffline()
-                                        onlineViewModel.clearActiveOnlineMarker()
-                                        viewModel.clearOnlineStream()
-                                    }
-                                    viewModel.setOfflineMode(nextOffline)
+                                    applyOfflineMode(!preferences.offlineMode)
                                 },
                                 onOpenNowPlaying = {
                                     if (nowPlayingDisplayTrack != null) {
@@ -956,7 +996,7 @@ fun GalaApp(
                                     onPauseAnalysis = viewModel::pauseAnalysis,
                                     onPlayTrack = { t, list ->
                                         uiFeedback?.buttonTap()
-                                        viewModel.playTrackFromList(t, list)
+                                        playLocalTrack(t, list)
                                     },
                                     onTrackMore = {
                                         uiFeedback?.buttonTap()
@@ -1024,9 +1064,13 @@ fun GalaApp(
                                 currentTrack = currentTrack,
                                 isPlaying = playbackSnapshot.isPlaying,
                                 onPlayTrackList = { t, list ->
-                                    viewModel.playTrackFromList(t, list)
+                                    playLocalTrack(t, list)
                                 },
-                                onShufflePlaylist = viewModel::playPlaylistShuffled,
+                                onShufflePlaylist = { list ->
+                                    onlineViewModel.cancelPendingPlaybackResolve()
+                                    onlineViewModel.clearActiveOnlineMarker()
+                                    viewModel.playPlaylistShuffled(list)
+                                },
                                 onCreatePlaylist = viewModel::createPlaylist,
                                 onRenamePlaylist = viewModel::renamePlaylist,
                                 onDeletePlaylist = viewModel::deletePlaylist,
@@ -1060,7 +1104,7 @@ fun GalaApp(
                                         viewModel.skipNext()
                                     }
                                 },
-                                onGoOnline = { viewModel.setOfflineMode(false) },
+                                onGoOnline = { applyOfflineMode(false) },
                                 onOpenStudio = {
                                     uiFeedback?.buttonTap()
                                     showStudioOverlay = true
@@ -1093,9 +1137,7 @@ fun GalaApp(
                             GalaDestination.VIDEOS -> VideoPlayerScreen(
                                 contentPadding = PaddingValues(bottom = bottomReserved),
                                 onPauseMusicPlayer = {
-                                    if (playbackSnapshot.isPlaying) {
-                                        viewModel.togglePlayPause()
-                                    }
+                                    viewModel.pausePlayback()
                                 },
                                 onShowMessage = { msg ->
                                     coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
@@ -1142,11 +1184,17 @@ fun GalaApp(
             } // end CompositionLocalProvider(LocalGlassBackdropState provides null)
             } // end glassBackdropSource(mainBackdropState)
 
-                    // Persistent Floating Mini Player + Pill Navigation Bar (hidden in full-bleed Browser mode)
-                    if (!inBrowser) {
-                    Box(
+                    // Persistent Floating Mini Player + Pill Navigation Bar (hidden in Browser & fullscreen Video Player)
+                    AnimatedVisibility(
+                        visible = !inBrowser && !isVideoFullscreenOpen,
+                        enter = GalaMotion.dockShowEnter(),
+                        exit = GalaMotion.dockHideExit(),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    ) {
+                    Box(
+                        modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = if (isWide) 80.dp else 0.dp)
                             .background(
@@ -1200,8 +1248,8 @@ fun GalaApp(
 
                         AnimatedVisibility(
                             visible = homeFontPreviewId != null && !showFontSelectorOverlay && !showGlassStudioOverlay && !showStudioOverlay,
-                            enter = slideInVertically { it / 2 } + fadeIn(),
-                            exit = slideOutVertically { it / 2 } + fadeOut()
+                            enter = GalaMotion.dockShowEnter(),
+                            exit = GalaMotion.dockHideExit()
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
@@ -1283,59 +1331,28 @@ fun GalaApp(
                             }
                         }
 
-                        AnimatedVisibility(
-                            visible = activeOnlineStream != null,
-                            enter = slideInVertically { it } + fadeIn(),
-                            exit = slideOutVertically { it } + fadeOut()
-                        ) {
-                            activeOnlineStream?.let { stream ->
-                                OnlineMiniPlayerBar(
-                                    stream = stream,
-                                    isPlaying = playbackSnapshot.isPlaying,
-                                    isBuffering = isPlaybackBuffering,
-                                    positionMs = playbackSnapshot.positionMs,
-                                    durationMs = playbackSnapshot.durationMs,
-                                    isResolvingNext = onlineUiState.isResolvingStream,
-                                    onExpand = {
-                                        uiFeedback?.buttonTap()
-                                        isNowPlayingExpanded = true
-                                    },
-                                    onPlayPause = {
-                                        uiFeedback?.buttonTap()
-                                        viewModel.togglePlayPause()
-                                    },
-                                    onSkipNext = {
-                                        uiFeedback?.trackChange(forward = true)
-                                        onlineViewModel.skipInUpNext(
-                                            forward = true,
-                                            currentTitle = stream.title,
-                                            currentArtist = stream.artist
-                                        ) { nextStream ->
-                                            viewModel.playOnlineStream(nextStream)
-                                        }
-                                    },
-                                    onClose = {
-                                        uiFeedback?.buttonTap()
-                                        onlineViewModel.clearActiveOnlineMarker()
-                                        viewModel.clearOnlineStream()
-                                    }
-                                )
-                            }
+                        // Single fixed-slot mini player morphs smoothly between Online, Local, and None (no double-height stacking)
+                        val miniSlotMode = when {
+                            activeOnlineStream != null -> 2
+                            currentTrack != null -> 1
+                            else -> 0
                         }
-
-                        AnimatedVisibility(
-                            visible = currentTrack != null && activeOnlineStream == null,
-                            enter = slideInVertically { it } + fadeIn(),
-                            exit = slideOutVertically { it } + fadeOut()
-                        ) {
-                            currentTrack?.let { track ->
-                                GalaVisualizerScope(viewModel.visualizerFrame) { vizFrame ->
-                                    FloatingMiniPlayer(
-                                        track = track,
+                        AnimatedContent(
+                            targetState = miniSlotMode,
+                            transitionSpec = {
+                                GalaMotion.miniPlayerTransition(toOnline = targetState >= initialState)
+                            },
+                            label = "miniPlayerSlot"
+                        ) { slotMode ->
+                            when (slotMode) {
+                                2 -> activeOnlineStream?.let { stream ->
+                                    OnlineMiniPlayerBar(
+                                        stream = stream,
                                         isPlaying = playbackSnapshot.isPlaying,
+                                        isBuffering = isPlaybackBuffering,
                                         positionMs = playbackSnapshot.positionMs,
-                                        durationMs = playbackSnapshot.durationMs.coerceAtLeast(track.durationMs),
-                                        visualizerFrame = vizFrame,
+                                        durationMs = playbackSnapshot.durationMs,
+                                        isResolvingNext = onlineUiState.isResolvingStream,
                                         onExpand = {
                                             uiFeedback?.buttonTap()
                                             isNowPlayingExpanded = true
@@ -1346,19 +1363,54 @@ fun GalaApp(
                                         },
                                         onSkipNext = {
                                             uiFeedback?.trackChange(forward = true)
-                                            viewModel.skipNext()
+                                            onlineViewModel.skipInUpNext(
+                                                forward = true,
+                                                currentTitle = stream.title,
+                                                currentArtist = stream.artist
+                                            ) { nextStream ->
+                                                viewModel.playOnlineStream(nextStream)
+                                            }
                                         },
-                                        onSkipPrevious = {
-                                            uiFeedback?.trackChange(forward = false)
-                                            viewModel.skipPrevious()
-                                        },
-                                        onToggleFavorite = {
-                                            uiFeedback?.toggleChanged(!track.isFavorite)
-                                            viewModel.toggleFavorite(track)
-                                        },
-                                        swipeToChangeEnabled = preferences.swipeToChangeEnabled && destination != GalaDestination.BROWSER
+                                        onClose = {
+                                            uiFeedback?.buttonTap()
+                                            onlineViewModel.clearActiveOnlineMarker()
+                                            viewModel.clearOnlineStream()
+                                        }
                                     )
                                 }
+                                1 -> currentTrack?.let { track ->
+                                    GalaVisualizerScope(viewModel.visualizerFrame) { vizFrame ->
+                                        FloatingMiniPlayer(
+                                            track = track,
+                                            isPlaying = playbackSnapshot.isPlaying,
+                                            positionMs = playbackSnapshot.positionMs,
+                                            durationMs = playbackSnapshot.durationMs.coerceAtLeast(track.durationMs),
+                                            visualizerFrame = vizFrame,
+                                            onExpand = {
+                                                uiFeedback?.buttonTap()
+                                                isNowPlayingExpanded = true
+                                            },
+                                            onPlayPause = {
+                                                uiFeedback?.buttonTap()
+                                                viewModel.togglePlayPause()
+                                            },
+                                            onSkipNext = {
+                                                uiFeedback?.trackChange(forward = true)
+                                                viewModel.skipNext()
+                                            },
+                                            onSkipPrevious = {
+                                                uiFeedback?.trackChange(forward = false)
+                                                viewModel.skipPrevious()
+                                            },
+                                            onToggleFavorite = {
+                                                uiFeedback?.toggleChanged(!track.isFavorite)
+                                                viewModel.toggleFavorite(track)
+                                            },
+                                            swipeToChangeEnabled = preferences.swipeToChangeEnabled && destination != GalaDestination.BROWSER
+                                        )
+                                    }
+                                }
+                                else -> Spacer(modifier = Modifier.height(0.dp))
                             }
                         }
 
@@ -1411,24 +1463,27 @@ fun GalaApp(
                                     val activeIndex = visibleDestinations.indexOf(destination).coerceAtLeast(0)
                                     val tabProgress by animateFloatAsState(
                                         targetValue = activeIndex.toFloat(),
-                                        animationSpec = spring(
-                                            dampingRatio = 0.80f,
-                                            stiffness = Spring.StiffnessMediumLow
+                                        animationSpec = GalaMotion.cubicFloatSpec(
+                                            durationMs = GalaMotion.INDICATOR_MS,
+                                            easing = GalaMotion.FluidEase
                                         ),
                                         label = "bottomNavIndicatorFloat"
                                     )
                                     val tabWidthPx = with(LocalDensity.current) { tabWidth.toPx() }
-                                    // Subtle elastic horizontal stretch pulse while sliding between tabs
+                                    // Subtle cubic-bezier horizontal stretch pulse while gliding between tabs
                                     val pillStretch = remember { Animatable(1f) }
                                     var didSelectTabOnce by remember { mutableStateOf(false) }
                                     LaunchedEffect(destination) {
                                         if (!didSelectTabOnce) {
                                             didSelectTabOnce = true
                                         } else {
-                                            pillStretch.snapTo(1.10f)
+                                            pillStretch.snapTo(1.09f)
                                             pillStretch.animateTo(
                                                 targetValue = 1f,
-                                                animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f)
+                                                animationSpec = GalaMotion.cubicFloatSpec(
+                                                    durationMs = GalaMotion.INDICATOR_MS,
+                                                    easing = GalaMotion.TactilePopCubic
+                                                )
                                             )
                                         }
                                     }
@@ -1478,9 +1533,9 @@ fun GalaApp(
                                                     selected -> 1.08f
                                                     else -> 1.0f
                                                 },
-                                                animationSpec = spring(
-                                                    dampingRatio = 0.64f,
-                                                    stiffness = Spring.StiffnessMedium
+                                                animationSpec = GalaMotion.cubicFloatSpec(
+                                                    durationMs = 220,
+                                                    easing = GalaMotion.TactilePopCubic
                                                 ),
                                                 label = "navIconScale_${dest.name}"
                                             )
@@ -1490,7 +1545,7 @@ fun GalaApp(
                                                 } else {
                                                     glassTokens.textSecondary
                                                 },
-                                                animationSpec = tween(200),
+                                                animationSpec = tween(220, easing = GalaMotion.StandardCubic),
                                                 label = "navTint_${dest.name}"
                                             )
                                             Column(
@@ -1557,14 +1612,8 @@ fun GalaApp(
             // Studio & Sync Overlay (opened from Home & Library header buttons)
             AnimatedVisibility(
                 visible = showStudioOverlay,
-                enter = slideInHorizontally(
-                    animationSpec = GalaMotion.intOffsetSpring(),
-                    initialOffsetX = { it }
-                ) + fadeIn(androidx.compose.animation.core.tween(220)),
-                exit = slideOutHorizontally(
-                    animationSpec = GalaMotion.intOffsetSpring(),
-                    targetOffsetX = { it }
-                ) + fadeOut(androidx.compose.animation.core.tween(180))
+                enter = GalaMotion.overlaySlideIn(),
+                exit = GalaMotion.overlaySlideOut()
             ) {
                 Box(
                     modifier = Modifier
@@ -1591,8 +1640,7 @@ fun GalaApp(
                         onToggleDynamicArt = viewModel::setDynamicArtEnabled,
                         onToggleSwipeToChange = viewModel::setSwipeToChangeEnabled,
                         onToggleOfflineMode = { enabled ->
-                            if (enabled) viewModel.clearOnlineStream()
-                            viewModel.setOfflineMode(enabled)
+                            applyOfflineMode(enabled)
                         },
                         onSelectVisualizerStyle = viewModel::setVisualizerStyle,
                         onResetStudio = viewModel::resetAllStudioSettings,
@@ -1668,14 +1716,8 @@ fun GalaApp(
             // Crystal Glass Studio Overlay (Settings > Appearance > Glassmorphism)
             AnimatedVisibility(
                 visible = showGlassStudioOverlay,
-                enter = slideInHorizontally(
-                    animationSpec = GalaMotion.intOffsetSpring(),
-                    initialOffsetX = { it }
-                ) + fadeIn(androidx.compose.animation.core.tween(220)),
-                exit = slideOutHorizontally(
-                    animationSpec = GalaMotion.intOffsetSpring(),
-                    targetOffsetX = { it }
-                ) + fadeOut(androidx.compose.animation.core.tween(180))
+                enter = GalaMotion.overlaySlideIn(),
+                exit = GalaMotion.overlaySlideOut()
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     GlassWallpaperBackdrop(
@@ -1709,14 +1751,8 @@ fun GalaApp(
             // Font Selector Overlay (Settings > Appearance > Fonts)
             AnimatedVisibility(
                 visible = showFontSelectorOverlay,
-                enter = slideInHorizontally(
-                    animationSpec = GalaMotion.intOffsetSpring(),
-                    initialOffsetX = { it }
-                ) + fadeIn(androidx.compose.animation.core.tween(220)),
-                exit = slideOutHorizontally(
-                    animationSpec = GalaMotion.intOffsetSpring(),
-                    targetOffsetX = { it }
-                ) + fadeOut(androidx.compose.animation.core.tween(180))
+                enter = GalaMotion.overlaySlideIn(),
+                exit = GalaMotion.overlaySlideOut()
             ) {
                 Box(
                     modifier = Modifier
@@ -1763,20 +1799,11 @@ fun GalaApp(
                 }
             }
 
-            // Full-Screen Expandable Now Playing Sheet with fluid spring + scale transition
+            // Full-Screen Expandable Now Playing Sheet with fluid cubic-bezier transition
             AnimatedVisibility(
                 visible = isNowPlayingExpanded && nowPlayingDisplayTrack != null,
-                enter = slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
-                    initialOffsetY = { it }
-                ) + scaleIn(
-                    initialScale = 0.94f,
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
-                ) + fadeIn(androidx.compose.animation.core.tween(240)),
-                exit = slideOutVertically(
-                    animationSpec = spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMedium),
-                    targetOffsetY = { it }
-                ) + scaleOut(targetScale = 0.96f) + fadeOut(androidx.compose.animation.core.tween(190))
+                enter = GalaMotion.sheetExpandEnter(),
+                exit = GalaMotion.sheetExpandExit()
             ) {
                 nowPlayingDisplayTrack?.let { track ->
                     GalaVisualizerScope(viewModel.visualizerFrame) { vizFrame ->
@@ -1879,8 +1906,7 @@ fun GalaApp(
                             lyricsFetchState = lyricsFetchState,
                             onFetchOnlineLyrics = { auto -> viewModel.fetchOnlineLyricsForCurrent(autoTriggered = auto) },
                             onPlayFromQueueList = { selected, orderedList ->
-                                onlineViewModel.clearActiveOnlineMarker()
-                                viewModel.playTrackFromList(selected, orderedList)
+                                playLocalTrack(selected, orderedList)
                             },
                             onRemoveFromQueue = viewModel::removeFromQueue,
                             onMoveQueueItem = viewModel::moveQueueItem,
@@ -2123,14 +2149,8 @@ fun GalaApp(
             // Equalizer Overlay (opened from inside the player menu)
             AnimatedVisibility(
                 visible = showEqualizerOverlay,
-                enter = slideInHorizontally(
-                    animationSpec = GalaMotion.intOffsetSpring(),
-                    initialOffsetX = { it }
-                ) + fadeIn(androidx.compose.animation.core.tween(220)),
-                exit = slideOutHorizontally(
-                    animationSpec = GalaMotion.intOffsetSpring(),
-                    targetOffsetX = { it }
-                ) + fadeOut(androidx.compose.animation.core.tween(180))
+                enter = GalaMotion.overlaySlideIn(),
+                exit = GalaMotion.overlaySlideOut()
             ) {
                 Box(
                     modifier = Modifier
@@ -2276,7 +2296,7 @@ fun GalaApp(
                     Text("${track.artist} · ${track.formatBadge}", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
                     Spacer(modifier = Modifier.height(12.dp))
                     SheetActionRow(Icons.Rounded.PlayArrow, "Play now") {
-                        viewModel.playTrackFromList(track, allTracks)
+                        playLocalTrack(track, allTracks)
                         trackForMenu = null
                     }
                     SheetActionRow(Icons.Rounded.QueuePlayNext, "Play next") {

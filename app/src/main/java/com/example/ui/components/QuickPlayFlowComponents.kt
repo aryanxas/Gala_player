@@ -218,9 +218,9 @@ fun SleekOnlineSwitch(
     val isOnline = !isOffline
     val slideFraction by animateFloatAsState(
         targetValue = if (isOnline) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.76f,
-            stiffness = Spring.StiffnessMediumLow
+        animationSpec = GalaMotion.cubicFloatSpec(
+            durationMs = GalaMotion.INDICATOR_MS,
+            easing = GalaMotion.FluidEase
         ),
         label = "sleekOnlineThumbSlide"
     )
@@ -233,29 +233,32 @@ fun SleekOnlineSwitch(
             thumbStretch.snapTo(1.16f)
             thumbStretch.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f)
+                animationSpec = GalaMotion.cubicFloatSpec(
+                    durationMs = 260,
+                    easing = GalaMotion.TactilePopCubic
+                )
             )
         }
     }
 
     val knobColor by animateColorAsState(
         targetValue = if (isOnline) Color(0xFF53D6C0) else Color(0xFF6E7785),
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        animationSpec = tween(220, easing = GalaMotion.StandardCubic),
         label = "sleekOnlineKnobColor"
     )
     val trackFill by animateColorAsState(
         targetValue = if (isOnline) Color(0xFF284344).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.08f),
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        animationSpec = tween(220, easing = GalaMotion.StandardCubic),
         label = "sleekOnlineTrackColor"
     )
     val borderColor by animateColorAsState(
         targetValue = if (isOnline) Color.White.copy(alpha = 0.20f) else Color.White.copy(alpha = 0.14f),
-        animationSpec = tween(220),
+        animationSpec = tween(220, easing = GalaMotion.StandardCubic),
         label = "sleekOnlineBorder"
     )
     val labelColor by animateColorAsState(
         targetValue = if (isOnline) Color(0xFFF0F4F8) else Color(0xFF9BA6B6),
-        animationSpec = tween(200),
+        animationSpec = tween(200, easing = GalaMotion.StandardCubic),
         label = "sleekOnlineLabelColor"
     )
 

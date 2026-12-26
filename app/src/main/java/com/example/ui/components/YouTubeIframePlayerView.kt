@@ -41,6 +41,7 @@ class YouTubeIframeController {
     }
 
     internal fun detach() {
+        runCatching { player?.pause() }
         player = null
         loadedVideoId = null
     }
@@ -139,6 +140,7 @@ fun YouTubeIframePlayerView(
 
     DisposableEffect(Unit) {
         onDispose {
+            controller.pause()
             playerViewRef?.let { view ->
                 runCatching { view.release() }
             }

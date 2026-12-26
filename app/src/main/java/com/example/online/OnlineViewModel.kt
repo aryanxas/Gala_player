@@ -161,6 +161,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private var activeStyleProfile: StyleProfile? = null
     private var loadMoreVariantIndex = 0
     private var homeLoadedOnce = false
+    private val offlineModeActive = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun setOfflineMode(offline: Boolean) {
+        offlineModeActive.set(offline)
+        if (offline) {
+            cancelUpNextForOffline()
+        }
+    }
 
     private data class PreloadedStreamEntry(
         val stream: ResolvedAudioStream,
@@ -1559,7 +1567,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         onAutoAdvanceFailure: (() -> Unit)? = null,
         onReady: (ResolvedAudioStream) -> Unit
     ) {
-        if (!_uiState.value.onlineEnabled) return
+        if (!_uiState.value.onlineEnabled || offlineModeActive.get()) return
         // Instant playback if this track is one of the preloaded next 5 songs!
         val cachedStream = getValidPreloadedStream(track.pageUrl)
         if (cachedStream != null) {
@@ -1612,6 +1620,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
+            if (offlineModeActive.get()) return
             onReady(cachedStream)
             if (fromAsQueue) {
                 schedulePreResolveNextThreeAs()
@@ -1647,6 +1656,10 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             }
             when (val result = NewPipeService.resolveWithSoundCloudFallback(track, getApplication())) {
                 is OnlineResult.Success -> {
+                    if (offlineModeActive.get()) {
+                        _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null) }
+                        return@launch
+                    }
                     val stream = result.data
                     if (track.pageUrl.isNotBlank() && !stream.isYouTubeIframe) {
                         preloadedStreams[track.pageUrl] = PreloadedStreamEntry(stream, System.currentTimeMillis())
@@ -1696,6 +1709,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                     }
+                    if (offlineModeActive.get()) return@launch
                     onReady(stream)
                     if (fromAsQueue) {
                         schedulePreResolveNextThreeAs()
@@ -1745,7 +1759,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         reasonLabel: String = "Audio mode · YT Music",
         onReady: (ResolvedAudioStream, Long) -> Unit
     ) {
-        if (!_uiState.value.onlineEnabled) {
+        if (!_uiState.value.onlineEnabled || offlineModeActive.get()) {
             handleResolveFailure("Online features are disabled.")
             return
         }
@@ -1753,7 +1767,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         if (cachedAudio != null) {
             _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null, errorMessage = null) }
             _upNextState.update { it.copy(fallbackMessage = reasonLabel) }
-            onReady(cachedAudio, positionMs)
+            if (!offlineModeActive.get()) onReady(cachedAudio, positionMs)
             return
         }
         reResolveExpiredStream(
@@ -1776,7 +1790,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         reasonLabel: String = "Audio mode · YT Music",
         onReady: (ResolvedAudioStream, Long) -> Unit
     ) {
-        if (!_uiState.value.onlineEnabled) {
+        if (!_uiState.value.onlineEnabled || offlineModeActive.get()) {
             handleResolveFailure("Online features are disabled.")
             return
         }
@@ -1807,6 +1821,10 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 )
             ) {
                 is OnlineResult.Success -> {
+                    if (offlineModeActive.get()) {
+                        _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null) }
+                        return@launch
+                    }
                     val recovered = result.data
                     if (stream.sourcePageUrl.isNotBlank()) {
                         if (shouldForceAudio && NewPipeService.isYouTubeUrl(stream.sourcePageUrl)) {
@@ -1830,7 +1848,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                             fallbackMessage = if (shouldForceAudio) reasonLabel else it.fallbackMessage
                         )
                     }
-                    onReady(recovered, positionMs)
+                    if (!offlineModeActive.get()) onReady(recovered, positionMs)
                 }
                 is OnlineResult.Disabled -> handleResolveFailure(result.message)
                 is OnlineResult.Unavailable -> handleResolveFailure(result.message)
@@ -2215,15 +2233,29 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Cancels any pending online stream resolve or background preload without clearing queues. */
+    fun cancelPendingPlaybackResolve() {
+        resolveJob?.cancel()
+        asTapResolveJob?.cancel()
+        preloadJob?.cancel()
+        asPreResolveJob?.cancel()
+        _uiState.update {
+            it.copy(isResolvingStream = false, resolvingPageUrl = null)
+        }
+        _upNextState.update { it.copy(resolvingPageUrl = null) }
+        _asQueueState.update { it.copy(resolvingTrackKey = null) }
+    }
+
     fun cancelUpNextForOffline() {
+        cancelPendingPlaybackResolve()
         upNextJob?.cancel()
         loadMoreJob?.cancel()
         quickSearchJob?.cancel()
         chosicGenerateJob?.cancel()
-        asPreResolveJob?.cancel()
-        asTapResolveJob?.cancel()
+        adaptHomeJob?.cancel()
+        libraryRelatedJob?.cancel()
         _upNextState.update {
-            it.copy(isLoadingInitial = false, isLoadingMore = false, isQuickSearching = false)
+            it.copy(isLoadingInitial = false, isLoadingMore = false, isQuickSearching = false, resolvingPageUrl = null)
         }
         _asQueueState.update {
             it.copy(isGenerating = false, resolvingTrackKey = null, preResolvingKeys = emptySet(), progressStage = "")
@@ -2330,6 +2362,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         autoAdvanceAttempt: Int = 0,
         onReady: (ResolvedAudioStream) -> Unit
     ): Boolean {
+        if (offlineModeActive.get() || !_uiState.value.onlineEnabled) return false
         if (!userInitiatedSkip && forward && autoAdvanceAttempt == 0) {
             val now = System.currentTimeMillis()
             if (now - lastAutoAdvanceAtMs < 1_500L) {
@@ -2719,7 +2752,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         track: OnlineTrack,
         onReady: (ResolvedAudioStream) -> Unit
     ) {
-        if (!_uiState.value.onlineEnabled) return
+        if (!_uiState.value.onlineEnabled || offlineModeActive.get()) return
         val stableKey = track.pageUrl
         val cachedMatch = resolvedYtMatchCache[stableKey]
         val existingVidId = track.resolvedVideoId.ifBlank { cachedMatch?.resolvedVideoId.orEmpty() }

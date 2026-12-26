@@ -45,6 +45,7 @@ class PlaybackControllerClient(private val context: Context) {
     private var sleepTimerJob: Job? = null
     private var playQueueJob: Job? = null
     private var bufferingTimeoutJob: Job? = null
+    private var playQueueGeneration: Long = 0L
     private var cachedQueueFingerprints: List<String> = emptyList()
 
     private val _snapshot = MutableStateFlow(PlaybackSnapshot())
@@ -65,6 +66,9 @@ class PlaybackControllerClient(private val context: Context) {
     var onOnlineStreamAuthExpired: ((ResolvedAudioStream, Long) -> Unit)? = null
     var onExternalPlayPause: ((Boolean) -> Unit)? = null
     var onExternalSeekTo: ((Long) -> Unit)? = null
+
+    private fun isOnlineMediaId(mediaId: String?): Boolean =
+        mediaId != null && (mediaId.startsWith("online:") || mediaId.startsWith("yt:"))
 
     fun connect() {
         if (controllerFuture != null) return
@@ -96,9 +100,11 @@ class PlaybackControllerClient(private val context: Context) {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                // Ignore idle/stopped callbacks emitted while YouTube IFrame owns playback
+                if (_activeOnlineStream.value?.isYouTubeIframe == true) return
                 val buffering = playbackState == Player.STATE_BUFFERING
                 _isBuffering.value = buffering
-                val isOnline = controller?.currentMediaItem?.mediaId?.startsWith("online:") == true
+                val isOnline = _activeOnlineStream.value != null || isOnlineMediaId(controller?.currentMediaItem?.mediaId)
                 if (buffering && isOnline) {
                     startBufferingTimeout()
                 } else {
@@ -111,10 +117,11 @@ class PlaybackControllerClient(private val context: Context) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (_activeOnlineStream.value?.isYouTubeIframe == true) return
                 bufferingTimeoutJob?.cancel()
                 bufferingTimeoutJob = null
                 _isBuffering.value = false
-                val isOnline = controller?.currentMediaItem?.mediaId?.startsWith("online:") == true
+                val isOnline = _activeOnlineStream.value != null || isOnlineMediaId(controller?.currentMediaItem?.mediaId)
                 if (isOnline) {
                     val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
                     val stream = _activeOnlineStream.value
@@ -164,6 +171,7 @@ class PlaybackControllerClient(private val context: Context) {
         bufferingTimeoutJob = scope.launch {
             delay(15_000L)
             val c = controller ?: return@launch
+            if (_activeOnlineStream.value?.isYouTubeIframe == true) return@launch
             if (c.playbackState == Player.STATE_BUFFERING) {
                 val streamTitle = _activeOnlineStream.value?.title.orEmpty()
                 AppDiagnostics.warn(
@@ -184,6 +192,25 @@ class PlaybackControllerClient(private val context: Context) {
     }
 
     private fun syncState(player: MediaController, forceQueueRebuild: Boolean = false) {
+        val repeat = when (player.repeatMode) {
+            Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
+            Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
+            else -> RepeatModeState.OFF
+        }
+        val shuffleNow = player.shuffleModeEnabled
+
+        // While YouTube IFrame owns playback, ExoPlayer is intentionally cleared/stopped.
+        // Never let its empty callbacks clobber the active YT fingerprint, playing flag, or progress.
+        if (_activeOnlineStream.value?.isYouTubeIframe == true) {
+            _snapshot.update { old ->
+                old.copy(
+                    shuffleEnabled = shuffleNow,
+                    repeatMode = repeat
+                )
+            }
+            return
+        }
+
         val count = player.mediaItemCount
         val queue = if (forceQueueRebuild || cachedQueueFingerprints.size != count) {
             ArrayList<String>(count).also { list ->
@@ -194,16 +221,10 @@ class PlaybackControllerClient(private val context: Context) {
         } else {
             cachedQueueFingerprints
         }
-        val repeat = when (player.repeatMode) {
-            Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
-            Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
-            else -> RepeatModeState.OFF
-        }
         val currentFp = player.currentMediaItem?.mediaId
         val isPlayingNow = player.isPlaying
         val posMs = player.currentPosition.coerceAtLeast(0L)
         val durMs = player.duration.coerceAtLeast(0L)
-        val shuffleNow = player.shuffleModeEnabled
         val queueIdx = player.currentMediaItemIndex
         _snapshot.update { old ->
             old.copy(
@@ -245,26 +266,67 @@ class PlaybackControllerClient(private val context: Context) {
         val c = controller ?: return
         if (tracks.isEmpty()) return
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        val targetTrack = tracks[safeIndex]
+        val wasYtIframe = _activeOnlineStream.value?.isYouTubeIframe == true
+
+        // Synchronously halt any active YouTube IFrame playback before starting local ExoPlayer
+        if (wasYtIframe) {
+            onExternalPlayPause?.invoke(false)
+        }
+
+        val gen = ++playQueueGeneration
+        playQueueJob?.cancel()
         bufferingTimeoutJob?.cancel()
+        bufferingTimeoutJob = null
+        retriedStreamUrls.clear()
         _isBuffering.value = false
         _activeOnlineStream.value = null
         _videoSize.value = VideoSize.UNKNOWN
-        _snapshot.update { it.copy(playbackError = null) }
-        playQueueJob?.cancel()
-        if (tracks.size <= 16) {
+
+        // Optimistic frame-0 snapshot prevents mini-player / theme / progress flicker
+        val optimisticFps = tracks.map { it.fingerprint }
+        cachedQueueFingerprints = optimisticFps
+        _snapshot.update { old ->
+            old.copy(
+                currentTrackFingerprint = targetTrack.fingerprint,
+                isPlaying = true,
+                positionMs = 0L,
+                durationMs = targetTrack.durationMs.coerceAtLeast(0L),
+                queueFingerprints = optimisticFps,
+                queueIndex = safeIndex,
+                playbackError = null
+            )
+        }
+
+        if (tracks.size <= 64) {
             val items = tracks.map { it.toMediaItem() }
             c.setMediaItems(items, safeIndex, 0L)
             c.prepare()
             c.play()
         } else {
+            // Start tapped track IMMEDIATELY over Binder IPC; hydrate the rest of the queue asynchronously
+            c.setMediaItem(targetTrack.toMediaItem(), 0L)
+            c.prepare()
+            c.play()
             playQueueJob = scope.launch {
-                val items = withContext(Dispatchers.Default) {
-                    tracks.map { it.toMediaItem() }
+                val (beforeItems, afterItems) = withContext(Dispatchers.Default) {
+                    val before = if (safeIndex > 0) {
+                        tracks.subList(0, safeIndex).map { it.toMediaItem() }
+                    } else emptyList()
+                    val after = if (safeIndex < tracks.lastIndex) {
+                        tracks.subList(safeIndex + 1, tracks.size).map { it.toMediaItem() }
+                    } else emptyList()
+                    before to after
                 }
+                if (gen != playQueueGeneration || _activeOnlineStream.value != null) return@launch
                 val activeController = controller ?: return@launch
-                activeController.setMediaItems(items, safeIndex, 0L)
-                activeController.prepare()
-                activeController.play()
+                if (activeController.currentMediaItem?.mediaId != targetTrack.fingerprint) return@launch
+                if (beforeItems.isNotEmpty()) {
+                    activeController.addMediaItems(0, beforeItems)
+                }
+                if (afterItems.isNotEmpty()) {
+                    activeController.addMediaItems(afterItems)
+                }
             }
         }
     }
@@ -289,33 +351,50 @@ class PlaybackControllerClient(private val context: Context) {
             }
             return
         }
+        val wasYtIframe = _activeOnlineStream.value?.isYouTubeIframe == true
+        if (!stream.isYouTubeIframe && wasYtIframe) {
+            onExternalPlayPause?.invoke(false)
+        }
         if (!isRetry) {
             retriedStreamUrls.clear()
         }
+        playQueueGeneration++
         playQueueJob?.cancel()
         bufferingTimeoutJob?.cancel()
-        _snapshot.update { it.copy(playbackError = null) }
+        bufferingTimeoutJob = null
+        val safeSeek = seekPositionMs.coerceAtLeast(0L)
+        val initialDur = (stream.durationSeconds * 1000L).coerceAtLeast(0L)
+
         _activeOnlineStream.value = stream
         _videoSize.value = VideoSize.UNKNOWN
+        _isBuffering.value = true
 
         // YouTube IFrame Player handles rendering & audio; stop ExoPlayer so two sources never overlap.
         if (stream.isYouTubeIframe) {
-            _isBuffering.value = true
-            c.stop()
-            c.clearMediaItems()
             _snapshot.update {
                 it.copy(
                     currentTrackFingerprint = "yt:${stream.youtubeVideoId}",
                     isPlaying = false,
-                    positionMs = seekPositionMs.coerceAtLeast(0L),
-                    durationMs = (stream.durationSeconds * 1000L).coerceAtLeast(0L),
+                    positionMs = safeSeek,
+                    durationMs = initialDur,
                     playbackError = null
                 )
             }
+            c.stop()
+            c.clearMediaItems()
             return
         }
 
-        _isBuffering.value = true
+        val mediaId = "online:${stream.streamUrl.hashCode()}"
+        _snapshot.update {
+            it.copy(
+                currentTrackFingerprint = mediaId,
+                isPlaying = false,
+                positionMs = safeSeek,
+                durationMs = initialDur,
+                playbackError = null
+            )
+        }
 
         val metadata = MediaMetadata.Builder()
             .setTitle(stream.title)
@@ -331,7 +410,7 @@ class PlaybackControllerClient(private val context: Context) {
             stream.formatName.contains("HLS", ignoreCase = true)
 
         val mediaItemBuilder = MediaItem.Builder()
-            .setMediaId("online:${stream.streamUrl.hashCode()}")
+            .setMediaId(mediaId)
             .setUri(Uri.parse(stream.streamUrl))
             .setMediaMetadata(metadata)
 
@@ -341,8 +420,8 @@ class PlaybackControllerClient(private val context: Context) {
 
         val mediaItem = mediaItemBuilder.build()
 
-        if (seekPositionMs > 0L) {
-            c.setMediaItem(mediaItem, seekPositionMs)
+        if (safeSeek > 0L) {
+            c.setMediaItem(mediaItem, safeSeek)
         } else {
             c.setMediaItem(mediaItem)
         }
@@ -352,6 +431,12 @@ class PlaybackControllerClient(private val context: Context) {
     }
 
     fun clearOnlineStream() {
+        val wasYtIframe = _activeOnlineStream.value?.isYouTubeIframe == true
+        if (wasYtIframe) {
+            onExternalPlayPause?.invoke(false)
+        }
+        playQueueGeneration++
+        playQueueJob?.cancel()
         bufferingTimeoutJob?.cancel()
         bufferingTimeoutJob = null
         retriedStreamUrls.clear()
@@ -359,10 +444,21 @@ class PlaybackControllerClient(private val context: Context) {
         _activeOnlineStream.value = null
         _videoSize.value = VideoSize.UNKNOWN
         controller?.let { c ->
-            if (c.currentMediaItem?.mediaId?.startsWith("online:") == true) {
+            if (isOnlineMediaId(c.currentMediaItem?.mediaId)) {
                 c.stop()
                 c.clearMediaItems()
             }
+        }
+        _snapshot.update { old ->
+            if (isOnlineMediaId(old.currentTrackFingerprint)) {
+                old.copy(
+                    currentTrackFingerprint = null,
+                    isPlaying = false,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    playbackError = null
+                )
+            } else old
         }
     }
 
@@ -395,6 +491,15 @@ class PlaybackControllerClient(private val context: Context) {
         if (durationMs > 0L) {
             _snapshot.update { it.copy(durationMs = durationMs) }
         }
+    }
+
+    fun pausePlayback() {
+        if (_activeOnlineStream.value?.isYouTubeIframe == true) {
+            _snapshot.update { it.copy(isPlaying = false) }
+            onExternalPlayPause?.invoke(false)
+            return
+        }
+        controller?.pause()
     }
 
     fun togglePlayPause() {

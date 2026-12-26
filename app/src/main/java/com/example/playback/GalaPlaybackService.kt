@@ -91,6 +91,8 @@ class GalaPlaybackService : MediaLibraryService() {
                     .build()
             }
         }
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -117,7 +119,9 @@ class GalaPlaybackService : MediaLibraryService() {
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(15_000)
         val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+        val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
 
         player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -137,7 +141,7 @@ class GalaPlaybackService : MediaLibraryService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val fp = mediaItem?.mediaId ?: return
-                if (fp.startsWith("online:")) return
+                if (fp.startsWith("online:") || fp.startsWith("yt:")) return
                 serviceScope.launch(Dispatchers.IO) {
                     app.repository.recordPlay(fp)
                     app.preferences.setLastPlayedFingerprint(fp)

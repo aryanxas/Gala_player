@@ -12,8 +12,7 @@ import android.os.BatteryManager
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -41,25 +40,31 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -74,6 +79,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,23 +90,108 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import androidx.media3.extractor.ts.TsExtractor
+import com.example.diagnostics.AppDiagnostics
+import com.example.ui.components.GalaMotion
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun buildAllFormatExoPlayer(
+    context: Context,
+    audioContentType: Int,
+    preferExtensionRenderers: Boolean,
+    useWakeLock: Boolean = false,
+    isPrivateVaultStream: Boolean = false,
+    vaultManager: PrivateVaultManager? = null
+): ExoPlayer {
+    val appCtx = context.applicationContext
+    val renderersFactory = DefaultRenderersFactory(appCtx)
+        .setExtensionRendererMode(
+            if (preferExtensionRenderers) {
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            } else {
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            }
+        )
+        .setEnableDecoderFallback(true)
+
+    val extractorsFactory = DefaultExtractorsFactory()
+        .setConstantBitrateSeekingEnabled(true)
+        .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
+        .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 4)
+
+    val dataSourceFactory = if (isPrivateVaultStream && vaultManager != null) {
+        EncryptedVaultDataSource.Factory(vaultManager)
+    } else {
+        DefaultDataSource.Factory(appCtx)
+    }
+    val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+
+    return ExoPlayer.Builder(appCtx, renderersFactory)
+        .setMediaSourceFactory(mediaSourceFactory)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(audioContentType)
+                .build(),
+            true
+        )
+        .setHandleAudioBecomingNoisy(true)
+        .apply {
+            if (useWakeLock) setWakeMode(C.WAKE_MODE_LOCAL)
+        }
+        .build()
+}
+
+private fun languageLabelToBcp47(label: String): String? = when (label.trim().lowercase(Locale.US)) {
+    "english" -> "en"
+    "हिन्दी", "hindi" -> "hi"
+    "japanese" -> "ja"
+    "spanish" -> "es"
+    "korean" -> "ko"
+    else -> null
+}
+
+private fun buildVideoMediaItem(video: LocalVideoItem, includeMimeHint: Boolean): MediaItem {
+    val builder = MediaItem.Builder()
+        .setMediaId(video.stableKey)
+        .setUri(video.contentUri)
+    if (includeMimeHint) {
+        val hint = VideoLibraryRepository.mimeTypeForExtension(video.fileName)
+            .takeIf { it != "video/*" && it.isNotBlank() }
+            ?: video.mimeType.takeIf { it != "video/*" && it.isNotBlank() }
+        if (hint != null) {
+            builder.setMimeType(hint)
+        }
+    }
+    return builder.build()
+}
 
 /**
  * Holds a lightweight background-audio ExoPlayer instance when the user chooses
@@ -111,21 +202,16 @@ object BackgroundVideoAudioHolder {
     var activeVideoTitle: String? = null
         private set
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     fun start(context: Context, video: LocalVideoItem, startPositionMs: Long = 0L) {
         stop()
-        val appCtx = context.applicationContext
-        val player = ExoPlayer.Builder(appCtx)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
-            .build()
-        player.setMediaItem(MediaItem.fromUri(video.contentUri), startPositionMs.coerceAtLeast(0L))
+        val player = buildAllFormatExoPlayer(
+            context = context,
+            audioContentType = C.AUDIO_CONTENT_TYPE_MUSIC,
+            preferExtensionRenderers = false,
+            useWakeLock = true
+        )
+        player.setMediaItem(buildVideoMediaItem(video, includeMimeHint = false), startPositionMs.coerceAtLeast(0L))
         player.prepare()
         player.play()
         bgPlayer = player
@@ -190,32 +276,72 @@ fun VideoPlayerViewerOverlay(
     var clockText by remember { mutableStateOf(currentClock()) }
     var batteryPct by remember { mutableIntStateOf(readBatteryPercent(context)) }
     var handoffToBg by remember { mutableStateOf(false) }
+    var subtitleLines by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    // Format compatibility fallback state
+    var preferExtensionRenderers by remember { mutableStateOf(false) }
+    var triedMimeHint by remember(currentVideo.stableKey) { mutableStateOf(false) }
+    var triedExtensionFallback by remember(currentVideo.stableKey) { mutableStateOf(false) }
+    var playbackError by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
+    var retryToken by remember(currentVideo.stableKey) { mutableIntStateOf(0) }
+    var resumeAfterRebuildMs by remember { mutableStateOf<Long?>(null) }
 
     val isPrivateVaultStream = currentVideo.contentUri.scheme == VaultVideoEntry.VAULT_URI_SCHEME
 
-    val exoPlayer = remember(isPrivateVaultStream, vaultManager) {
-        val builder = ExoPlayer.Builder(context.applicationContext)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)
-        if (isPrivateVaultStream && vaultManager != null) {
-            builder.setMediaSourceFactory(DefaultMediaSourceFactory(EncryptedVaultDataSource.Factory(vaultManager)))
-        }
-        builder.build()
+    // Always-fresh references for Player.Listener and onDispose so skipping never writes stale video positions
+    val latestVideo by rememberUpdatedState(currentVideo)
+    val latestIndex by rememberUpdatedState(currentIndex)
+    val latestPlaylist by rememberUpdatedState(playlist)
+    val latestDurationMs by rememberUpdatedState(durationMs)
+    val latestSettings by rememberUpdatedState(settings)
+    val latestIsVault by rememberUpdatedState(isPrivateVaultStream)
+    val latestHandoffToBg by rememberUpdatedState(handoffToBg)
+    val latestOnClose by rememberUpdatedState(onClose)
+    val latestTriedMimeHint by rememberUpdatedState(triedMimeHint)
+    val latestTriedExtensionFallback by rememberUpdatedState(triedExtensionFallback)
+    val latestPreferExt by rememberUpdatedState(preferExtensionRenderers)
+
+    val exoPlayer = remember(isPrivateVaultStream, vaultManager, preferExtensionRenderers) {
+        buildAllFormatExoPlayer(
+            context = context,
+            audioContentType = C.AUDIO_CONTENT_TYPE_MOVIE,
+            preferExtensionRenderers = preferExtensionRenderers,
+            isPrivateVaultStream = isPrivateVaultStream,
+            vaultManager = vaultManager
+        )
     }
 
-    // Pause background music so video audio never collides
+    // Apply preferred audio & subtitle language settings to ExoPlayer
+    LaunchedEffect(
+        exoPlayer,
+        settings.preferredAudioLanguage,
+        settings.showSubtitles,
+        settings.preferredSubtitleLanguage
+    ) {
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        val audioLang = languageLabelToBcp47(settings.preferredAudioLanguage)
+        if (audioLang != null) {
+            builder.setPreferredAudioLanguage(audioLang)
+        } else {
+            builder.setPreferredAudioLanguages()
+        }
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !settings.showSubtitles)
+        val subLang = languageLabelToBcp47(settings.preferredSubtitleLanguage)
+        if (subLang != null && settings.showSubtitles) {
+            builder.setPreferredTextLanguage(subLang)
+        } else {
+            builder.setPreferredTextLanguages()
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    // Pause background music unambiguously so video audio never collides
     LaunchedEffect(Unit) {
         BackgroundVideoAudioHolder.stop()
         onPauseMusicPlayer()
     }
 
-    // Orientation + keep screen on + brightness restoration
+    // Orientation + keep screen on + brightness + system bars restoration
     DisposableEffect(settings.defaultOrientation, activity) {
         val prevOrientation = activity?.requestedOrientation
         val prevKeep = view.keepScreenOn
@@ -243,21 +369,58 @@ fun VideoPlayerViewerOverlay(
                 lp.screenBrightness = prevBright
                 activity.window.attributes = lp
             }
+            activity?.window?.let { win ->
+                WindowCompat.getInsetsController(win, view).show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    // Immersive fullscreen bars follow controls visibility
+    LaunchedEffect(controlsVisible, activity) {
+        val win = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(win, view)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (controlsVisible) {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // Save outgoing video's progress whenever switching within the playlist
+    DisposableEffect(currentVideo.stableKey, exoPlayer) {
+        val trackedVideo = currentVideo
+        val isVaultTracked = isPrivateVaultStream
+        onDispose {
+            if (resumeAfterRebuildMs == null && !isVaultTracked && playbackError == null) {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.coerceAtLeast(latestDurationMs)
+                if (pos > 0L) {
+                    store.savePosition(trackedVideo.stableKey, pos, dur)
+                }
+            }
         }
     }
 
     // Load current video & apply resume logic (never record recent/positions for encrypted vault videos)
-    LaunchedEffect(currentVideo.stableKey) {
+    LaunchedEffect(currentVideo.stableKey, exoPlayer, retryToken) {
         val isVaultItem = currentVideo.contentUri.scheme == VaultVideoEntry.VAULT_URI_SCHEME
-        if (!isVaultItem) {
+        if (!isVaultItem && retryToken == 0) {
             store.recordRecent(currentVideo.stableKey)
         }
         videoSize = VideoSize.UNKNOWN
+        subtitleLines = emptyList()
         durationMs = currentVideo.durationMs
+        playbackError = null
+        val forcedPos = resumeAfterRebuildMs
+        resumeAfterRebuildMs = null
+
         val savedPos = if (isVaultItem) 0L else store.getPosition(currentVideo.stableKey)
-        val shouldAsk = !isVaultItem && settings.resumeMode == VideoResumeMode.ASK && savedPos > 5_000L &&
+        val shouldAsk = forcedPos == null && retryToken == 0 && !isVaultItem &&
+            settings.resumeMode == VideoResumeMode.ASK && savedPos > 5_000L &&
             (currentVideo.durationMs <= 0L || savedPos < currentVideo.durationMs - 5_000L)
         val startAt = when {
+            forcedPos != null -> forcedPos.coerceAtLeast(0L)
             isVaultItem -> 0L
             shouldAsk -> 0L
             settings.resumeMode == VideoResumeMode.RESUME && savedPos > 3_000L -> savedPos
@@ -265,12 +428,30 @@ fun VideoPlayerViewerOverlay(
         }
         pendingResumePosMs = if (shouldAsk) savedPos else null
 
-        exoPlayer.setMediaItem(MediaItem.fromUri(currentVideo.contentUri), startAt)
+        exoPlayer.setMediaItem(
+            buildVideoMediaItem(currentVideo, includeMimeHint = triedMimeHint),
+            startAt
+        )
         exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = !shouldAsk
         isPlaying = !shouldAsk
+        isBuffering = true
         positionMs = startAt
+    }
+
+    // Bind active TextureView cleanly to whichever ExoPlayer instance is live
+    DisposableEffect(exoPlayer, textureViewRef) {
+        val tv = textureViewRef
+        if (tv != null) {
+            exoPlayer.setVideoTextureView(tv)
+            applyVideoAspectTransform(tv, videoSize, aspectMode)
+        }
+        onDispose {
+            if (tv != null) {
+                runCatching { exoPlayer.clearVideoTextureView(tv) }
+            }
+        }
     }
 
     // Player listener & disposal
@@ -282,15 +463,21 @@ fun VideoPlayerViewerOverlay(
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY && exoPlayer.duration > 0L) {
-                    durationMs = exoPlayer.duration
+                if (state == Player.STATE_READY) {
+                    playbackError = null
+                    if (exoPlayer.duration > 0L) {
+                        durationMs = exoPlayer.duration
+                    }
                 }
                 if (state == Player.STATE_ENDED) {
-                    if (currentVideo.contentUri.scheme != VaultVideoEntry.VAULT_URI_SCHEME) {
-                        store.savePosition(currentVideo.stableKey, 0L, durationMs)
+                    val active = latestVideo
+                    if (active.contentUri.scheme != VaultVideoEntry.VAULT_URI_SCHEME) {
+                        store.savePosition(active.stableKey, 0L, latestDurationMs)
                     }
-                    if (settings.autoplayNext && currentIndex < playlist.lastIndex) {
-                        currentIndex++
+                    if (latestSettings.autoplayNext && latestIndex < latestPlaylist.lastIndex) {
+                        currentIndex = latestIndex + 1
+                    } else if (!latestSettings.autoplayNext) {
+                        latestOnClose()
                     }
                 }
             }
@@ -299,16 +486,55 @@ fun VideoPlayerViewerOverlay(
                 videoSize = size
                 textureViewRef?.let { tv -> applyVideoAspectTransform(tv, size, aspectMode) }
             }
+
+            override fun onCues(cueGroup: CueGroup) {
+                subtitleLines = cueGroup.cues.mapNotNull { it.text?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val active = latestVideo
+                val curPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                AppDiagnostics.warn(
+                    "VideoPlayer",
+                    "Playback error for '${active.fileName}': ${error.errorCodeName} (${error.message})",
+                    code = error.errorCodeName
+                )
+                // Automatic compatibility ladder:
+                // 1) Retry once with explicit container MIME hint if file extension is known
+                if (!latestTriedMimeHint) {
+                    triedMimeHint = true
+                    resumeAfterRebuildMs = curPos
+                    retryToken++
+                    return
+                }
+                // 2) Rebuild ExoPlayer preferring FFmpeg software extension renderers
+                if (!latestTriedExtensionFallback && !latestPreferExt) {
+                    triedExtensionFallback = true
+                    resumeAfterRebuildMs = curPos
+                    preferExtensionRenderers = true
+                    return
+                }
+                // 3) Surface clean recoverable error card (with external player option for non-vault files)
+                isBuffering = false
+                isPlaying = false
+                controlsVisible = true
+                playbackError = buildString {
+                    append("Couldn't decode \"${active.fileName}\"")
+                    append(" (${error.errorCodeName.replace("ERROR_CODE_", "").replace('_', ' ').lowercase(Locale.US)})")
+                }
+            }
         }
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
-            if (!isPrivateVaultStream) {
-                val savePos = exoPlayer.currentPosition
-                val saveDur = exoPlayer.duration.coerceAtLeast(durationMs)
-                store.savePosition(currentVideo.stableKey, savePos, saveDur)
-                if (handoffToBg) {
-                    BackgroundVideoAudioHolder.start(context, currentVideo, savePos)
+            val active = latestVideo
+            val isRebuildForFallback = resumeAfterRebuildMs != null
+            if (!isRebuildForFallback && !latestIsVault) {
+                val savePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val saveDur = exoPlayer.duration.coerceAtLeast(latestDurationMs)
+                store.savePosition(active.stableKey, savePos, saveDur)
+                if (latestHandoffToBg) {
+                    BackgroundVideoAudioHolder.start(context, active, savePos)
                 }
             }
             exoPlayer.release()
@@ -338,8 +564,8 @@ fun VideoPlayerViewerOverlay(
     }
 
     // Auto-hide controls & transient gesture badge
-    LaunchedEffect(controlsVisible, isPlaying, isDraggingSeek, showSpeedMenu) {
-        if (controlsVisible && isPlaying && !isDraggingSeek && !showSpeedMenu) {
+    LaunchedEffect(controlsVisible, isPlaying, isDraggingSeek, showSpeedMenu, playbackError) {
+        if (controlsVisible && isPlaying && !isDraggingSeek && !showSpeedMenu && playbackError == null) {
             delay(3_800L)
             controlsVisible = false
         }
@@ -372,7 +598,6 @@ fun VideoPlayerViewerOverlay(
             factory = { ctx ->
                 TextureView(ctx).apply {
                     textureViewRef = this
-                    exoPlayer.setVideoTextureView(this)
                     addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                         applyVideoAspectTransform(v as TextureView, videoSize, aspectMode)
                     }
@@ -381,7 +606,6 @@ fun VideoPlayerViewerOverlay(
             update = { tv ->
                 if (textureViewRef !== tv) {
                     textureViewRef = tv
-                    exoPlayer.setVideoTextureView(tv)
                 }
                 applyVideoAspectTransform(tv, videoSize, aspectMode)
             },
@@ -392,14 +616,14 @@ fun VideoPlayerViewerOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(isLocked, settings.gestureControl, seekStepMs) {
+                .pointerInput(exoPlayer, isLocked, settings.gestureControl, seekStepMs) {
                     detectTapGestures(
                         onTap = { controlsVisible = !controlsVisible },
                         onDoubleTap = { offset ->
                             if (isLocked) return@detectTapGestures
                             val isLeft = offset.x < size.width / 2f
                             val delta = if (isLeft) -seekStepMs else seekStepMs
-                            val target = (exoPlayer.currentPosition + delta).coerceIn(0L, durationMs.coerceAtLeast(0L))
+                            val target = (exoPlayer.currentPosition + delta).coerceIn(0L, latestDurationMs.coerceAtLeast(0L))
                             exoPlayer.seekTo(target)
                             positionMs = target
                             gestureIsBrightness = false
@@ -409,7 +633,12 @@ fun VideoPlayerViewerOverlay(
                 }
                 .pointerInput(isLocked, settings.gestureControl) {
                     if (!settings.gestureControl) return@pointerInput
-                    detectVerticalDragGestures { change, dragAmount ->
+                    var volAccum = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { volAccum = 0f },
+                        onDragEnd = { volAccum = 0f },
+                        onDragCancel = { volAccum = 0f }
+                    ) { change, dragAmount ->
                         if (isLocked) return@detectVerticalDragGestures
                         val height = size.height.toFloat().coerceAtLeast(1f)
                         val deltaFraction = (-dragAmount / height) * 1.4f
@@ -421,16 +650,18 @@ fun VideoPlayerViewerOverlay(
                             val next = (cur + deltaFraction).coerceIn(0.05f, 1.0f)
                             lp.screenBrightness = next
                             win.attributes = lp
-                            if (settings.rememberBrightness) {
-                                onUpdateSettings(settings.copy(savedBrightness = next))
+                            if (latestSettings.rememberBrightness) {
+                                onUpdateSettings(latestSettings.copy(savedBrightness = next))
                             }
                             gestureIsBrightness = true
                             gestureFeedback = "${(next * 100).toInt()}%"
                         } else if (!onLeft && audioManager != null) {
                             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                             val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                            val step = if (deltaFraction > 0.03f) 1 else if (deltaFraction < -0.03f) -1 else 0
+                            volAccum += deltaFraction * maxVol
+                            val step = volAccum.toInt()
                             if (step != 0) {
+                                volAccum -= step
                                 val nextVol = (curVol + step).coerceIn(0, maxVol)
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
                                 gestureIsBrightness = false
@@ -441,7 +672,31 @@ fun VideoPlayerViewerOverlay(
                 }
         )
 
-        if (isBuffering && pendingResumePosMs == null) {
+        // Embedded Subtitle Overlay (respects showSubtitles setting)
+        if (settings.showSubtitles && subtitleLines.isNotEmpty() && playbackError == null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 24.dp, vertical = if (controlsVisible) 108.dp else 30.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = subtitleLines.joinToString("\n"),
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp
+                    ),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        if (isBuffering && pendingResumePosMs == null && playbackError == null) {
             CircularProgressIndicator(
                 color = Color(0xFF3B82F6),
                 strokeWidth = 3.dp,
@@ -451,11 +706,90 @@ fun VideoPlayerViewerOverlay(
             )
         }
 
+        // Recoverable Format / Codec Error Overlay (with Retry, Next, and External Player fallback)
+        playbackError?.let { errMsg ->
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0xFF141821).copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 28.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Text(
+                        text = "Unable to play video",
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = errMsg,
+                        color = Color.White.copy(alpha = 0.72f),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                playbackError = null
+                                triedMimeHint = false
+                                triedExtensionFallback = false
+                                preferExtensionRenderers = false
+                                retryToken++
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B82F6))
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Retry")
+                        }
+                        if (!isPrivateVaultStream) {
+                            OutlinedButton(
+                                onClick = {
+                                    val launched = VideoLibraryRepository.openInExternalPlayer(context, currentVideo)
+                                    if (!launched) {
+                                        onShowMessage("No external video app found")
+                                    }
+                                },
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                            ) {
+                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("External", color = Color.White)
+                            }
+                        }
+                    }
+                    if (currentIndex < playlist.lastIndex) {
+                        TextButton(onClick = {
+                            playbackError = null
+                            currentIndex++
+                        }) {
+                            Text("Skip to next video", color = Color(0xFF60A5FA))
+                        }
+                    }
+                }
+            }
+        }
+
         // Transient brightness / volume / seek pill
         AnimatedVisibility(
             visible = gestureFeedback != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = GalaMotion.panelFadeEnter(),
+            exit = GalaMotion.panelFadeExit(),
             modifier = Modifier.align(Alignment.Center)
         ) {
             Surface(
@@ -485,8 +819,8 @@ fun VideoPlayerViewerOverlay(
         // Controls Overlay
         AnimatedVisibility(
             visible = controlsVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = GalaMotion.panelFadeEnter(),
+            exit = GalaMotion.panelFadeExit(),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(modifier = Modifier.fillMaxSize()) {

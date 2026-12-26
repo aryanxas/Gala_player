@@ -285,8 +285,34 @@ class VideoPlayerStore(context: Context) {
 
 object VideoLibraryRepository {
     private val videoExtensions = setOf(
-        "mp4", "mkv", "mov", "avi", "webm", "flv", "wmv", "m4v", "3gp", "ts", "mts"
+        "mp4", "mkv", "mov", "avi", "webm", "flv", "f4v", "wmv", "asf",
+        "m4v", "3gp", "3g2", "ts", "mts", "m2ts", "mpg", "mpeg", "vob",
+        "ogv", "rm", "rmvb", "divx", "xvid", "mxf", "dv", "hevc", "h264",
+        "wtv", "dat"
     )
+
+    fun mimeTypeForExtension(fileNameOrPath: String): String {
+        return when (fileNameOrPath.substringAfterLast('.', "").lowercase(Locale.US)) {
+            "mp4", "m4v", "f4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "avi", "divx", "xvid" -> "video/x-msvideo"
+            "flv" -> "video/x-flv"
+            "wmv" -> "video/x-ms-wmv"
+            "asf" -> "video/x-ms-asf"
+            "3gp" -> "video/3gpp"
+            "3g2" -> "video/3gpp2"
+            "ts", "mts", "m2ts" -> "video/mp2t"
+            "mpg", "mpeg", "vob", "dat" -> "video/mpeg"
+            "ogv" -> "video/ogg"
+            "mxf" -> "application/mxf"
+            "m3u8" -> "application/x-mpegURL"
+            "mpd" -> "application/dash+xml"
+            "rm", "rmvb" -> "application/vnd.rn-realmedia"
+            else -> "video/*"
+        }
+    }
 
     // Shared in-memory thumbnail cache (~18 MB budget at ARGB_8888 320x180)
     private val thumbCache = object : LruCache<String, Bitmap>(120) {}
@@ -377,7 +403,8 @@ object VideoLibraryRepository {
                         dateAddedSec = cursor.getLong(dateCol).coerceAtLeast(0L),
                         width = cursor.getInt(wCol).coerceAtLeast(0),
                         height = cursor.getInt(hCol).coerceAtLeast(0),
-                        mimeType = cursor.getString(mimeCol).orEmpty().ifBlank { "video/mp4" },
+                        mimeType = cursor.getString(mimeCol)?.takeIf { it.isNotBlank() }
+                            ?: mimeTypeForExtension(fileName),
                         isHiddenFile = isDotHidden
                     )
                     result[item.stableKey] = item
@@ -446,7 +473,7 @@ object VideoLibraryRepository {
                     dateAddedSec = (child.lastModified() / 1000L).coerceAtLeast(0L),
                     width = 0,
                     height = 0,
-                    mimeType = "video/$ext",
+                    mimeType = mimeTypeForExtension(child.name),
                     isHiddenFile = isHidden
                 )
             }
@@ -541,6 +568,32 @@ object VideoLibraryRepository {
         runCatching {
             context.startActivity(Intent.createChooser(intent, "Share ${folder.name}"))
         }
+    }
+
+    fun openInExternalPlayer(context: Context, video: LocalVideoItem): Boolean {
+        if (video.contentUri.scheme == VaultVideoEntry.VAULT_URI_SCHEME) return false
+        val uri = when {
+            video.contentUri.scheme == "content" -> video.contentUri
+            video.fullPath.isNotBlank() -> runCatching {
+                androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    File(video.fullPath)
+                )
+            }.getOrDefault(video.contentUri)
+            else -> video.contentUri
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, video.mimeType.ifBlank { mimeTypeForExtension(video.fileName) })
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return runCatching {
+            context.startActivity(Intent.createChooser(intent, "Open ${video.fileName}"))
+            true
+        }.getOrDefault(false)
     }
 
     suspend fun deleteVideo(context: Context, video: LocalVideoItem): Boolean = withContext(Dispatchers.IO) {

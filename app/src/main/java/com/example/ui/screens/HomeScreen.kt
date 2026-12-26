@@ -274,7 +274,9 @@ fun HomeScreen(
             ) {
             AnimatedContent(
                 targetState = isOnlineHome,
-                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(180)) },
+                transitionSpec = {
+                    com.example.ui.components.GalaMotion.modeSwitchTransition(toOnline = targetState)
+                },
                 label = "homeOnlineOfflineContent",
                 modifier = Modifier.fillMaxSize()
             ) { showOnline ->

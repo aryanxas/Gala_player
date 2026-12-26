@@ -9,9 +9,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import com.example.ui.components.GalaMotion
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -237,6 +239,15 @@ fun VideoPlayerScreen(
 
     var viewerPlaylist by remember { mutableStateOf<List<LocalVideoItem>?>(null) }
     var viewerStartIndex by remember { mutableStateOf(0) }
+    var lastViewerPlaylist by remember { mutableStateOf<List<LocalVideoItem>?>(null) }
+    var lastViewerStartIndex by remember { mutableStateOf(0) }
+    LaunchedEffect(viewerPlaylist, viewerStartIndex) {
+        val current = viewerPlaylist
+        if (current != null) {
+            lastViewerPlaylist = current
+            lastViewerStartIndex = viewerStartIndex
+        }
+    }
 
     // Encrypted Private Vault state
     var vaultConfigured by remember { mutableStateOf(vaultManager.isConfigured()) }
@@ -255,9 +266,13 @@ fun VideoPlayerScreen(
 
     fun lockAndWipeVault() {
         val wasPlayingVault = viewerPlaylist?.any { it.contentUri.scheme == VaultVideoEntry.VAULT_URI_SCHEME } == true
+        val hadVaultInRetained = lastViewerPlaylist?.any { it.contentUri.scheme == VaultVideoEntry.VAULT_URI_SCHEME } == true
         if (wasPlayingVault) {
             viewerPlaylist = null
             onFullscreenViewerChanged(false)
+        }
+        if (hadVaultInRetained) {
+            lastViewerPlaylist = null
         }
         vaultManager.lockAndWipe()
         vaultEntries = emptyList()
@@ -498,26 +513,40 @@ fun VideoPlayerScreen(
             .take(60)
     }
 
+    fun videosForSubView(target: VideoBrowserSubView): List<LocalVideoItem> = when (target) {
+        is VideoBrowserSubView.FolderDetail -> {
+            val folder = allFoldersRaw.firstOrNull { it.folderPath == target.folderPath }
+            val raw = folder?.videos.orEmpty().filter { it.stableKey !in hiddenVideos }
+            sortVideos(raw)
+        }
+        VideoBrowserSubView.PrivateFolder -> sortVideos(privateVideosList)
+        VideoBrowserSubView.RecentlyAdded -> recentlyAddedList
+        VideoBrowserSubView.AllVideos -> visibleVideosFlat
+        is VideoBrowserSubView.PlaylistDetail -> {
+            val pl = playlists.firstOrNull { it.id == target.playlistId }
+            val map = allScannedVideos.associateBy { it.stableKey }
+            pl?.videoKeys.orEmpty().mapNotNull { map[it] }
+        }
+        else -> emptyList()
+    }
+
     val displayVideosForSubView: List<LocalVideoItem> = remember(
         subView, allFoldersRaw, privateVideosList, recentlyAddedList, visibleVideosFlat,
         playlists, hiddenVideos, privateVideos, settings.sortField, settings.sortAscending, aliases
     ) {
-        when (val sv = subView) {
-            is VideoBrowserSubView.FolderDetail -> {
-                val folder = allFoldersRaw.firstOrNull { it.folderPath == sv.folderPath }
-                val raw = folder?.videos.orEmpty().filter { it.stableKey !in hiddenVideos }
-                sortVideos(raw)
-            }
-            VideoBrowserSubView.PrivateFolder -> sortVideos(privateVideosList)
-            VideoBrowserSubView.RecentlyAdded -> recentlyAddedList
-            VideoBrowserSubView.AllVideos -> visibleVideosFlat
-            is VideoBrowserSubView.PlaylistDetail -> {
-                val pl = playlists.firstOrNull { it.id == sv.playlistId }
-                val map = allScannedVideos.associateBy { it.stableKey }
-                pl?.videoKeys.orEmpty().mapNotNull { map[it] }
-            }
-            else -> emptyList()
-        }
+        videosForSubView(subView)
+    }
+
+    fun subViewDepth(target: VideoBrowserSubView): Int = when (target) {
+        VideoBrowserSubView.Root -> 0
+        VideoBrowserSubView.PrivateFolder,
+        VideoBrowserSubView.RecentlyAdded,
+        VideoBrowserSubView.AllVideos,
+        VideoBrowserSubView.Playlists,
+        VideoBrowserSubView.Settings -> 1
+        is VideoBrowserSubView.FolderDetail,
+        is VideoBrowserSubView.PlaylistDetail,
+        VideoBrowserSubView.HiddenManager -> 2
     }
 
     // Main UI
@@ -526,7 +555,23 @@ fun VideoPlayerScreen(
             .fillMaxSize()
             .background(VideoSurfaceDark)
     ) {
-        when (val sv = subView) {
+        AnimatedContent(
+            targetState = subView,
+            transitionSpec = {
+                GalaMotion.subviewSlideTransition(
+                    forward = subViewDepth(targetState) >= subViewDepth(initialState)
+                )
+            },
+            label = "videoSubViewTransition",
+            modifier = Modifier.fillMaxSize()
+        ) { sv ->
+            val displayVideosForSubView = remember(
+                sv, allFoldersRaw, privateVideosList, recentlyAddedList, visibleVideosFlat,
+                playlists, hiddenVideos, privateVideos, settings.sortField, settings.sortAscending, aliases
+            ) {
+                videosForSubView(sv)
+            }
+        when (sv) {
             VideoBrowserSubView.Settings -> {
                 VideoPlayerSettingsView(
                     settings = settings,
@@ -1191,6 +1236,7 @@ fun VideoPlayerScreen(
                 }
             }
         }
+        }
 
         // Floating play button (if enabled, videos exist, and NOT inside Private Folder)
         val hasLibraryVideos = visibleVideosFlat.isNotEmpty()
@@ -1228,13 +1274,13 @@ fun VideoPlayerScreen(
         // Fullscreen Built-in Video Player Viewer
         AnimatedVisibility(
             visible = viewerPlaylist != null,
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = GalaMotion.viewerFadeEnter(),
+            exit = GalaMotion.viewerFadeExit()
         ) {
-            viewerPlaylist?.let { pl ->
+            (viewerPlaylist ?: lastViewerPlaylist)?.let { pl ->
                 VideoPlayerViewerOverlay(
                     playlist = pl,
-                    initialIndex = viewerStartIndex,
+                    initialIndex = if (viewerPlaylist != null) viewerStartIndex else lastViewerStartIndex,
                     settings = settings,
                     store = store,
                     onUpdateSettings = ::updateSettings,

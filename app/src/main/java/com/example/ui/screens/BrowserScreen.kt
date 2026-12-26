@@ -298,7 +298,11 @@ fun BrowserScreen(
         val topBarMatchedTint = navBaseTint
         Column(modifier = Modifier.fillMaxSize()) {
             // Attached Full-Width Rectangular Frosted Glass Top Bar (flush to top/left/right; sits above WebView -> zero overlap)
-            AnimatedVisibility(visible = !isFullscreen && !toolbarCollapsed) {
+            AnimatedVisibility(
+                visible = !isFullscreen && !toolbarCollapsed,
+                enter = com.example.ui.components.GalaMotion.sectionExpandEnter(),
+                exit = com.example.ui.components.GalaMotion.sectionShrinkExit()
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -755,8 +759,8 @@ fun BrowserScreen(
         // Floating auto-scroll bar when active
         AnimatedVisibility(
             visible = autoScrollEnabled && activeTab.url.isNotBlank(),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = com.example.ui.components.GalaMotion.panelFadeEnter(),
+            exit = com.example.ui.components.GalaMotion.panelFadeExit(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = if (!showOnlineBubbleControls && (currentTrack != null || activeOnlineStream != null)) 78.dp else 26.dp)
@@ -789,8 +793,8 @@ fun BrowserScreen(
         // Floating screen dimmer slider card
         AnimatedVisibility(
             visible = showDimmerOverlay,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = com.example.ui.components.GalaMotion.panelFadeEnter(),
+            exit = com.example.ui.components.GalaMotion.panelFadeExit(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 92.dp)

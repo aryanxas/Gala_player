@@ -116,7 +116,7 @@ fun PlaylistsScreen(
     AnimatedContent(
         targetState = openedPlaylist != null,
         transitionSpec = {
-            GalaMotion.directionalTabTransition(forward = targetState)
+            GalaMotion.subviewSlideTransition(forward = targetState)
         },
         label = "playlistsNav",
         modifier = modifier

@@ -217,7 +217,9 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         allTracks,
         preferences.map { it.lastPlayedFingerprint }.distinctUntilChanged()
     ) { currentFp, tracks, lastFp ->
-        if (currentFp != null && currentFp.startsWith("online:")) return@combine null
+        if (currentFp != null && (currentFp.startsWith("online:") || currentFp.startsWith("yt:"))) {
+            return@combine null
+        }
         val fp = currentFp ?: lastFp
         tracks.firstOrNull { it.fingerprint == fp } ?: tracks.firstOrNull()
     }
@@ -287,7 +289,7 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         // Sync dynamic artwork + Palette off the main thread for BOTH local tracks and online thumbnails
         viewModelScope.launch {
             var lastKey: String? = null
-            val imageLoader = ImageLoader(app)
+            val imageLoader = coil.Coil.imageLoader(app)
             combine(currentTrack, customTrackArtPaths, activeOnlineStream) { track, customArts, onlineStream ->
                 Triple(track, track?.let { customArts[it.fingerprint] }, onlineStream)
             }.collectLatest { (track, customArtPath, onlineStream) ->
@@ -784,6 +786,8 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     fun updateExternalDuration(durationMs: Long) {
         playerClient.updateExternalDuration(durationMs)
     }
+
+    fun pausePlayback() = playerClient.pausePlayback()
 
     fun togglePlayPause() {
         if (activeOnlineStream.value != null) {

@@ -448,7 +448,7 @@ fun NowPlayingOverlay(
                 }
                 Crossfade(
                     targetState = backdropTarget,
-                    animationSpec = tween(durationMillis = 420),
+                    animationSpec = tween(durationMillis = 420, easing = GalaMotion.StandardCubic),
                     label = "npBlurredBackdrop",
                     modifier = Modifier
                         .fillMaxSize()
@@ -594,7 +594,10 @@ fun NowPlayingOverlay(
                         val segWidth = maxWidth / topTabs.size
                         val indicatorOffset by animateDpAsState(
                             targetValue = segWidth * selectedTopIdx,
-                            animationSpec = GalaMotion.dpSpring(),
+                            animationSpec = GalaMotion.cubicDpSpec(
+                                durationMs = GalaMotion.INDICATOR_MS,
+                                easing = GalaMotion.FluidEase
+                            ),
                             label = "npTopTabOffset"
                         )
                         if (activeTab != NowPlayingTab.QUEUE) {
@@ -612,7 +615,7 @@ fun NowPlayingOverlay(
                                 val selected = activeTab == tab
                                 val pillText by animateColorAsState(
                                     if (selected) Color(0xFF060609) else Color.White,
-                                    animationSpec = tween(200),
+                                    animationSpec = tween(200, easing = GalaMotion.StandardCubic),
                                     label = "topTabText"
                                 )
                                 Box(
@@ -756,7 +759,7 @@ fun NowPlayingOverlay(
 
                                 Crossfade(
                                     targetState = track,
-                                    animationSpec = tween(300),
+                                    animationSpec = tween(300, easing = GalaMotion.StandardCubic),
                                     label = "discArtwork",
                                     modifier = Modifier
                                         .fillMaxSize(if (visualizerStyle == VisualizerStyle.HALO) 0.68f else 0.80f)
@@ -1192,7 +1195,7 @@ fun NowPlayingOverlay(
                                 videoAudioTogglePill()
                                 Crossfade(
                                     targetState = visualizerStyle,
-                                    animationSpec = tween(300),
+                                    animationSpec = tween(300, easing = GalaMotion.StandardCubic),
                                     label = "studioPresetCrossfade",
                                     modifier = Modifier
                                         .weight(1f)
@@ -1791,14 +1794,8 @@ fun NowPlayingOverlay(
 
         AnimatedVisibility(
             visible = isMixDrawerExpanded,
-            enter = slideInVertically(
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
-                initialOffsetY = { it }
-            ) + fadeIn(tween(180)),
-            exit = slideOutVertically(
-                animationSpec = spring(dampingRatio = 0.90f, stiffness = Spring.StiffnessMedium),
-                targetOffsetY = { it }
-            ) + fadeOut(tween(160)),
+            enter = GalaMotion.sheetExpandEnter(),
+            exit = GalaMotion.sheetExpandExit(),
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(30f)

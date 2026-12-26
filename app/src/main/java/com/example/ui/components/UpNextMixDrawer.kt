@@ -589,8 +589,8 @@ fun FullQueueOverlay(
         // Optional inline Quick Search-to-Queue bar (opened from 3-dot overflow menu)
         AnimatedVisibility(
             visible = showQuickSearch && queueSource == QueueSource.YT,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
+            enter = GalaMotion.sectionExpandEnter(),
+            exit = GalaMotion.sectionShrinkExit()
         ) {
             QuickSearchToQueueBar(
                 state = ytState,

@@ -77,6 +77,7 @@ import com.example.online.OnlineViewModel
 import com.example.online.ResolvedAudioStream
 import com.example.online.SoundCloudChartKind
 import com.example.online.SoundCloudGenre
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -96,6 +97,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import com.example.ui.components.GalaMotion
 import com.example.ui.components.NoMediaLoopVideo
 import com.example.ui.components.QuickPlayFlowCarousel
 import com.example.ui.components.QuickPlayItem
@@ -106,6 +108,12 @@ import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.withGlassShadow
 import kotlin.math.absoluteValue
+
+private enum class OnlineHomeRoute(val depth: Int) {
+    FEED(0),
+    SEARCH(1),
+    PLAYLIST(2)
+}
 
 internal fun isActiveOnlineTrack(
     track: OnlineTrack,
@@ -159,68 +167,86 @@ fun OnlineHomeContent(
         return
     }
 
-    // Playlist drill-in view when tapping any playlist card or search playlist row
-    val activePlaylist = uiState.selectedPlaylist
-    if (activePlaylist != null) {
-        OnlinePlaylistDetailView(
-            playlist = activePlaylist,
-            tracks = uiState.playlistTracks,
-            isLoading = uiState.isLoadingPlaylist,
-            activeStreamTitle = activeStreamTitle,
-            activeStreamPageUrl = activeStreamPageUrl,
-            isStreamPlaying = isStreamPlaying,
-            resolvingPageUrl = uiState.resolvingPageUrl,
-            likedUrls = uiState.likedUrls,
-            onBack = {
-                feedback?.buttonTap()
-                onlineViewModel.closePlaylist()
-            },
-            onPlayAll = {
-                feedback?.buttonTap()
-                uiState.playlistTracks.firstOrNull()?.let { first ->
-                    onlineViewModel.setQueueAndPlay(uiState.playlistTracks, first, onPlayResolvedStream)
-                }
-            },
-            onPlayTrack = { track ->
-                feedback?.buttonTap()
-                if (isActiveOnlineTrack(track, activeStreamPageUrl, activeStreamTitle)) {
-                    onOpenNowPlaying()
-                } else {
-                    onlineViewModel.setQueueAndPlay(uiState.playlistTracks, track, onPlayResolvedStream)
-                }
-            },
-            onToggleLike = { track ->
-                feedback?.buttonTap()
-                onlineViewModel.toggleLike(track)
-            },
-            onAddToUpNext = { track ->
-                feedback?.buttonTap()
-                onAddToUpNext(track)
-            },
-            topBarContentPadding = topBarContentPadding,
-            bottomContentPadding = bottomContentPadding,
-            modifier = modifier
-        )
-        return
+    var lastActivePlaylist by remember { mutableStateOf<OnlinePlaylist?>(null) }
+    LaunchedEffect(uiState.selectedPlaylist) {
+        uiState.selectedPlaylist?.let { lastActivePlaylist = it }
+    }
+    val currentOnlineRoute = when {
+        uiState.selectedPlaylist != null -> OnlineHomeRoute.PLAYLIST
+        isSearchOpen || uiState.query.isNotBlank() -> OnlineHomeRoute.SEARCH
+        else -> OnlineHomeRoute.FEED
     }
 
-    // ===== SLEEK FULL SEARCH EXPERIENCE (Screenshots 3 & 4) =====
-    if (isSearchOpen || uiState.query.isNotBlank()) {
-        OnlineSearchContent(
-            onlineViewModel = onlineViewModel,
-            activeStreamTitle = activeStreamTitle,
-            activeStreamPageUrl = activeStreamPageUrl,
-            isStreamPlaying = isStreamPlaying,
-            onPlayResolvedStream = onPlayResolvedStream,
-            onAddToUpNext = onAddToUpNext,
-            onOpenNowPlaying = onOpenNowPlaying,
-            topBarContentPadding = topBarContentPadding,
-            bottomContentPadding = bottomContentPadding,
-            modifier = modifier
-        )
-        return
-    }
+    AnimatedContent(
+        targetState = currentOnlineRoute,
+        transitionSpec = {
+            GalaMotion.subviewSlideTransition(forward = targetState.depth >= initialState.depth)
+        },
+        label = "onlineHomeRouteTransition",
+        modifier = Modifier.fillMaxSize()
+    ) { route ->
+        when (route) {
+            OnlineHomeRoute.PLAYLIST -> {
+                val activePlaylist = uiState.selectedPlaylist ?: lastActivePlaylist
+                if (activePlaylist != null) {
+                    OnlinePlaylistDetailView(
+                        playlist = activePlaylist,
+                        tracks = uiState.playlistTracks,
+                        isLoading = uiState.isLoadingPlaylist,
+                        activeStreamTitle = activeStreamTitle,
+                        activeStreamPageUrl = activeStreamPageUrl,
+                        isStreamPlaying = isStreamPlaying,
+                        resolvingPageUrl = uiState.resolvingPageUrl,
+                        likedUrls = uiState.likedUrls,
+                        onBack = {
+                            feedback?.buttonTap()
+                            onlineViewModel.closePlaylist()
+                        },
+                        onPlayAll = {
+                            feedback?.buttonTap()
+                            uiState.playlistTracks.firstOrNull()?.let { first ->
+                                onlineViewModel.setQueueAndPlay(uiState.playlistTracks, first, onPlayResolvedStream)
+                            }
+                        },
+                        onPlayTrack = { track ->
+                            feedback?.buttonTap()
+                            if (isActiveOnlineTrack(track, activeStreamPageUrl, activeStreamTitle)) {
+                                onOpenNowPlaying()
+                            } else {
+                                onlineViewModel.setQueueAndPlay(uiState.playlistTracks, track, onPlayResolvedStream)
+                            }
+                        },
+                        onToggleLike = { track ->
+                            feedback?.buttonTap()
+                            onlineViewModel.toggleLike(track)
+                        },
+                        onAddToUpNext = { track ->
+                            feedback?.buttonTap()
+                            onAddToUpNext(track)
+                        },
+                        topBarContentPadding = topBarContentPadding,
+                        bottomContentPadding = bottomContentPadding,
+                        modifier = modifier
+                    )
+                }
+            }
 
+            OnlineHomeRoute.SEARCH -> {
+                OnlineSearchContent(
+                    onlineViewModel = onlineViewModel,
+                    activeStreamTitle = activeStreamTitle,
+                    activeStreamPageUrl = activeStreamPageUrl,
+                    isStreamPlaying = isStreamPlaying,
+                    onPlayResolvedStream = onPlayResolvedStream,
+                    onAddToUpNext = onAddToUpNext,
+                    onOpenNowPlaying = onOpenNowPlaying,
+                    topBarContentPadding = topBarContentPadding,
+                    bottomContentPadding = bottomContentPadding,
+                    modifier = modifier
+                )
+            }
+
+            OnlineHomeRoute.FEED -> {
     // ===== REDESIGNED STUDIO FLOW SOUNDCLOUD HOME FEED =====
     val quickPlayPool = remember(
         uiState.quickPlayTracks,
@@ -776,8 +802,8 @@ fun OnlineHomeContent(
 
                     AnimatedVisibility(
                         visible = isDiscoveryDrawerExpanded,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
+                        enter = GalaMotion.sectionExpandEnter(),
+                        exit = GalaMotion.sectionShrinkExit()
                     ) {
                         Column(
                             modifier = Modifier
@@ -1347,6 +1373,9 @@ fun OnlineHomeContent(
         }
     }
         } // end VinylPullToRefreshContainer
+    }
+            }
+        }
     }
 }
 
