@@ -1133,8 +1133,8 @@ private fun OnlineSearchContent(
                 item(key = "empty_search_hint") {
                     OnlineStateCard(
                         icon = Icons.Rounded.Public,
-                        title = "Search SoundCloud",
-                        body = "Find songs, artists, mixes, or paste any SoundCloud link.",
+                        title = "Search YouTube Music",
+                        body = "Find songs, artists, albums, or paste a YouTube Music link.",
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp)
                     )
                 }
@@ -1513,7 +1513,7 @@ fun OnlineScreen(
                     color = atm.textPrimary
                 )
                 Text(
-                    text = "SoundCloud charts & mixes",
+                    text = "YouTube Music charts & mixes",
                     style = MaterialTheme.typography.labelSmall,
                     color = atm.textTertiary
                 )
@@ -1545,7 +1545,7 @@ fun OnlineScreen(
                 OnlineStateCard(
                     icon = Icons.Rounded.CloudOff,
                     title = "Offline Mode is active",
-                    body = "Switch to Online to explore SoundCloud Top 50 charts, trending tracks, and personalized mixes."
+                    body = "Switch to Online to explore YouTube Music trending songs and personalized mixes."
                 )
                 val glassTokens = LocalGlassTokens.current
                 Button(

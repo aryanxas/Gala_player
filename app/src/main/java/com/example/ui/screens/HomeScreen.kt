@@ -676,7 +676,7 @@ fun HomeScreen(
                     if (searchActive) {
                         SleekSearchTopBar(
                             query = activeQuery,
-                            placeholder = if (isOnlineHome) "Type to search SoundCloud" else "Type to search songs",
+                            placeholder = if (isOnlineHome) "Type to search YT Music" else "Type to search songs",
                             onQueryChange = { q ->
                                 if (isOnlineHome) onlineViewModel?.onQueryChange(q) else onSearchChange(q)
                             },
@@ -781,7 +781,7 @@ fun HomeScreen(
                                         )
                                         if (!isCompactViewport) {
                                             val subtitle = if (isOnlineHome) {
-                                                "YT Music · SC"
+                                                "YT Music"
                                             } else if (tracks.isNotEmpty()) {
                                                 "${tracks.size} tracks · $analyzedCount BPM"
                                             } else ""

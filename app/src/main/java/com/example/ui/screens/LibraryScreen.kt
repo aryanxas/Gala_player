@@ -738,7 +738,7 @@ fun LibraryScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Text(
-                                            text = "Searching SoundCloud for \"${searchQuery.trim()}\"…",
+                                            text = "Searching YouTube Music for \"${searchQuery.trim()}\"…",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = atm.textSecondary,
                                             maxLines = 1,
@@ -749,7 +749,7 @@ fun LibraryScreen(
                             } else if (onlineSearchResults.isNotEmpty()) {
                                 item(key = "lib_online_search_hdr") {
                                     Text(
-                                        text = "SoundCloud results · ${onlineSearchResults.size}",
+                                        text = "YouTube Music results · ${onlineSearchResults.size}",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = atm.primary,

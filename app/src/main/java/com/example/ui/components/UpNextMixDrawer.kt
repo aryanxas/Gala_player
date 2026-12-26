@@ -49,10 +49,20 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import com.example.model.RepeatModeState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -118,11 +128,22 @@ fun UpNextMixDrawer(
     onQuickSearchQueryChange: (String) -> Unit,
     onQuickSearchSubmit: () -> Unit,
     onAddFromQuickSearch: (OnlineTrack) -> Unit,
+    currentTitle: String = "",
+    currentArtist: String = "",
+    currentArtUrl: String = "",
+    currentDurationMs: Long = 0L,
+    isShuffleEnabled: Boolean = false,
+    repeatMode: RepeatModeState = RepeatModeState.OFF,
+    onToggleShuffle: () -> Unit = {},
+    onCycleRepeat: () -> Unit = {},
+    onPlayPause: () -> Unit = {},
+    onSkipNext: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val glassTokens = LocalGlassTokens.current
     var showQuickSearch by remember { mutableStateOf(false) }
+    var showHeaderMenu by remember { mutableStateOf(false) }
 
     val smoothTint by animateColorAsState(
         targetValue = tintColor,
@@ -203,47 +224,131 @@ fun UpNextMixDrawer(
                     .clip(RoundedCornerShape(2.dp))
                     .background(Color.White.copy(alpha = 0.28f))
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .padding(start = 18.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = state.mixTitle,
-                    style = MaterialTheme.typography.titleMedium.withGlassShadow(glassTokens).copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.5.sp
-                    ),
-                    color = glassTokens.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (isExpanded) {
+            if (!isExpanded) {
+                // Collapsed bottom queue bar: flat, minimal, clean empty middle
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .padding(start = 18.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = state.mixTitle,
+                        style = MaterialTheme.typography.titleMedium.withGlassShadow(glassTokens).copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        ),
+                        color = glassTokens.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                     IconButton(
-                        onClick = { showQuickSearch = !showQuickSearch },
-                        modifier = Modifier.testTag("up_next_search_toggle")
+                        onClick = onToggleExpanded,
+                        modifier = Modifier.testTag("up_next_drawer_toggle")
                     ) {
                         Icon(
-                            imageVector = if (showQuickSearch) Icons.Rounded.Close else Icons.Rounded.Search,
-                            contentDescription = if (showQuickSearch) "Close search" else "Search SoundCloud to add",
+                            imageVector = Icons.Rounded.QueueMusic,
+                            contentDescription = "Expand queue",
                             tint = Color.White.copy(alpha = 0.88f),
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
-                IconButton(
-                    onClick = onToggleExpanded,
-                    modifier = Modifier.testTag("up_next_drawer_toggle")
+            } else {
+                // Compact Queue header row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.QueueMusic,
-                        contentDescription = if (isExpanded) "Collapse queue" else "Expand queue",
-                        tint = if (isExpanded) Color.White else Color.White.copy(alpha = 0.88f),
-                        modifier = Modifier.size(23.dp)
-                    )
+                    IconButton(
+                        onClick = { onSetExpanded(false) },
+                        modifier = Modifier.testTag("up_next_drawer_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Collapse queue",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Queue",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            ),
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Playing from ${state.mixTitle} • ${state.tracks.size} tracks",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.68f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onToggleShuffle,
+                        modifier = Modifier.testTag("queue_shuffle_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = "Toggle shuffle",
+                            tint = if (isShuffleEnabled) smoothTint else Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onCycleRepeat,
+                        modifier = Modifier.testTag("queue_repeat_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (repeatMode == RepeatModeState.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            contentDescription = "Cycle repeat",
+                            tint = if (repeatMode != RepeatModeState.OFF) smoothTint else Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showHeaderMenu = true },
+                            modifier = Modifier.testTag("queue_overflow_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Queue options",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showHeaderMenu,
+                            onDismissRequest = { showHeaderMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (showQuickSearch) "Hide search" else "Add from YouTube Music") },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    showQuickSearch = !showQuickSearch
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Refresh queue") },
+                                leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                onClick = {
+                                    showHeaderMenu = false
+                                    onRetry()
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -337,7 +442,7 @@ fun UpNextMixDrawer(
                                         Box(contentAlignment = Alignment.CenterStart) {
                                             if (state.quickSearchQuery.isEmpty()) {
                                                 Text(
-                                                    text = "Search SoundCloud to add to queue…",
+                                                    text = "Search YouTube Music to add to queue…",
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = Color.White.copy(alpha = 0.55f),
                                                     maxLines = 1
@@ -482,7 +587,7 @@ fun UpNextMixDrawer(
                                     modifier = Modifier.size(30.dp)
                                 )
                                 Text(
-                                    text = "Offline Mode active — turn it off for SoundCloud suggestions",
+                                    text = "Offline Mode active — turn it off for YouTube Music queue",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.72f)
                                 )
@@ -507,7 +612,7 @@ fun UpNextMixDrawer(
                                     modifier = Modifier.size(26.dp)
                                 )
                                 Text(
-                                    text = "Building SoundCloud queue…",
+                                    text = "Building YouTube Music queue…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.78f)
                                 )
@@ -540,7 +645,7 @@ fun UpNextMixDrawer(
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier.height(44.dp)
                                 ) {
-                                    Text("Fetch SoundCloud Mix", style = MaterialTheme.typography.labelLarge)
+                                    Text("Fetch YT Music Mix", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -553,6 +658,101 @@ fun UpNextMixDrawer(
                                 .weight(1f),
                             contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
+                            if (currentTitle.isNotBlank()) {
+                                item(key = "queue_now_playing_hdr") {
+                                    Text(
+                                        text = "NOW PLAYING",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.9.sp
+                                        ),
+                                        color = Color.White.copy(alpha = 0.56f),
+                                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 4.dp)
+                                    )
+                                }
+                                item(key = "queue_now_playing_row") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 18.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(46.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color.White.copy(alpha = 0.08f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (currentArtUrl.isNotBlank()) {
+                                                SubcomposeAsyncImage(
+                                                    model = currentArtUrl,
+                                                    contentDescription = currentTitle,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Icons.Rounded.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = Color.White.copy(alpha = 0.65f),
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = currentTitle,
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.5.sp
+                                                ),
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = listOfNotNull(
+                                                    currentArtist.takeIf { it.isNotBlank() },
+                                                    "YT Music"
+                                                ).joinToString(" • "),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                color = Color.White.copy(alpha = 0.64f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.Rounded.GraphicEq,
+                                            contentDescription = "Playing",
+                                            tint = smoothTint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        if (currentDurationMs > 0L) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = TrackUtils.formatDuration(currentDurationMs),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White.copy(alpha = 0.65f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            item(key = "queue_up_next_hdr") {
+                                Text(
+                                    text = "UP NEXT • ${state.tracks.size} SONGS",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.9.sp
+                                    ),
+                                    color = Color.White.copy(alpha = 0.56f),
+                                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 4.dp)
+                                )
+                            }
+
                             itemsIndexed(
                                 items = state.tracks,
                                 key = { _, track -> track.pageUrl }
@@ -612,6 +812,59 @@ fun UpNextMixDrawer(
                                 }
                             }
                         }
+
+                        // Sticky flat mini-player footer
+                        if (currentTitle.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(Color.White.copy(alpha = 0.10f))
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .padding(start = 18.dp, end = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = listOfNotNull(
+                                        currentTitle,
+                                        currentArtist.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • "),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = onPlayPause,
+                                    modifier = Modifier.testTag("queue_footer_play_pause")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaybackPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isPlaybackPlaying) "Pause" else "Play",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onSkipNext,
+                                    modifier = Modifier.testTag("queue_footer_next")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SkipNext,
+                                        contentDescription = "Next track",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -647,8 +900,8 @@ private fun UpNextTrackRow(
     ) {
         Box(
             modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(7.dp))
+                .size(46.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .background(Color.White.copy(alpha = 0.08f)),
             contentAlignment = Alignment.Center
         ) {
@@ -715,16 +968,21 @@ private fun UpNextTrackRow(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(1.dp))
-            val meta = buildList {
-                if (track.artist.isNotBlank()) add(track.artist)
-                if (track.durationSeconds > 0L) add(TrackUtils.formatDuration(track.durationSeconds * 1000L))
-            }.joinToString(" • ")
             Text(
-                text = meta,
+                text = track.artist.ifBlank { "YT Music" },
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                color = Color.White.copy(alpha = 0.68f),
+                color = Color.White.copy(alpha = 0.62f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (track.durationSeconds > 0L) {
+            Text(
+                text = TrackUtils.formatDuration(track.durationSeconds * 1000L),
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.60f),
+                modifier = Modifier.padding(end = 2.dp)
             )
         }
 

@@ -37,7 +37,7 @@ data class ResolvedAudioStream(
     val bitrateKbps: Int,
     val formatName: String,
     val mimeType: String,
-    val providerLabel: String = "SoundCloud",
+    val providerLabel: String = "YT Music",
     val isFallback: Boolean = false,
     val sourcePageUrl: String = "",
     val viewCount: Long = -1L,

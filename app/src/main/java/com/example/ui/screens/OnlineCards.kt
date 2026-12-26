@@ -87,7 +87,7 @@ fun OnlineSourceBadge(
         modifier = modifier
     ) {
         Text(
-            text = if (service == OnlineService.SOUNDCLOUD) "SC" else service.label.take(2).uppercase(),
+            text = "YT",
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.ExtraBold,
@@ -321,7 +321,7 @@ fun OnlineFeaturedReleaseCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         val meta = buildList {
-                            add(track.artist.ifBlank { "SoundCloud" })
+                            add(track.artist.ifBlank { "YT Music" })
                             val plays = formatPlayCount(track.viewCount)
                             if (plays.isNotBlank()) add(plays)
                         }.joinToString(" · ")
@@ -671,7 +671,7 @@ fun OnlineSquareTrackCard(
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = track.artist.ifBlank { "SoundCloud" },
+            text = track.artist.ifBlank { "YT Music" },
             style = MaterialTheme.typography.labelSmall,
             color = atm.textSecondary,
             maxLines = 1,
@@ -927,7 +927,7 @@ fun OnlineTrackRow(
             }.joinToString(" · ")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = if (showSongPrefix) "Song · ${track.artist.ifBlank { "SoundCloud" }}" else track.artist.ifBlank { "SoundCloud" },
+                    text = if (showSongPrefix) "Song · ${track.artist.ifBlank { "YT Music" }}" else track.artist.ifBlank { "YT Music" },
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp).withGlassShadow(glassTokens),
                     color = glassTokens.textSecondary,
                     maxLines = 1,
@@ -1054,7 +1054,7 @@ fun OnlineTrendingCleanRow(
     var showMenu by remember { mutableStateOf(false) }
     val plays = formatPlayCount(track.viewCount)
     val subtitle = buildList {
-        add(track.artist.ifBlank { "SoundCloud" })
+        add(track.artist.ifBlank { "YT Music" })
         if (plays.isNotBlank()) add(plays)
     }.joinToString(" · ")
 

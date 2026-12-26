@@ -139,6 +139,25 @@ fun UchihaEyeVisualizer(
     onTapMorphOrPlay: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    if (style == VisualizerStyle.SHARINGAN) {
+        val bandsList = remember(frame) { frame.bands64.toList() }
+        val speedMul = spinIntensity.speedMul.coerceIn(0.6f, 1.8f)
+        SharinganVisualizer(
+            amplitude = (frame.rmsEnergy * settings.sensitivity).coerceIn(0f, 1f),
+            bassBeat = (max(frame.bassEnergy, frame.beatPulse) * settings.sensitivity).coerceIn(0f, 1f),
+            fftBands = bandsList,
+            isPlaying = isPlaying,
+            modifier = modifier,
+            idleTomoeSpeed = 20f * speedMul,
+            maxTomoeSpeed = 280f * speedMul,
+            idleParticleSpeed = 0.45f * speedMul,
+            maxParticleSpeed = 3.6f * speedMul,
+            tomoeDecayRate = 1.8f,
+            particleDecayRate = 2.2f
+        )
+        return
+    }
+
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val config = LocalConfiguration.current
@@ -203,7 +222,7 @@ fun UchihaEyeVisualizer(
                 lastNs = ns
                 elapsedSec += dt
 
-                // BPM-sync fallback when real PCM/FFT isn't active (e.g., SoundCloud cross-origin streams)
+                // BPM-sync fallback when real PCM/FFT isn't active (e.g., cross-origin streams)
                 val beatPhase = (elapsedSec * beatsPerSec) % 1f
                 val synthBeat = if (isPlaying) {
                     val sharp = (1f - beatPhase * 2.4f).coerceIn(0f, 1f)

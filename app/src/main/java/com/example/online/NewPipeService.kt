@@ -1344,103 +1344,77 @@ object NewPipeService {
      * When [forceAudioFallback] is true (Audio mode toggle or embed error recovery), skips straight
      * to a matching playable SoundCloud audio stream.
      */
+    /**
+     * Resolves a YouTube / YouTube Music track directly via the official YouTube IFrame Player
+     * (`isYouTubeIframe = true`), or attempts a direct YouTube audio stream via NewPipeExtractor
+     * when [forceAudioFallback] is requested (Audio mode). SoundCloud is completely removed.
+     */
     suspend fun resolveWithSoundCloudFallback(
         track: OnlineTrack,
         context: Context? = null,
         forceAudioFallback: Boolean = false
     ): OnlineResult<ResolvedAudioStream> {
-        val direct: OnlineResult<ResolvedAudioStream> = if (isYouTubeUrl(track.pageUrl)) {
-            if (!forceAudioFallback) {
-                val videoId = SnapWcMp4Extractor.extractYouTubeVideoId(track.pageUrl)
-                if (!videoId.isNullOrBlank()) {
-                    return OnlineResult.Success(
-                        ResolvedAudioStream(
-                            title = track.title,
-                            artist = track.artist,
-                            durationSeconds = track.durationSeconds,
-                            thumbnailUrl = track.thumbnailUrl,
-                            streamUrl = "yt-iframe://$videoId",
-                            bitrateKbps = 0,
-                            formatName = "YT IFrame",
-                            mimeType = "text/html",
-                            providerLabel = "YT Music",
-                            isFallback = false,
-                            sourcePageUrl = track.pageUrl,
-                            viewCount = track.viewCount,
-                            genre = track.genre,
-                            hasVideo = true,
-                            isYouTubeIframe = true,
-                            youtubeVideoId = videoId
-                        )
-                    )
+        if (!NewPipeConfig.ONLINE_ENABLED) return OnlineResult.Disabled()
+        val videoId = SnapWcMp4Extractor.extractYouTubeVideoId(track.pageUrl)
+        if (!videoId.isNullOrBlank()) {
+            if (forceAudioFallback) {
+                // Attempt direct YouTube audio-only stream via NewPipeExtractor (no SoundCloud)
+                val ytAudio = runCatching {
+                    withContext(Dispatchers.IO) {
+                        ensureInitialized()
+                        val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                        extractor.fetchPage()
+                        val bestAudio = extractor.audioStreams
+                            .filter { !it.content.isNullOrBlank() }
+                            .maxByOrNull { it.averageBitrate }
+                        bestAudio?.let { stream ->
+                            ResolvedAudioStream(
+                                title = track.title.ifBlank { extractor.name.orEmpty() },
+                                artist = track.artist.ifBlank { extractor.uploaderName.orEmpty() },
+                                durationSeconds = if (extractor.length > 0L) extractor.length else track.durationSeconds,
+                                thumbnailUrl = track.thumbnailUrl.ifBlank { extractor.thumbnails.lastOrNull()?.url.orEmpty() },
+                                streamUrl = stream.content,
+                                bitrateKbps = stream.averageBitrate.coerceAtLeast(0),
+                                formatName = "M4A",
+                                mimeType = stream.format?.mimeType ?: "audio/mp4",
+                                providerLabel = "YT Music",
+                                isFallback = false,
+                                sourcePageUrl = track.pageUrl,
+                                viewCount = track.viewCount,
+                                genre = track.genre,
+                                hasVideo = false,
+                                isYouTubeIframe = false,
+                                youtubeVideoId = videoId
+                            )
+                        }
+                    }
+                }.getOrNull()
+                if (ytAudio != null) {
+                    return OnlineResult.Success(ytAudio)
                 }
             }
-            // Fallback when Audio mode is selected, videoId is invalid, or embed playback errors
-            OnlineResult.Unavailable("YouTube video unavailable, trying SoundCloud audio")
-        } else {
-            resolveAudioStream(
-                pageUrl = track.pageUrl,
-                isFallback = false,
-                sourcePageUrl = track.pageUrl
+            return OnlineResult.Success(
+                ResolvedAudioStream(
+                    title = track.title,
+                    artist = track.artist,
+                    durationSeconds = track.durationSeconds,
+                    thumbnailUrl = track.thumbnailUrl,
+                    streamUrl = "yt-iframe://$videoId",
+                    bitrateKbps = 0,
+                    formatName = "",
+                    mimeType = "text/html",
+                    providerLabel = "YT Music",
+                    isFallback = false,
+                    sourcePageUrl = track.pageUrl,
+                    viewCount = track.viewCount,
+                    genre = track.genre,
+                    hasVideo = true,
+                    isYouTubeIframe = true,
+                    youtubeVideoId = videoId
+                )
             )
         }
-        if (direct is OnlineResult.Success || direct is OnlineResult.Disabled) return direct
-
-        // Clean noisy YouTube pipe/label descriptors for accurate SoundCloud matching
-        val cleanedTitle = track.title
-            .substringBefore("|")
-            .substringBefore("｜")
-            .let { extractCoreTitle(it).ifBlank { it.trim() } }
-        val cleanedArtist = track.artist
-            .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\b(official|vevo|music|records|youtube music)\b""", RegexOption.IGNORE_CASE), "")
-            .trim()
-        val fallbackQueries = listOfNotNull(
-            "$cleanedTitle $cleanedArtist".trim().takeIf { it.isNotBlank() },
-            cleanedTitle.takeIf { it.isNotBlank() && it != "$cleanedTitle $cleanedArtist".trim() }
-        ).distinct()
-
-        var lastFailure: OnlineResult<ResolvedAudioStream>? = null
-        for (fallbackQuery in fallbackQueries) {
-            val scSearch = search(fallbackQuery, OnlineService.SOUNDCLOUD)
-            if (scSearch is OnlineResult.Success && scSearch.data.isNotEmpty()) {
-                val candidates = scSearch.data
-                    .filterNot { it.pageUrl == track.pageUrl }
-                    .sortedByDescending { candidate -> scoreCandidate(track, candidate) }
-                    .take(5)
-                for (candidate in candidates) {
-                    val resolved = resolveAudioStream(
-                        pageUrl = candidate.pageUrl,
-                        isFallback = true,
-                        sourcePageUrl = track.pageUrl
-                    )
-                    if (resolved is OnlineResult.Success) {
-                        val stream = resolved.data
-                        return OnlineResult.Success(
-                            stream.copy(
-                                title = track.title.ifBlank { stream.title },
-                                artist = track.artist.ifBlank { stream.artist },
-                                thumbnailUrl = track.thumbnailUrl.ifBlank { stream.thumbnailUrl },
-                                durationSeconds = if (stream.durationSeconds > 0L) stream.durationSeconds else track.durationSeconds,
-                                providerLabel = "SoundCloud",
-                                isFallback = true,
-                                sourcePageUrl = track.pageUrl,
-                                viewCount = if (track.viewCount > 0L) track.viewCount else stream.viewCount,
-                                genre = track.genre.ifBlank { stream.genre },
-                                hasVideo = false
-                            )
-                        )
-                    }
-                    lastFailure = resolved
-                }
-            }
-        }
-
-        val errMsg = (direct as? OnlineResult.Error)?.message
-            ?: (direct as? OnlineResult.Unavailable)?.message
-            ?: (direct as? OnlineResult.RateLimited)?.message
-            ?: "Track unavailable"
-        return lastFailure ?: OnlineResult.Unavailable("$errMsg (no playable SoundCloud version found)")
+        return OnlineResult.Unavailable("Only YouTube / YouTube Music tracks are supported.")
     }
 
     /**

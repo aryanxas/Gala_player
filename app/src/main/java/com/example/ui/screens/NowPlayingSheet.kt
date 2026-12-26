@@ -520,17 +520,17 @@ fun NowPlayingOverlay(
                     )
                 }
 
-                // Clean top pill switcher (Player | Lyrics) with critically damped gliding capsule
+                // Soft frosted glass Player | Lyrics pill with edge-to-edge flush active fill
                 val topTabs = remember { listOf(NowPlayingTab.PLAYER, NowPlayingTab.LYRICS) }
                 val selectedTopIdx = topTabs.indexOf(activeTab).coerceAtLeast(0)
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
+                        .height(40.dp)
                         .padding(horizontal = 6.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(atm.surfaceCard)
-                        .border(0.7.dp, atm.hairline, RoundedCornerShape(50))
-                        .padding(3.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                 ) {
                     val segWidth = maxWidth / topTabs.size
                     val indicatorOffset by animateDpAsState(
@@ -542,25 +542,25 @@ fun NowPlayingOverlay(
                         Box(
                             modifier = Modifier
                                 .width(segWidth)
-                                .height(34.dp)
+                                .fillMaxHeight()
                                 .graphicsLayer { translationX = indicatorOffset.toPx() }
-                                .clip(RoundedCornerShape(50))
+                                .clip(CircleShape)
                                 .background(atm.primary)
                         )
                     }
-                    Row(modifier = Modifier.fillMaxWidth()) {
+                    Row(modifier = Modifier.fillMaxSize()) {
                         topTabs.forEach { tab ->
                             val selected = activeTab == tab
                             val pillText by animateColorAsState(
-                                if (selected) Color(0xFF04080C) else atm.textSecondary,
+                                if (selected) Color(0xFF060609) else Color.White,
                                 animationSpec = tween(200),
                                 label = "topTabText"
                             )
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(50))
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
                                     .clickable {
                                         showVisualizerList = false
                                         activeTab = tab
@@ -570,25 +570,13 @@ fun NowPlayingOverlay(
                                 Text(
                                     text = tab.label,
                                     style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                                     ),
                                     color = pillText
                                 )
                             }
                         }
                     }
-                }
-
-                IconButton(
-                    onClick = onOpenEqualizer,
-                    modifier = Modifier.testTag("now_playing_eq_button")
-                ) {
-                    Icon(
-                        Icons.Rounded.Equalizer,
-                        contentDescription = "Open Equalizer",
-                        tint = atm.primary,
-                        modifier = Modifier.size(21.dp)
-                    )
                 }
 
                 IconButton(
@@ -831,8 +819,11 @@ fun NowPlayingOverlay(
                                 ) {
                                     if (activeOnlineStream != null) {
                                         FormatBadgePill(activeOnlineStream.providerLabel, highlight = true)
-                                        if (activeOnlineStream.isFallback) FormatBadgePill("Fallback")
-                                        FormatBadgePill(activeOnlineStream.formatName)
+                                        if (activeOnlineStream.formatName.isNotBlank() &&
+                                            !activeOnlineStream.formatName.equals("YT IFrame", ignoreCase = true)
+                                        ) {
+                                            FormatBadgePill(activeOnlineStream.formatName)
+                                        }
                                         val plays = com.example.online.formatPlayCount(activeOnlineStream.viewCount)
                                         if (plays.isNotBlank()) FormatBadgePill(plays)
                                     } else {
@@ -870,87 +861,82 @@ fun NowPlayingOverlay(
 
                         val videoAudioTogglePill: @Composable () -> Unit = {
                             if (hasActiveVideo) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color(0xFF0A141A).copy(alpha = 0.72f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        atm.primary.copy(alpha = 0.38f)
-                                    ),
+                                val selectedBg = atm.primary
+                                val selectedFg = Color(0xFF060609)
+                                val idleFg = Color.White
+                                Row(
                                     modifier = Modifier
-                                        .padding(top = 2.dp, bottom = 6.dp)
-                                        .testTag("np_video_audio_toggle")
+                                        .width(236.dp)
+                                        .height(42.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .border(0.8.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                        .testTag("np_video_audio_toggle"),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .clip(CircleShape)
+                                            .background(if (isVideoModeEnabled) selectedBg else Color.Transparent)
+                                            .clickable { isVideoModeEnabled = true }
+                                            .testTag("np_mode_video_btn"),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        val selectedBg = atm.primary
-                                        val selectedFg = Color(0xFF041418)
-                                        val idleFg = atm.textSecondary
-                                        Box(
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .clip(CircleShape)
-                                                .background(if (isVideoModeEnabled) selectedBg else Color.Transparent)
-                                                .clickable { isVideoModeEnabled = true }
-                                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                                                .testTag("np_mode_video_btn"),
-                                            contentAlignment = Alignment.Center
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Videocam,
-                                                    contentDescription = "Video mode",
-                                                    tint = if (isVideoModeEnabled) selectedFg else idleFg,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Text(
-                                                    text = "Video",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = if (isVideoModeEnabled) selectedFg else idleFg
-                                                )
-                                            }
+                                            Icon(
+                                                imageVector = Icons.Rounded.Videocam,
+                                                contentDescription = "Video mode",
+                                                tint = if (isVideoModeEnabled) selectedFg else idleFg,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Video",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = if (isVideoModeEnabled) selectedFg else idleFg
+                                            )
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .minimumInteractiveComponentSize()
-                                                .clip(CircleShape)
-                                                .background(if (!isVideoModeEnabled) selectedBg else Color.Transparent)
-                                                .clickable {
-                                                    val stream = activeOnlineStream
-                                                    if (stream != null && stream.isYouTubeIframe) {
-                                                        onSwitchToAudioFallback(stream, snapshot.positionMs)
-                                                    } else {
-                                                        isVideoModeEnabled = false
-                                                    }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight()
+                                            .clip(CircleShape)
+                                            .background(if (!isVideoModeEnabled) selectedBg else Color.Transparent)
+                                            .clickable {
+                                                val stream = activeOnlineStream
+                                                if (stream != null && stream.isYouTubeIframe) {
+                                                    onSwitchToAudioFallback(stream, snapshot.positionMs)
+                                                } else {
+                                                    isVideoModeEnabled = false
                                                 }
-                                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                                                .testTag("np_mode_audio_btn"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.GraphicEq,
-                                                    contentDescription = "Audio mode",
-                                                    tint = if (!isVideoModeEnabled) selectedFg else idleFg,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Text(
-                                                    text = "Audio",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = if (!isVideoModeEnabled) selectedFg else idleFg
-                                                )
                                             }
+                                            .testTag("np_mode_audio_btn"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.GraphicEq,
+                                                contentDescription = "Audio mode",
+                                                tint = if (!isVideoModeEnabled) selectedFg else idleFg,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "Audio",
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontWeight = if (!isVideoModeEnabled) FontWeight.Bold else FontWeight.SemiBold
+                                                ),
+                                                color = if (!isVideoModeEnabled) selectedFg else idleFg
+                                            )
                                         }
                                     }
                                 }
@@ -962,14 +948,9 @@ fun NowPlayingOverlay(
                             if (stream != null && stream.isYouTubeIframe && stream.youtubeVideoId.isNotBlank()) {
                                 Box(
                                     modifier = frameMod
-                                        .aspectRatio(16f / 9f)
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(18.dp))
                                         .background(Color.Black)
-                                        .border(
-                                            1.dp,
-                                            atm.primary.copy(alpha = 0.45f),
-                                            RoundedCornerShape(20.dp)
-                                        )
                                         .testTag("np_yt_iframe_stage"),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -985,7 +966,13 @@ fun NowPlayingOverlay(
                                         onError = {
                                             onYouTubeError(stream, snapshot.positionMs)
                                         },
-                                        modifier = Modifier.fillMaxSize()
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                // Crop edge-to-edge inside 1:1 rounded frame without black bars
+                                                scaleX = 1.78f
+                                                scaleY = 1.78f
+                                            }
                                     )
                                 }
                             } else {
@@ -1408,35 +1395,36 @@ fun NowPlayingOverlay(
                                 }
 
                                 Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (showVisualizerList) atm.primary.copy(alpha = 0.20f) else atm.surfaceCard,
+                                    shape = CircleShape,
+                                    color = if (showVisualizerList) atm.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
                                     border = BorderStroke(
                                         0.8.dp,
-                                        if (showVisualizerList) atm.primary else atm.hairline
+                                        if (showVisualizerList) atm.primary else Color.White.copy(alpha = 0.16f)
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .height(42.dp)
                                         .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(CircleShape)
                                         .clickable { showVisualizerList = !showVisualizerList }
                                         .testTag("np_visualizer_picker_button")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center
                                     ) {
                                         Icon(
                                             Icons.Rounded.GraphicEq,
                                             contentDescription = null,
-                                            tint = atm.primary,
+                                            tint = Color.White,
                                             modifier = Modifier.size(17.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = visualizerStyle.displayName.substringBefore(' '),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = atm.textPrimary,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1444,46 +1432,46 @@ fun NowPlayingOverlay(
                                         Icon(
                                             imageVector = if (showVisualizerList) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
                                             contentDescription = "Toggle visualizer list",
-                                            tint = atm.primary,
+                                            tint = Color.White,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
 
                                 Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (isMixDrawerExpanded) atm.primary else atm.surfaceCard,
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.08f),
                                     border = BorderStroke(
                                         0.8.dp,
-                                        if (isMixDrawerExpanded) atm.primary else atm.hairline
+                                        Color.White.copy(alpha = 0.16f)
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .height(42.dp)
                                         .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(50))
+                                        .clip(CircleShape)
                                         .clickable {
                                             showVisualizerList = false
-                                            activeTab = NowPlayingTab.PLAYER
-                                            isMixDrawerExpanded = !isMixDrawerExpanded
+                                            onOpenEqualizer()
                                         }
-                                        .testTag("np_queue_bottom_button")
+                                        .testTag("now_playing_eq_button")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center
                                     ) {
                                         Icon(
-                                            Icons.Rounded.QueueMusic,
-                                            contentDescription = "Toggle Up Next Mix drawer",
-                                            tint = if (isMixDrawerExpanded) Color(0xFF04080C) else atm.textPrimary,
+                                            Icons.Rounded.Equalizer,
+                                            contentDescription = "Open Equalizer",
+                                            tint = Color.White,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = if (upNextState.tracks.isNotEmpty()) "Mix · ${upNextState.tracks.size}" else "Up Next",
+                                            text = "Equalizer",
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (isMixDrawerExpanded) Color(0xFF04080C) else atm.textPrimary,
+                                            color = Color.White,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1614,8 +1602,8 @@ fun NowPlayingOverlay(
                 }
             }
 
-            // Docked / Expandable SoundCloud Up Next Mix Drawer matching reference video
-            val drawerBodyHeight = (this@BoxWithConstraints.maxHeight * 0.44f).coerceIn(240.dp, 420.dp)
+            // Full-height clean frosted Queue overlay (collapsed bar is flat & minimal)
+            val drawerBodyHeight = (this@BoxWithConstraints.maxHeight * 0.88f).coerceIn(320.dp, 860.dp)
             UpNextMixDrawer(
                 state = upNextState,
                 isExpanded = isMixDrawerExpanded,
@@ -1623,6 +1611,16 @@ fun NowPlayingOverlay(
                 isPlaybackPlaying = snapshot.isPlaying,
                 tintColor = atm.primary,
                 expandedBodyHeight = drawerBodyHeight,
+                currentTitle = track.title,
+                currentArtist = track.artist,
+                currentArtUrl = activeOnlineStream?.thumbnailUrl.orEmpty(),
+                currentDurationMs = snapshot.durationMs,
+                isShuffleEnabled = snapshot.shuffleEnabled,
+                repeatMode = snapshot.repeatMode,
+                onToggleShuffle = onToggleShuffle,
+                onCycleRepeat = onCycleRepeat,
+                onPlayPause = onPlayPause,
+                onSkipNext = onSkipNext,
                 onToggleExpanded = {
                     showVisualizerList = false
                     activeTab = NowPlayingTab.PLAYER

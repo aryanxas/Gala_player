@@ -5,14 +5,14 @@ import org.schabi.newpipe.extractor.ServiceList
 object NewPipeConfig {
     // Flip to false to disable all online requests without deleting this module
     const val ONLINE_ENABLED: Boolean = true
-    val DEFAULT_SERVICE: OnlineService = OnlineService.SOUNDCLOUD
+    val DEFAULT_SERVICE: OnlineService = OnlineService.YOUTUBE_MUSIC
     const val DEFAULT_USER_AGENT: String =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
     const val DEFAULT_ACCEPT_LANGUAGE: String = "en-US,en;q=0.9"
 }
 
 enum class OnlineService(val label: String, val serviceId: Int) {
-    SOUNDCLOUD("SoundCloud", ServiceList.SoundCloud.serviceId),
+    SOUNDCLOUD("YT Music", ServiceList.YouTube.serviceId),
     YOUTUBE_MUSIC("YT Music", ServiceList.YouTube.serviceId)
 }
 

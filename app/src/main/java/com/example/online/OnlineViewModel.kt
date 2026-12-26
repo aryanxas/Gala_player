@@ -1048,7 +1048,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             if (recordHistory && !q.startsWith("http", ignoreCase = true)) {
                 personalizationStore.recordSearchQuery(q)
             }
-            when (val res = NewPipeService.search(q)) {
+            when (val res = NewPipeService.searchYouTubeMusic(q, limit = 30)) {
                 is OnlineResult.Success -> {
                     _uiState.update {
                         it.copy(librarySearchResults = res.data.take(30), isSearchingLibrary = false)
@@ -1182,8 +1182,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     resolvingPageUrl = null,
                     errorMessage = null,
                     fallbackMessage = when {
-                        cachedStream.isFallback && isYtMusicTrack -> "Audio fallback · SoundCloud"
-                        cachedStream.isFallback -> "Playing alternate SoundCloud upload"
+                        cachedStream.isFallback && isYtMusicTrack -> "Audio mode · YT Music"
+                        cachedStream.isFallback -> "Playing YT Music audio"
                         else -> null
                     }
                 )
@@ -1243,8 +1243,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                             activePageUrl = track.pageUrl,
                             resolvingPageUrl = null,
                             fallbackMessage = when {
-                                stream.isFallback && isYtMusicTrack -> "Audio fallback · SoundCloud"
-                                stream.isFallback -> "Playing alternate SoundCloud upload"
+                                stream.isFallback && isYtMusicTrack -> "Audio mode · YT Music"
+                                stream.isFallback -> "Playing YT Music audio"
                                 else -> null
                             }
                         )
@@ -1278,7 +1278,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     fun fallbackToSoundCloudAudio(
         stream: ResolvedAudioStream,
         positionMs: Long = 0L,
-        reasonLabel: String = "Audio mode · SoundCloud",
+        reasonLabel: String = "Audio mode · YT Music",
         onReady: (ResolvedAudioStream, Long) -> Unit
     ) {
         if (!_uiState.value.onlineEnabled) {
@@ -1309,7 +1309,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         stream: ResolvedAudioStream,
         positionMs: Long,
         forceAudio: Boolean = false,
-        reasonLabel: String = "Audio fallback · SoundCloud",
+        reasonLabel: String = "Audio mode · YT Music",
         onReady: (ResolvedAudioStream, Long) -> Unit
     ) {
         if (!_uiState.value.onlineEnabled) {
@@ -1580,7 +1580,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     tracks = cleaned,
                     nextPage = null,
                     isLoadingInitial = false,
-                    errorMessage = if (cleaned.isEmpty()) "No SoundCloud suggestions found." else null
+                    errorMessage = if (cleaned.isEmpty()) "No YouTube Music suggestions found." else null
                 )
             }
             schedulePreloadNextFive(_upNextState.value.activePageUrl)
@@ -1788,7 +1788,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                             it.copy(
                                 tracks = cleaned,
                                 isLoadingInitial = false,
-                                errorMessage = if (cleaned.isEmpty()) "No related SoundCloud tracks found." else null
+                                errorMessage = if (cleaned.isEmpty()) "No related YouTube Music tracks found." else null
                             )
                         }
                         val nextTrack = pickDistinctTrack(cleaned, cleanTitle) ?: cleaned.firstOrNull()

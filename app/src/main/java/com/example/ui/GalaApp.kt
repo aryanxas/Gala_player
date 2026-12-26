@@ -1807,7 +1807,7 @@ fun GalaApp(
                                     onlineViewModel.fallbackToSoundCloudAudio(
                                         stream = failedStream,
                                         positionMs = positionMs,
-                                        reasonLabel = "Audio fallback · SoundCloud"
+                                        reasonLabel = "Audio mode · YT Music"
                                     ) { audioStream, resumePos ->
                                         viewModel.playOnlineStream(
                                             stream = audioStream,
@@ -1822,7 +1822,7 @@ fun GalaApp(
                                     onlineViewModel.fallbackToSoundCloudAudio(
                                         stream = ytStream,
                                         positionMs = positionMs,
-                                        reasonLabel = "Audio mode · SoundCloud"
+                                        reasonLabel = "Audio mode · YT Music"
                                     ) { audioStream, resumePos ->
                                         viewModel.playOnlineStream(
                                             stream = audioStream,
