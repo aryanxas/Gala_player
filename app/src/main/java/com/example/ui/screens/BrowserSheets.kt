@@ -1,0 +1,1320 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LocalCafe
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import android.net.Uri
+import com.example.data.local.BrowserDownloadEntity
+import com.example.data.local.BrowserHistoryEntity
+import com.example.data.local.BrowserShortcutEntity
+import com.example.data.preferences.GalaPreferences
+import com.example.ui.viewmodel.BrowserTabState
+import kotlin.math.roundToInt
+
+internal val GalaBrowserCyan = Color(0xFF28D7F7)
+internal val GalaBrowserSecretPurple = Color(0xFFA78BFA)
+internal val GalaBrowserSurface = Color(0xFF0A1116).copy(alpha = 0.84f)
+internal val GalaBrowserCard = Color(0xFF0F1820).copy(alpha = 0.78f)
+internal val GalaBrowserSheetBg = Color(0xFF0E161D).copy(alpha = 0.90f)
+internal val GalaBrowserBorder = Color(0xFF7FD9EB).copy(alpha = 0.24f)
+internal val GalaBrowserTextMuted = Color(0xFF9EAAB2)
+
+internal val BROWSER_SEARCH_ENGINES = listOf(
+    "Google" to "https://www.google.com/search?q=",
+    "DuckDuckGo" to "https://duckduckgo.com/?q=",
+    "Brave Search" to "https://search.brave.com/search?q="
+)
+
+@Composable
+internal fun BrowserOverflowMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    isCurrentPageStarred: Boolean,
+    canReload: Boolean,
+    darkModeEnabled: Boolean,
+    autoScrollEnabled: Boolean,
+    isFullscreen: Boolean,
+    keepAwake: Boolean,
+    rotationLocked: Boolean,
+    onNewTab: () -> Unit,
+    onNewSecretTab: () -> Unit,
+    onDownloads: () -> Unit,
+    onReload: () -> Unit,
+    onToggleAutoScroll: () -> Unit,
+    onOpenStarred: () -> Unit,
+    onToggleStarCurrent: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onTranslateTab: () -> Unit,
+    onToggleDarkMode: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onToggleKeepAwake: () -> Unit,
+    onToggleLockRotation: () -> Unit,
+    onOpenDimmer: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenCustomize: () -> Unit,
+    onClearBrowsingData: () -> Unit,
+    onGoStartPage: () -> Unit,
+    onOpenNowPlaying: () -> Unit
+) {
+    if (!expanded) return
+    Popup(
+        alignment = Alignment.TopEnd,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true)
+    ) {
+        val glassTokens = com.example.ui.theme.LocalGlassTokens.current
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = glassTokens.modalFill,
+            border = BorderStroke(1.dp, GalaBrowserCyan.copy(alpha = 0.56f)),
+            shadowElevation = 16.dp,
+            modifier = Modifier
+                .padding(top = 56.dp, end = 10.dp)
+                .width(276.dp)
+                .heightIn(max = 560.dp)
+                .testTag("browser_overflow_menu")
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 10.dp)
+            ) {
+                // Top 4-button icon action strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OverflowTopActionButton(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "New tab",
+                        active = false,
+                        onClick = { onDismiss(); onNewTab() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OverflowTopActionButton(
+                        icon = Icons.Rounded.Download,
+                        contentDescription = "Downloads",
+                        active = false,
+                        onClick = { onDismiss(); onDownloads() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OverflowTopActionButton(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = "Reload page",
+                        active = false,
+                        enabled = canReload,
+                        onClick = { onDismiss(); onReload() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OverflowTopActionButton(
+                        icon = Icons.Rounded.TouchApp,
+                        contentDescription = "Auto scroll",
+                        active = autoScrollEnabled,
+                        onClick = { onDismiss(); onToggleAutoScroll() },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OverflowMenuRow(
+                    icon = Icons.Rounded.VisibilityOff,
+                    label = "New secret tab",
+                    iconTint = GalaBrowserSecretPurple,
+                    onClick = { onDismiss(); onNewSecretTab() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.Download,
+                    label = "Downloads",
+                    onClick = { onDismiss(); onDownloads() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.TouchApp,
+                    label = "Auto scroll",
+                    highlighted = autoScrollEnabled,
+                    trailingBadge = if (autoScrollEnabled) "On" else null,
+                    onClick = { onDismiss(); onToggleAutoScroll() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.Star,
+                    label = "Star marked",
+                    onClick = { onDismiss(); onOpenStarred() }
+                )
+                OverflowMenuRow(
+                    icon = if (isCurrentPageStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    label = if (isCurrentPageStarred) "Unstar this page" else "Star this page",
+                    highlighted = isCurrentPageStarred,
+                    onClick = { onDismiss(); onToggleStarCurrent() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.History,
+                    label = "History",
+                    onClick = { onDismiss(); onOpenHistory() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.Translate,
+                    label = "Translate tab",
+                    onClick = { onDismiss(); onTranslateTab() }
+                )
+
+                HorizontalDivider(
+                    color = GalaBrowserCyan.copy(alpha = 0.25f),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+
+                OverflowMenuRow(
+                    icon = Icons.Rounded.DarkMode,
+                    label = "Dark mode",
+                    highlighted = darkModeEnabled,
+                    trailingBadge = if (darkModeEnabled) "On" else "Off",
+                    onClick = { onToggleDarkMode() }
+                )
+                OverflowMenuRow(
+                    icon = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    label = "Full screen",
+                    highlighted = isFullscreen,
+                    onClick = { onDismiss(); onToggleFullscreen() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.LocalCafe,
+                    label = "Keep screen awake",
+                    highlighted = keepAwake,
+                    trailingBadge = if (keepAwake) "On" else null,
+                    onClick = { onToggleKeepAwake() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.ScreenRotation,
+                    label = "Lock rotation",
+                    highlighted = rotationLocked,
+                    trailingBadge = if (rotationLocked) "On" else null,
+                    onClick = { onToggleLockRotation() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.Contrast,
+                    label = "Screen dimmer",
+                    onClick = { onDismiss(); onOpenDimmer() }
+                )
+
+                HorizontalDivider(
+                    color = GalaBrowserCyan.copy(alpha = 0.25f),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+
+                OverflowMenuRow(
+                    icon = Icons.Rounded.Settings,
+                    label = "Settings",
+                    onClick = { onDismiss(); onOpenSettings() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.Palette,
+                    label = "Customize",
+                    onClick = { onDismiss(); onOpenCustomize() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Clear browsing data",
+                    onClick = { onDismiss(); onClearBrowsingData() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.Home,
+                    label = "Browser start page",
+                    onClick = { onDismiss(); onGoStartPage() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    label = "Now playing",
+                    highlighted = true,
+                    onClick = { onDismiss(); onOpenNowPlaying() }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverflowTopActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (active) Color(0xFF103340) else Color(0xFF141E26),
+        border = if (active) BorderStroke(1.dp, GalaBrowserCyan.copy(alpha = 0.7f)) else null,
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = when {
+                    !enabled -> Color.White.copy(alpha = 0.35f)
+                    active -> GalaBrowserCyan
+                    else -> Color.White
+                },
+                modifier = Modifier.size(21.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverflowMenuRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    highlighted: Boolean = false,
+    iconTint: Color? = null,
+    trailingBadge: String? = null
+) {
+    val labelColor = if (highlighted) GalaBrowserCyan else Color(0xFFE9F0F4)
+    val resolvedIconTint = iconTint ?: if (highlighted) GalaBrowserCyan else Color(0xFFD5E1E8)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = resolvedIconTint,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+            color = labelColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (trailingBadge != null) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (highlighted) Color(0xFF0E2F3B) else Color(0xFF17222B),
+                border = BorderStroke(
+                    0.8.dp,
+                    if (highlighted) GalaBrowserCyan.copy(alpha = 0.45f) else GalaBrowserBorder
+                )
+            ) {
+                Text(
+                    text = trailingBadge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = if (highlighted) GalaBrowserCyan else GalaBrowserTextMuted,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BrowserTabSwitcherOverlay(
+    tabs: List<BrowserTabState>,
+    activeTabId: String,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onNewTab: () -> Unit,
+    onNewSecretTab: () -> Unit,
+    onCloseAllTabs: (secretOnly: Boolean?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    var showSecretFilter by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
+
+    val normalCount = remember(tabs) { tabs.count { !it.isSecret } }
+    val filteredTabs = remember(tabs, searchQuery, showSecretFilter) {
+        val scoped = if (showSecretFilter) tabs.filter { it.isSecret } else tabs.filterNot { it.isSecret }
+        val q = searchQuery.trim()
+        if (q.isEmpty()) scoped
+        else scoped.filter {
+            it.title.contains(q, ignoreCase = true) || it.url.contains(q, ignoreCase = true)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("browser_tab_switcher")
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top bar matching Screenshot 4
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF103340),
+                    border = BorderStroke(1.dp, GalaBrowserCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            if (showSecretFilter) onNewSecretTab() else onNewTab()
+                            onDismiss()
+                        }
+                        .testTag("tab_switcher_new_tab")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New tab",
+                            tint = GalaBrowserCyan,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                // Segmented pill toggle: [count] | grid/secret
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF070F15),
+                    border = BorderStroke(0.8.dp, GalaBrowserBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (!showSecretFilter) Color(0xFF133340) else Color.Transparent,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(40.dp)
+                                .width(52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { showSecretFilter = false }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .border(
+                                            width = 1.6.dp,
+                                            color = if (!showSecretFilter) GalaBrowserCyan else Color.White.copy(alpha = 0.8f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = normalCount.coerceAtMost(99).toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp
+                                        ),
+                                        color = if (!showSecretFilter) GalaBrowserCyan else Color.White
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (showSecretFilter) Color(0xFF281F42) else Color.Transparent,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .height(40.dp)
+                                .width(52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { showSecretFilter = !showSecretFilter }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GridView,
+                                    contentDescription = if (showSecretFilter) "Show normal tabs" else "Show secret tabs",
+                                    tint = if (showSecretFilter) GalaBrowserSecretPurple else Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Tab options",
+                            tint = Color.White
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                        containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("New tab", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, tint = GalaBrowserCyan) },
+                            onClick = {
+                                showMenu = false
+                                onNewTab()
+                                onDismiss()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New secret tab", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = GalaBrowserSecretPurple) },
+                            onClick = {
+                                showMenu = false
+                                onNewSecretTab()
+                                onDismiss()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (showSecretFilter) "Close all secret tabs" else "Close all tabs",
+                                    color = Color(0xFFFF6B81)
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFFF6B81)) },
+                            onClick = {
+                                showMenu = false
+                                onCloseAllTabs(showSecretFilter)
+                                onDismiss()
+                            }
+                        )
+                    }
+                }
+            }
+
+            // "Search your tabs" pill
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xFF0A131A),
+                border = BorderStroke(0.9.dp, Color(0xFF284652)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .height(48.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 18.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search your tabs",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = GalaBrowserTextMuted
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
+                        cursorBrush = SolidColor(GalaBrowserCyan),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            if (filteredTabs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (showSecretFilter) "No secret tabs open" else "No matching tabs",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = GalaBrowserTextMuted
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    items(filteredTabs, key = { it.id }) { tab ->
+                        val isActive = tab.id == activeTabId
+                        val accent = if (tab.isSecret) GalaBrowserSecretPurple else GalaBrowserCyan
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xFF132D38),
+                            border = BorderStroke(
+                                width = if (isActive) 1.5.dp else 0.9.dp,
+                                color = if (isActive) accent else GalaBrowserBorder
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(228.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable {
+                                    onSelectTab(tab.id)
+                                    onDismiss()
+                                }
+                        ) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (tab.isSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = tab.title.ifBlank { if (tab.isSecret) "Secret Tab" else "New Tab" },
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { onCloseTab(tab.id) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Close tab",
+                                            tint = Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 5.dp, end = 5.dp, bottom = 5.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.Black)
+                                        .padding(horizontal = 14.dp, vertical = 18.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.align(Alignment.CenterStart),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (tab.url.isNotBlank()) {
+                                            Text(
+                                                text = extractHost(tab.url),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.92f)
+                                                .height(10.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(Color(0xFF1A2E38))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.92f)
+                                                .height(10.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(Color(0xFF1A2E38))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.56f)
+                                                .height(10.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(Color(0xFF1A2E38))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BrowserSettingsSheet(
+    prefs: GalaPreferences,
+    onSelectSearchEngine: (String) -> Unit,
+    onToggleDarkMode: (Boolean) -> Unit,
+    onToggleDesktopSite: (Boolean) -> Unit,
+    onSelectDownloadThreads: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
+        contentColor = Color.White,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 8.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0xFF7B8E98))
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Browser Settings",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "Search engine",
+                style = MaterialTheme.typography.bodyMedium,
+                color = GalaBrowserTextMuted
+            )
+
+            BROWSER_SEARCH_ENGINES.forEach { (name, template) ->
+                val selected = prefs.browserSearchEngine == template
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) Color(0xFF0E242D) else GalaBrowserSurface,
+                    border = if (selected) BorderStroke(1.2.dp, GalaBrowserCyan) else BorderStroke(0.6.dp, GalaBrowserBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { onSelectSearchEngine(template) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                            color = if (selected) GalaBrowserCyan else Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = GalaBrowserCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Force dark web pages",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = prefs.browserDarkModeEnabled,
+                    onCheckedChange = onToggleDarkMode,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = GalaBrowserCyan,
+                        uncheckedThumbColor = Color(0xFF9EAAB2),
+                        uncheckedTrackColor = Color(0xFF1D2C35)
+                    )
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Desktop site by default",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = prefs.browserDesktopSiteDefault,
+                    onCheckedChange = onToggleDesktopSite,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = GalaBrowserCyan,
+                        uncheckedThumbColor = Color(0xFF9EAAB2),
+                        uncheckedTrackColor = Color(0xFF1D2C35)
+                    )
+                )
+            }
+
+            // High-speed parallel HTTP Range download threads (used by FastDownloadEngine)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = GalaBrowserSurface,
+                border = BorderStroke(0.8.dp, GalaBrowserBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "High-speed download threads",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Splits HTTP Range-supported files into parallel chunks with pause & resume",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GalaBrowserTextMuted
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(4, 8, 16).forEach { count ->
+                            val selected = prefs.browserDownloadThreads == count
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) Color(0xFF0D2C38) else Color(0xFF101920),
+                                border = BorderStroke(
+                                    width = if (selected) 1.2.dp else 0.7.dp,
+                                    color = if (selected) GalaBrowserCyan else GalaBrowserBorder
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSelectDownloadThreads(count) }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "$count threads",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) GalaBrowserCyan else Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = GalaBrowserSurface,
+                border = BorderStroke(0.8.dp, GalaBrowserBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Download folder",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Downloads/Gala Player",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GalaBrowserTextMuted
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BrowserHistorySheet(
+    history: List<BrowserHistoryEntity>,
+    onOpenUrl: (String) -> Unit,
+    onDeleteItem: (Long) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill) {
+        Column(
+            modifier = Modifier
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "History",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                if (history.isNotEmpty()) {
+                    TextButton(onClick = onClearAll) {
+                        Text("Clear all", color = GalaBrowserCyan)
+                    }
+                }
+            }
+            if (history.isEmpty()) {
+                Text(
+                    "No browsing history yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = GalaBrowserTextMuted,
+                    modifier = Modifier.padding(vertical = 24.dp)
+                )
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(history, key = { it.id }) { entry ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenUrl(entry.url); onDismiss() }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(entry.title, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(entry.url, style = MaterialTheme.typography.labelSmall, color = GalaBrowserTextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { onDeleteItem(entry.id) }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove history item", tint = GalaBrowserTextMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BrowserStarredSheet(
+    shortcuts: List<BrowserShortcutEntity>,
+    onOpenUrl: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onAddClick: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill) {
+        Column(
+            modifier = Modifier
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Star marked",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { onDismiss(); onAddClick() }) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = GalaBrowserCyan, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add", color = GalaBrowserCyan)
+                }
+            }
+            if (shortcuts.isEmpty()) {
+                Text(
+                    "No starred pages yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = GalaBrowserTextMuted,
+                    modifier = Modifier.padding(vertical = 24.dp)
+                )
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(shortcuts, key = { it.id }) { sc ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenUrl(sc.url); onDismiss() }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Star, contentDescription = null, tint = GalaBrowserCyan, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(sc.title, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(sc.url, style = MaterialTheme.typography.labelSmall, color = GalaBrowserTextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { onDelete(sc.id) }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove bookmark", tint = GalaBrowserTextMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BrowserDownloadsSheet(
+    downloads: List<BrowserDownloadEntity>,
+    onDeleteItem: (Long) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill) {
+        Column(
+            modifier = Modifier
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Downloads",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                if (downloads.isNotEmpty()) {
+                    TextButton(onClick = onClearAll) {
+                        Text("Clear list", color = GalaBrowserCyan)
+                    }
+                }
+            }
+            Text(
+                "Saved to Downloads/Gala Player",
+                style = MaterialTheme.typography.labelSmall,
+                color = GalaBrowserTextMuted
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            if (downloads.isEmpty()) {
+                Text(
+                    "No browser downloads recorded yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = GalaBrowserTextMuted,
+                    modifier = Modifier.padding(vertical = 24.dp)
+                )
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(downloads, key = { it.id }) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, tint = GalaBrowserCyan, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.fileName, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val detailText = when {
+                                    item.status.equals("COMPLETED", ignoreCase = true) && item.totalBytes > 0L ->
+                                        "Completed · ${formatDownloadBytes(item.totalBytes)}"
+                                    item.bytesDownloaded > 0L && item.totalBytes > 0L ->
+                                        "${item.status} · ${formatDownloadBytes(item.bytesDownloaded)} / ${formatDownloadBytes(item.totalBytes)}"
+                                    item.bytesDownloaded > 0L ->
+                                        "${item.status} · ${formatDownloadBytes(item.bytesDownloaded)}"
+                                    else -> item.status
+                                }
+                                Text(detailText, style = MaterialTheme.typography.labelSmall, color = GalaBrowserTextMuted)
+                            }
+                            IconButton(onClick = { onDeleteItem(item.id) }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove download entry", tint = GalaBrowserTextMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+private fun formatDownloadBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return "%.1f KB".format(kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return "%.1f MB".format(mb)
+    return "%.2f GB".format(mb / 1024.0)
+}
+
+@Composable
+internal fun BrowserAddShortcutDialog(
+    initialTitle: String = "",
+    initialUrl: String = "",
+    onConfirm: (title: String, url: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember { mutableStateOf(initialTitle) }
+    var url by remember { mutableStateOf(initialUrl) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
+        title = { Text("Add shortcut", color = Color.White) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Title") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("URL") },
+                    singleLine = true
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (url.isNotBlank()) onConfirm(title, url)
+            }) { Text("Add", color = GalaBrowserCyan) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = GalaBrowserTextMuted) }
+        }
+    )
+}
+
+@Composable
+internal fun BrowserJsDialog(
+    title: String,
+    message: String,
+    isPrompt: Boolean,
+    showCancel: Boolean,
+    defaultPromptValue: String = "",
+    onConfirm: (String) -> Unit,
+    onCancel: () -> Unit
+) {
+    var inputValue by remember(defaultPromptValue, message) { mutableStateOf(defaultPromptValue) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
+        title = {
+            Text(
+                text = title.ifBlank { "Page message" },
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (message.isNotBlank()) {
+                    Text(text = message, color = GalaBrowserTextMuted, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (isPrompt) {
+                    OutlinedTextField(
+                        value = inputValue,
+                        onValueChange = { inputValue = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(inputValue) }) {
+                Text("OK", color = GalaBrowserCyan)
+            }
+        },
+        dismissButton = if (showCancel) {
+            {
+                TextButton(onClick = onCancel) {
+                    Text("Cancel", color = GalaBrowserTextMuted)
+                }
+            }
+        } else {
+            null
+        }
+    )
+}
+
+@Composable
+internal fun ScreenDimmerControlCard(
+    brightness: Float,
+    onBrightnessChange: (Float) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = GalaBrowserSurface.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, GalaBrowserCyan.copy(alpha = 0.55f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Contrast, contentDescription = null, tint = GalaBrowserCyan, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Screen dimmer · ${(brightness * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close dimmer", tint = GalaBrowserTextMuted, modifier = Modifier.size(18.dp))
+                }
+            }
+            Slider(
+                value = brightness,
+                onValueChange = onBrightnessChange,
+                valueRange = 0.2f..1.0f,
+                colors = SliderDefaults.colors(
+                    thumbColor = GalaBrowserCyan,
+                    activeTrackColor = GalaBrowserCyan,
+                    inactiveTrackColor = GalaBrowserBorder
+                )
+            )
+        }
+    }
+}
+
+internal fun extractHost(url: String): String {
+    return runCatching {
+        Uri.parse(url).host?.removePrefix("www.")?.takeIf { it.isNotBlank() } ?: url
+    }.getOrDefault(url)
+}

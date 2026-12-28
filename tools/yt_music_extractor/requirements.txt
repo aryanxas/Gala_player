@@ -1,0 +1,6 @@
+# Minimum compatible versions; pin exact lock versions in your venv for reproducible installs.
+yt-dlp>=2024.8.6
+moviepy>=1.0.3,<3.0
+mutagen>=1.47.0
+Pillow>=10.0.0
+requests>=2.31.0
