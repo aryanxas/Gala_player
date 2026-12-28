@@ -398,25 +398,42 @@ fun GalaApp(
     var ytVideoSlotRect by remember { mutableStateOf<Rect?>(null) }
     var isYtVideoSlotVisible by remember { mutableStateOf(false) }
 
-    // Keep CPU awake while YouTube IFrame video plays or buffers in background / screen-off
+    // Keep CPU, Wi-Fi, and process alive in the background while YouTube IFrame plays/buffers
+    // by promoting GalaPlaybackService into a real foreground service with a transport notification.
     val ytBgContext = LocalContext.current.applicationContext
-    val isYtIframeActive = activeOnlineStream?.isYouTubeIframe == true && (playbackSnapshot.isPlaying || isPlaybackBuffering)
-    DisposableEffect(ytBgContext, isYtIframeActive) {
-        val wakeLock = if (isYtIframeActive) {
-            runCatching {
-                val pm = ytBgContext.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
-                pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "GalaPlayer:YtBgPlayback")?.apply {
-                    setReferenceCounted(false)
-                    acquire(3L * 60L * 60L * 1000L)
-                }
-            }.getOrNull()
-        } else {
-            null
-        }
-        onDispose {
-            runCatching {
-                if (wakeLock?.isHeld == true) wakeLock.release()
+    val galaAppInstance = ytBgContext as? com.example.GalaApplication
+    val isYtIframeStream = activeOnlineStream?.isYouTubeIframe == true
+    val ytNotifTitle = activeOnlineStream?.title.orEmpty()
+    val ytNotifArtist = activeOnlineStream?.artist.orEmpty()
+    val isYtIframePlayingOrBuffering = isYtIframeStream && (playbackSnapshot.isPlaying || isPlaybackBuffering)
+    LaunchedEffect(ytBgContext, isYtIframeStream, ytNotifTitle, ytNotifArtist, isYtIframePlayingOrBuffering) {
+        if (isYtIframeStream) {
+            val intent = android.content.Intent(ytBgContext, com.example.playback.GalaPlaybackService::class.java).apply {
+                action = com.example.playback.GalaPlaybackService.ACTION_SYNC_EXTERNAL
+                putExtra(com.example.playback.GalaPlaybackService.EXTRA_EXT_TITLE, ytNotifTitle)
+                putExtra(com.example.playback.GalaPlaybackService.EXTRA_EXT_ARTIST, ytNotifArtist)
+                putExtra(com.example.playback.GalaPlaybackService.EXTRA_EXT_PLAYING, isYtIframePlayingOrBuffering)
             }
+            runCatching {
+                if (isYtIframePlayingOrBuffering) {
+                    androidx.core.content.ContextCompat.startForegroundService(ytBgContext, intent)
+                } else {
+                    ytBgContext.startService(intent)
+                }
+            }
+        } else {
+            val stopIntent = android.content.Intent(ytBgContext, com.example.playback.GalaPlaybackService::class.java).apply {
+                action = com.example.playback.GalaPlaybackService.ACTION_STOP_EXTERNAL
+            }
+            runCatching { ytBgContext.startService(stopIntent) }
+        }
+    }
+    DisposableEffect(ytBgContext) {
+        onDispose {
+            val stopIntent = android.content.Intent(ytBgContext, com.example.playback.GalaPlaybackService::class.java).apply {
+                action = com.example.playback.GalaPlaybackService.ACTION_STOP_EXTERNAL
+            }
+            runCatching { ytBgContext.startService(stopIntent) }
         }
     }
 
@@ -461,6 +478,41 @@ fun GalaApp(
                 if (!started) {
                     runCatching {
                         if (transitionLock?.isHeld == true) transitionLock.release()
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(galaAppInstance, advanceOnlineTrack) {
+        val app = galaAppInstance ?: return@LaunchedEffect
+        app.externalPlaybackActions.collect { action ->
+            when (action) {
+                com.example.playback.GalaPlaybackService.ACTION_EXT_TOGGLE_PLAY -> {
+                    val ctrl = activeYtControllerRef.value
+                    if (viewModel.playbackSnapshot.value.isPlaying) {
+                        ctrl?.pause()
+                    } else {
+                        ctrl?.play()
+                    }
+                }
+                com.example.playback.GalaPlaybackService.ACTION_EXT_NEXT -> {
+                    advanceOnlineTrack()
+                }
+                com.example.playback.GalaPlaybackService.ACTION_EXT_PREV -> {
+                    if (!latestOfflineMode && !viewModel.preferences.value.offlineMode) {
+                        val cur = viewModel.activeOnlineStream.value
+                        onlineViewModel.skipInUpNext(
+                            forward = false,
+                            currentTitle = cur?.title,
+                            currentArtist = cur?.artist,
+                            userInitiatedSkip = true
+                        ) { prevStream ->
+                            viewModel.playOnlineStream(prevStream)
+                            if (prevStream.isYouTubeIframe && prevStream.youtubeVideoId.isNotBlank()) {
+                                activeYtControllerRef.value?.loadVideo(prevStream.youtubeVideoId, 0f)
+                            }
+                        }
                     }
                 }
             }
@@ -2007,6 +2059,20 @@ fun GalaApp(
                                     }
                                 }
                             },
+                            onSwitchToVideoMode = { audioStream, positionMs ->
+                                if (!preferences.offlineMode) {
+                                    onlineViewModel.switchToVideoMode(
+                                        stream = audioStream,
+                                        positionMs = positionMs
+                                    ) { videoStream, resumePos ->
+                                        viewModel.playOnlineStream(
+                                            stream = videoStream,
+                                            seekPositionMs = resumePos,
+                                            isRetry = true
+                                        )
+                                    }
+                                }
+                            },
                             isOfflineMode = preferences.offlineMode,
                             upNextState = upNextState,
                             onSelectUpNextFilter = { filter ->
@@ -2144,6 +2210,7 @@ fun GalaApp(
                     YouTubeIframePlayerView(
                         videoId = persistentYtStream.youtubeVideoId,
                         startSeconds = (positionMsProvider() / 1000f).coerceAtLeast(0f),
+                        posterUrl = persistentYtStream.thumbnailUrl,
                         isVisibleInStage = canDisplayYtInline,
                         backgroundPlayback = true,
                         onControllerReady = { ctrl ->

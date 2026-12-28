@@ -1960,6 +1960,57 @@ object NewPipeService {
                 return OnlineResult.Success(ytAudio)
             }
         }
+        if (!forceAudioFallback) {
+            // Prefer a direct muxed MP4 video stream so Video mode plays natively in TextureView
+            // with zero YouTube logos/title overlays/pause buttons and full Media3 background audio.
+            val directVideo = try {
+                withContext(Dispatchers.IO) {
+                    ensureInitialized()
+                    val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                    extractor.fetchPage()
+                    val bestVideo = extractor.videoStreams
+                        .filter { !it.isVideoOnly && !it.content.isNullOrBlank() }
+                        .sortedWith(
+                            compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> {
+                                val fmtName = it.format?.name.orEmpty().lowercase()
+                                fmtName == "mp4" || fmtName == "mpeg_4"
+                            }.thenByDescending {
+                                if (it.height in 1..720) it.height else 0
+                            }.thenByDescending { it.height }
+                        )
+                        .firstOrNull()
+                    bestVideo?.let { stream ->
+                        val fmt = stream.format
+                        val mime = fmt?.mimeType ?: "video/mp4"
+                        ResolvedAudioStream(
+                            title = effectiveTitle.ifBlank { extractor.name.orEmpty() },
+                            artist = effectiveArtist.ifBlank { extractor.uploaderName.orEmpty() },
+                            durationSeconds = if (extractor.length > 0L) extractor.length else effectiveDuration,
+                            thumbnailUrl = effectiveThumb.ifBlank { extractor.thumbnails.lastOrNull()?.url.orEmpty() },
+                            streamUrl = stream.content,
+                            bitrateKbps = 0,
+                            formatName = "MP4",
+                            mimeType = mime,
+                            providerLabel = "YT Music",
+                            isFallback = wasBridgedFromNonYt,
+                            sourcePageUrl = effectiveSourcePageUrl,
+                            viewCount = effectiveViewCount,
+                            genre = effectiveGenre,
+                            hasVideo = true,
+                            isYouTubeIframe = false,
+                            youtubeVideoId = videoId
+                        )
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (directVideo != null) {
+                return OnlineResult.Success(directVideo)
+            }
+        }
         return OnlineResult.Success(
             ResolvedAudioStream(
                 title = effectiveTitle,

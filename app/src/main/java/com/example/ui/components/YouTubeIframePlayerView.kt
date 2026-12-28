@@ -1,8 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -11,10 +16,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import coil.compose.AsyncImage
 import com.example.diagnostics.AppDiagnostics
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
@@ -76,6 +85,7 @@ class YouTubeIframeController {
 fun YouTubeIframePlayerView(
     videoId: String,
     startSeconds: Float = 0f,
+    posterUrl: String = "",
     isVisibleInStage: Boolean = true,
     backgroundPlayback: Boolean = true,
     onControllerReady: (YouTubeIframeController) -> Unit,
@@ -117,6 +127,7 @@ fun YouTubeIframePlayerView(
 
     val controller = remember { YouTubeIframeController() }
     var isPlayerReady by remember { mutableStateOf(false) }
+    var hasStartedPlayingForVideo by remember(safeVideoId) { mutableStateOf(false) }
     var playerViewRef by remember { mutableStateOf<YouTubePlayerView?>(null) }
 
     val iFramePlayerOptions = remember(context) {
@@ -187,8 +198,10 @@ fun YouTubeIframePlayerView(
                             state: PlayerConstants.PlayerState
                         ) {
                             when (state) {
-                                PlayerConstants.PlayerState.PLAYING ->
+                                PlayerConstants.PlayerState.PLAYING -> {
+                                    hasStartedPlayingForVideo = true
                                     currentOnStateChanged(true, false)
+                                }
                                 PlayerConstants.PlayerState.PAUSED ->
                                     currentOnStateChanged(false, false)
                                 PlayerConstants.PlayerState.BUFFERING ->
@@ -233,5 +246,39 @@ fun YouTubeIframePlayerView(
                 }
             }
         )
+
+        // Cover YouTube's initial paused/title/watermark chrome until video frames actually play.
+        AnimatedVisibility(
+            visible = isVisibleInStage && !hasStartedPlayingForVideo,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                if (posterUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = posterUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.35f))
+                    )
+                }
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+        }
     }
 }

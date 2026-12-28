@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.webkit.WebView
 import java.lang.ref.WeakReference
+import kotlin.math.abs
 
 /**
  * Real-finger synthetic touch auto-scroller for WebView.
@@ -17,11 +18,14 @@ import java.lang.ref.WeakReference
  * with zero JavaScript IPC, so it scrolls ordinary pages as well as nested
  * `overflow-y: scroll` containers, Shadow DOM, MangaDex, NamiComi, Instagram, and SPAs.
  *
+ * Supports bi-directional scrolling:
+ * - Positive speed (`0.1f..3.0f`): drags finger upward (`y = 70% -> 24%`) to scroll forward/downward.
+ * - Zero speed (`0f`): stops smoothly while keeping the overlay active.
+ * - Negative speed (`-1.0f`): drags finger downward (`y = 30% -> 76%`) to scroll backward/upward.
+ *
  * Safety invariants:
  * - Always terminates synthetic gestures with [MotionEvent.ACTION_CANCEL] (never `ACTION_UP`)
  *   so Chromium never fires taps, links, heart/like buttons, or unwanted flings.
- * - Uses a safe vertical drag corridor (`x = 42%`, `y = 70% -> 24%`) away from edge-back
- *   swipes, right-side floating action buttons, top toolbars, and bottom pills.
  * - Immediately yields to real user touches and resumes softly after an idle delay.
  */
 internal class BrowserTouchAutoScroller {
@@ -38,10 +42,11 @@ internal class BrowserTouchAutoScroller {
     private var isUserTouching: Boolean = false
     private var isIdlePausedAfterUser: Boolean = false
     private var hasCrossedSlop: Boolean = false
+    private var activeGestureReverse: Boolean = false
 
     private var dragX: Float = 0f
     private var startY: Float = 0f
-    private var topLimitY: Float = 0f
+    private var limitY: Float = 0f
     private var currentY: Float = 0f
     private var touchSlopPx: Float = 24f
     private var density: Float = 1f
@@ -57,7 +62,7 @@ internal class BrowserTouchAutoScroller {
     private val resumeAfterUserRunnable = Runnable {
         if (!isUserTouching) {
             isIdlePausedAfterUser = false
-            if (enabled) {
+            if (isActivelyScrolling()) {
                 lastFrameTimeNs = 0L
                 ensureLoopScheduled()
             }
@@ -67,7 +72,7 @@ internal class BrowserTouchAutoScroller {
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             isLoopScheduled = false
-            if (!enabled || isUserTouching || isIdlePausedAfterUser) {
+            if (!isActivelyScrolling() || isUserTouching || isIdlePausedAfterUser) {
                 return
             }
             val wv = webViewRef?.get()
@@ -97,10 +102,25 @@ internal class BrowserTouchAutoScroller {
                 return
             }
 
+            val wantsReverse = speedMultiplier < 0f
+            if (isGestureActive && activeGestureReverse != wantsReverse) {
+                // Re-anchor cleanly when switching scroll direction across 0x.
+                cancelSyntheticGesture(wv)
+                isWaitingReanchorFrame = true
+                ensureLoopScheduled()
+                return
+            }
+
             if (!isGestureActive) {
+                activeGestureReverse = wantsReverse
                 dragX = w * DRAG_X_FRACTION
-                startY = h * START_Y_FRACTION
-                topLimitY = h * TOP_LIMIT_Y_FRACTION
+                if (wantsReverse) {
+                    startY = h * REVERSE_START_Y_FRACTION
+                    limitY = h * REVERSE_BOTTOM_LIMIT_Y_FRACTION
+                } else {
+                    startY = h * START_Y_FRACTION
+                    limitY = h * TOP_LIMIT_Y_FRACTION
+                }
                 currentY = startY
                 fractionalDeltaPx = 0f
                 hasCrossedSlop = false
@@ -111,11 +131,11 @@ internal class BrowserTouchAutoScroller {
                 return
             }
 
-            // Speed calibrated in dp/sec: 0.4x ≈ 32 dp/s, 1.0x ≈ 80 dp/s, 5.0x ≈ 400 dp/s.
-            val targetPxPerSec = BASE_DP_PER_SEC * speedMultiplier * density
+            // Speed calibrated in dp/sec: 0.4x ≈ 32 dp/s, 1.0x ≈ 80 dp/s, 3.0x ≈ 240 dp/s, -1x ≈ -80 dp/s.
+            val targetPxPerSec = BASE_DP_PER_SEC * abs(speedMultiplier) * density
             fractionalDeltaPx += targetPxPerSec * dtSec
 
-            // Gently nudge across touch slop in ~3 frames so slow speeds (0.4x) begin smoothly
+            // Gently nudge across touch slop in ~3 frames so slow speeds begin smoothly
             // without a noticeable jump or sitting stuck waiting to cross slop.
             val movePx = if (!hasCrossedSlop) {
                 val lead = touchSlopPx * 0.36f
@@ -126,15 +146,16 @@ internal class BrowserTouchAutoScroller {
 
             if (movePx >= 0.25f) {
                 fractionalDeltaPx = (fractionalDeltaPx - movePx).coerceAtLeast(0f)
-                currentY -= movePx
-                val movedTotal = startY - currentY
+                currentY = if (activeGestureReverse) currentY + movePx else currentY - movePx
+                val movedTotal = abs(currentY - startY)
                 if (movedTotal >= touchSlopPx) {
                     hasCrossedSlop = true
                 }
                 val now = SystemClock.uptimeMillis()
-                if (currentY <= topLimitY) {
+                val hitLimit = if (activeGestureReverse) currentY >= limitY else currentY <= limitY
+                if (hitLimit) {
                     // Always re-anchor with ACTION_CANCEL so Chromium never taps or flings.
-                    dispatchTouch(wv, MotionEvent.ACTION_CANCEL, dragX, topLimitY, gestureDownTimeMs, now)
+                    dispatchTouch(wv, MotionEvent.ACTION_CANCEL, dragX, limitY, gestureDownTimeMs, now)
                     isGestureActive = false
                     hasCrossedSlop = false
                     fractionalDeltaPx = 0f
@@ -149,11 +170,15 @@ internal class BrowserTouchAutoScroller {
     }
 
     /**
-     * Synchronizes target WebView, enabled state, and speed multiplier (`0.1f..5.0f`).
+     * Synchronizes target WebView, enabled state, and speed multiplier (`-1.0f`, `0f`, or `0.1f..3.0f`).
      * Safe to call repeatedly from Compose `LaunchedEffect`.
      */
     fun update(webView: WebView?, enabled: Boolean, speed: Float) {
-        val clampedSpeed = speed.coerceIn(MIN_SPEED, MAX_SPEED)
+        val normalizedSpeed = when {
+            speed < -0.05f -> REVERSE_SPEED
+            abs(speed) <= 0.05f -> 0f
+            else -> speed.coerceIn(MIN_FORWARD_SPEED, MAX_FORWARD_SPEED)
+        }
         val prevWv = webViewRef?.get()
         if (prevWv !== webView) {
             cancelSyntheticGesture(prevWv)
@@ -168,18 +193,26 @@ internal class BrowserTouchAutoScroller {
             mainHandler.removeCallbacks(resumeAfterUserRunnable)
         }
 
-        this.speedMultiplier = clampedSpeed
-        val wasEnabled = this.enabled
-        this.enabled = enabled && webView != null
+        val prevDirectionReverse = this.speedMultiplier < 0f
+        this.speedMultiplier = normalizedSpeed
+        val wasRunning = isActivelyScrolling()
+        this.enabled = enabled && webView != null && normalizedSpeed != 0f
 
         if (!this.enabled) {
             mainHandler.removeCallbacks(resumeAfterUserRunnable)
             isIdlePausedAfterUser = false
             cancelSyntheticGesture(webViewRef?.get())
             stopLoop()
-        } else if (!wasEnabled || (!isLoopScheduled && !isUserTouching && !isIdlePausedAfterUser)) {
-            lastFrameTimeNs = 0L
-            ensureLoopScheduled()
+        } else {
+            val nextDirectionReverse = normalizedSpeed < 0f
+            if (wasRunning && prevDirectionReverse != nextDirectionReverse && isGestureActive) {
+                cancelSyntheticGesture(webViewRef?.get())
+                isWaitingReanchorFrame = true
+            }
+            if (!wasRunning || (!isLoopScheduled && !isUserTouching && !isIdlePausedAfterUser)) {
+                lastFrameTimeNs = 0L
+                ensureLoopScheduled()
+            }
         }
     }
 
@@ -202,7 +235,7 @@ internal class BrowserTouchAutoScroller {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (isUserTouching) {
                     isUserTouching = false
-                    if (enabled) {
+                    if (isActivelyScrolling()) {
                         mainHandler.removeCallbacks(resumeAfterUserRunnable)
                         mainHandler.postDelayed(resumeAfterUserRunnable, USER_IDLE_RESUME_MS)
                     } else {
@@ -224,8 +257,10 @@ internal class BrowserTouchAutoScroller {
         webViewRef = null
     }
 
+    private fun isActivelyScrolling(): Boolean = enabled && speedMultiplier != 0f
+
     private fun ensureLoopScheduled() {
-        if (!isLoopScheduled && enabled && !isUserTouching && !isIdlePausedAfterUser) {
+        if (!isLoopScheduled && isActivelyScrolling() && !isUserTouching && !isIdlePausedAfterUser) {
             isLoopScheduled = true
             choreographer.postFrameCallback(frameCallback)
         }
@@ -242,11 +277,16 @@ internal class BrowserTouchAutoScroller {
 
     private fun cancelSyntheticGesture(wv: WebView?) {
         if (isGestureActive && wv != null && wv.isAttachedToWindow) {
+            val safeY = if (activeGestureReverse) {
+                currentY.coerceAtMost(limitY)
+            } else {
+                currentY.coerceAtLeast(limitY)
+            }
             dispatchTouch(
                 wv = wv,
                 action = MotionEvent.ACTION_CANCEL,
                 x = dragX,
-                y = currentY.coerceAtLeast(topLimitY),
+                y = safeY,
                 downTime = gestureDownTimeMs,
                 eventTime = SystemClock.uptimeMillis()
             )
@@ -279,13 +319,16 @@ internal class BrowserTouchAutoScroller {
     }
 
     private companion object {
-        const val MIN_SPEED = 0.1f
-        const val MAX_SPEED = 5.0f
+        const val REVERSE_SPEED = -1.0f
+        const val MIN_FORWARD_SPEED = 0.1f
+        const val MAX_FORWARD_SPEED = 3.0f
         const val BASE_DP_PER_SEC = 80f
         const val DEFAULT_FRAME_DT_SEC = 1f / 60f
         const val DRAG_X_FRACTION = 0.42f
         const val START_Y_FRACTION = 0.70f
         const val TOP_LIMIT_Y_FRACTION = 0.24f
+        const val REVERSE_START_Y_FRACTION = 0.30f
+        const val REVERSE_BOTTOM_LIMIT_Y_FRACTION = 0.76f
         const val USER_IDLE_RESUME_MS = 1_100L
     }
 }

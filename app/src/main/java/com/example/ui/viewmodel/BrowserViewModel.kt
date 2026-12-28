@@ -409,7 +409,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setAutoScrollSpeed(speed: Float) {
-        _autoScrollSpeed.value = speed.coerceIn(0.1f, 5.0f)
+        val normalized = when {
+            speed < -0.05f -> -1.0f
+            kotlin.math.abs(speed) <= 0.05f -> 0.0f
+            else -> (kotlin.math.round(speed.coerceIn(0.1f, 3.0f) * 10f) / 10f)
+        }
+        _autoScrollSpeed.value = normalized
     }
 
     fun setFullscreen(enabled: Boolean) {

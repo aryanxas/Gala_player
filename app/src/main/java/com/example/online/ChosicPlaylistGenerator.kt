@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.widget.FrameLayout
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -101,7 +102,9 @@ object ChosicPlaylistGenerator {
         onProgress: (String) -> Unit = {}
     ): ChosicFetchResult {
         val cleanTitle = ChosicSeedCleaner.cleanTrackTitle(seedTitle)
-        val seedQuery = ChosicSeedCleaner.buildSeedQuery(seedTitle, seedArtist)
+        val queryVariants = ChosicSeedCleaner.buildSeedQueryVariants(seedTitle, seedArtist)
+        val seedQuery = queryVariants.firstOrNull()
+            ?: ChosicSeedCleaner.buildSeedQuery(seedTitle, seedArtist)
         if (seedQuery.isBlank()) {
             return ChosicFetchResult.Error("No track metadata available for Chosic seed.")
         }
@@ -109,7 +112,7 @@ object ChosicPlaylistGenerator {
         val appContext = context.applicationContext
         AppDiagnostics.info(
             "ChosicAS",
-            "Starting offscreen Chosic generation for '$seedQuery'",
+            "Starting offscreen Chosic generation for '$seedQuery' (${queryVariants.size} variants)",
             code = "CHOSIC_START"
         )
         onProgress("Loading Chosic…")
@@ -120,6 +123,7 @@ object ChosicPlaylistGenerator {
                     appContext = appContext,
                     seedQuery = seedQuery,
                     fallbackTitleQuery = cleanTitle,
+                    queryVariants = queryVariants,
                     seedTitle = seedTitle,
                     seedArtist = seedArtist,
                     onProgress = onProgress
@@ -139,6 +143,7 @@ object ChosicPlaylistGenerator {
         appContext: Context,
         seedQuery: String,
         fallbackTitleQuery: String,
+        queryVariants: List<String>,
         seedTitle: String,
         seedArtist: String,
         onProgress: (String) -> Unit
@@ -172,6 +177,7 @@ object ChosicPlaylistGenerator {
                     view.onPause()
                     view.loadUrl("about:blank")
                     view.clearHistory()
+                    (view.parent as? ViewGroup)?.removeView(view)
                     view.removeAllViews()
                     view.destroy()
                 }
@@ -276,7 +282,8 @@ object ChosicPlaylistGenerator {
         val automationJs = buildAutomationJs(
             seedQuery = seedQuery,
             fallbackTitleQuery = fallbackTitleQuery,
-            targetSize = ChosicSeedCleaner.MAX_AS_TRACKS
+            targetSize = ChosicSeedCleaner.MAX_AS_TRACKS,
+            queryVariants = queryVariants
         )
 
         fun injectAutomation(targetView: WebView?) {
@@ -312,13 +319,26 @@ object ChosicPlaylistGenerator {
                 userAgentString = MOBILE_CHROME_UA
             }
 
-            // Give the offscreen WebView a real mobile viewport so CSS layout,
-            // window.innerWidth/innerHeight, and getBoundingClientRect() work properly.
-            view.measure(
-                View.MeasureSpec.makeMeasureSpec(OFFSCREEN_WIDTH_PX, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(OFFSCREEN_HEIGHT_PX, View.MeasureSpec.EXACTLY)
-            )
-            view.layout(0, 0, OFFSCREEN_WIDTH_PX, OFFSCREEN_HEIGHT_PX)
+            // Attach invisibly to the live Activity window when available so Chromium does not
+            // throttle timers, focus events, autocomplete AJAX, or Cloudflare checks.
+            val host = hostContainerRef?.get()?.takeIf { it.isAttachedToWindow }
+            if (host != null) {
+                val width = host.width.takeIf { it >= 360 } ?: OFFSCREEN_WIDTH_PX
+                val height = host.height.takeIf { it >= 640 } ?: OFFSCREEN_HEIGHT_PX
+                view.alpha = 0f
+                view.translationX = -10_000f
+                view.isClickable = false
+                view.isFocusable = false
+                view.isFocusableInTouchMode = false
+                view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                host.addView(view, FrameLayout.LayoutParams(width, height))
+            } else {
+                view.measure(
+                    View.MeasureSpec.makeMeasureSpec(OFFSCREEN_WIDTH_PX, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(OFFSCREEN_HEIGHT_PX, View.MeasureSpec.EXACTLY)
+                )
+                view.layout(0, 0, OFFSCREEN_WIDTH_PX, OFFSCREEN_HEIGHT_PX)
+            }
             view.onResume()
             view.resumeTimers()
 
@@ -344,8 +364,14 @@ object ChosicPlaylistGenerator {
                 ): WebResourceResponse? {
                     val host = request?.url?.host
                     if (isBlockedResourceHost(host)) {
+                        val path = request?.url?.path.orEmpty().lowercase(Locale.ROOT)
+                        val mime = if (path.endsWith(".js") || path.endsWith(".mjs")) {
+                            "text/javascript"
+                        } else {
+                            "text/plain"
+                        }
                         return WebResourceResponse(
-                            "text/plain",
+                            mime,
                             "utf-8",
                             ByteArrayInputStream(ByteArray(0))
                         )
@@ -682,8 +708,17 @@ object ChosicPlaylistGenerator {
     fun buildAutomationJs(
         seedQuery: String,
         fallbackTitleQuery: String,
-        targetSize: Int = ChosicSeedCleaner.MAX_AS_TRACKS
+        targetSize: Int = ChosicSeedCleaner.MAX_AS_TRACKS,
+        queryVariants: List<String> = listOf(seedQuery, fallbackTitleQuery)
     ): String {
+        val mergedVariants = LinkedHashSet<String>()
+        if (seedQuery.isNotBlank()) mergedVariants.add(seedQuery.trim())
+        queryVariants.forEach { v ->
+            val trimmed = v.trim()
+            if (trimmed.length >= 2) mergedVariants.add(trimmed)
+        }
+        if (fallbackTitleQuery.isNotBlank()) mergedVariants.add(fallbackTitleQuery.trim())
+        val variantsJson = org.json.JSONArray(mergedVariants.take(5).toList()).toString()
         val qPrimary = JSONObject.quote(seedQuery)
         val qFallback = JSONObject.quote(fallbackTitleQuery)
         return """
@@ -696,13 +731,19 @@ object ChosicPlaylistGenerator {
 
   var PRIMARY_QUERY = $qPrimary;
   var FALLBACK_QUERY = $qFallback;
+  var QUERY_VARIANTS = $variantsJson;
+  if (!QUERY_VARIANTS || QUERY_VARIANTS.length === 0) {
+    QUERY_VARIANTS = [PRIMARY_QUERY];
+  }
   var TARGET_SIZE = $targetSize;
-  var activeQuery = PRIMARY_QUERY;
-  var triedFallback = false;
+  var variantIndex = 0;
+  var activeQuery = QUERY_VARIANTS[0] || PRIMARY_QUERY;
   var songTabClicked = false;
   var customizeOpened = false;
   var sizeConfigured = false;
   var generateClicked = false;
+  var consentDismissed = false;
+  var preGenerateCount = 0;
   var stage = 'SEARCH_INPUT';
   var stageTicks = 0;
   var lastTrackCount = 0;
@@ -749,8 +790,7 @@ object ChosicPlaylistGenerator {
   }
 
   function setNativeInputValue(input, value) {
-    fireClick(input);
-    input.focus();
+    try { input.focus(); } catch (e) {}
     try {
       var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
       var setter = proto && Object.getOwnPropertyDescriptor(proto, 'value');
@@ -780,17 +820,43 @@ object ChosicPlaylistGenerator {
       input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key: lastChar }));
       input.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
     } catch (e) {}
+    try {
+      if (window.jQuery) {
+        window.jQuery(input).val(value).trigger('input').trigger('keyup');
+      }
+    } catch (e) {}
   }
 
   function fireClick(el) {
     if (!el) return;
-    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function(type) {
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(type) {
       try {
         var EvCtor = type.indexOf('pointer') === 0 && window.PointerEvent ? PointerEvent : MouseEvent;
         el.dispatchEvent(new EvCtor(type, { bubbles: true, cancelable: true, view: window }));
       } catch (e) {}
     });
-    try { if (typeof el.click === 'function') el.click(); } catch (e) {}
+    try {
+      if (typeof el.click === 'function') {
+        el.click();
+      } else {
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      }
+    } catch (e) {}
+  }
+
+  function dismissConsentBannerIfNeeded() {
+    if (consentDismissed) return;
+    var btns = document.querySelectorAll('#qc-cmp2-ui button, .cc-dismiss, .cc-allow, [id*="consent"] button, [class*="consent"] button, [class*="cookie"] button');
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      if (!isVisible(b)) continue;
+      var t = norm(b.innerText || '');
+      if (t === 'agree' || t === 'accept' || t === 'accept all' || t === 'i agree' || t === 'got it' || t === 'allow all') {
+        consentDismissed = true;
+        fireClick(b);
+        return;
+      }
+    }
   }
 
   function detectCaptchaOrChallenge() {
@@ -899,7 +965,13 @@ object ChosicPlaylistGenerator {
       l.indexOf('loading ') === 0 ||
       l.indexOf('searching') !== -1 ||
       l.indexOf('type to search') !== -1 ||
-      l.indexOf('enter a song') !== -1;
+      l.indexOf('enter a song') !== -1 ||
+      l === 'see all' ||
+      l.indexOf('see all ') === 0 ||
+      l === 'show more' ||
+      l === 'view all' ||
+      l.indexOf('more results') !== -1 ||
+      l.indexOf('search for ') === 0;
   }
 
   function findSuggestions(inputEl) {
@@ -1139,6 +1211,7 @@ object ChosicPlaylistGenerator {
     }
 
     if (stage === 'SEARCH_INPUT') {
+      dismissConsentBannerIfNeeded();
       ensureSongCategory();
       var input = findSearchInput();
       if (input) {
@@ -1156,28 +1229,31 @@ object ChosicPlaylistGenerator {
     }
 
     if (stage === 'WAIT_SUGGESTION') {
+      dismissConsentBannerIfNeeded();
       var inp = findSearchInput();
       var suggestions = findSuggestions(inp);
       if (suggestions.length > 0) {
         var top = pickBestSuggestion(suggestions, activeQuery);
         matchedSeedLabel = cleanText(top.innerText || activeQuery).slice(0, 80);
+        preGenerateCount = existing.length;
         progress('Selected top match…');
-        fireClick(top);
         var innerTarget = top.querySelector && top.querySelector('a, button');
-        if (innerTarget && innerTarget !== top) {
+        if (innerTarget && innerTarget !== top && isVisible(innerTarget)) {
           fireClick(innerTarget);
+        } else {
+          fireClick(top);
         }
         stage = 'CONFIGURE_AND_GENERATE';
         stageTicks = 0;
-      } else if (stageTicks >= 10 && !triedFallback && FALLBACK_QUERY && norm(FALLBACK_QUERY) !== norm(activeQuery)) {
-        triedFallback = true;
-        activeQuery = FALLBACK_QUERY;
+      } else if (stageTicks >= 8 && variantIndex + 1 < QUERY_VARIANTS.length) {
+        variantIndex++;
+        activeQuery = QUERY_VARIANTS[variantIndex];
         if (inp) {
           progress('Retrying with "' + activeQuery + '"…');
           setNativeInputValue(inp, activeQuery);
         }
         stageTicks = 0;
-      } else if (stageTicks >= 20) {
+      } else if (stageTicks >= 16) {
         fail('No matching song suggestion found on Chosic for "' + activeQuery + '".');
         return;
       }
@@ -1187,8 +1263,8 @@ object ChosicPlaylistGenerator {
     }
 
     if (stage === 'CONFIGURE_AND_GENERATE') {
-      // Chosic generates 100 songs by default and shows Customize only after clicking Generate.
-      if (existing.length >= 2) {
+      // Only treat existing tracks as auto-generated results if the count grew after selection.
+      if (existing.length > preGenerateCount + 2) {
         stage = 'WAIT_RESULTS';
         stageTicks = 0;
       } else if (stageTicks >= 1) {
@@ -1197,6 +1273,9 @@ object ChosicPlaylistGenerator {
         }
         if (findAndClickGenerate()) {
           generateClicked = true;
+          stage = 'WAIT_RESULTS';
+          stageTicks = 0;
+        } else if (stageTicks >= 3 && existing.length >= 5) {
           stage = 'WAIT_RESULTS';
           stageTicks = 0;
         } else if (stageTicks > 14) {

@@ -21,6 +21,9 @@ import com.example.playback.PlaybackControllerClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
@@ -49,6 +52,13 @@ class GalaApplication : Application() {
         private set
     lateinit var uiFeedback: UiFeedbackManager
         private set
+
+    private val _externalPlaybackActions = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val externalPlaybackActions: SharedFlow<String> = _externalPlaybackActions.asSharedFlow()
+
+    fun emitExternalPlaybackAction(action: String) {
+        _externalPlaybackActions.tryEmit(action)
+    }
 
     override fun onCreate() {
         super.onCreate()

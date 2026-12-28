@@ -296,6 +296,7 @@ fun NowPlayingOverlay(
     onYouTubeEnded: () -> Unit = {},
     onYouTubeError: (ResolvedAudioStream, Long) -> Unit = { _, _ -> },
     onSwitchToAudioFallback: (ResolvedAudioStream, Long) -> Unit = { _, _ -> },
+    onSwitchToVideoMode: (ResolvedAudioStream, Long) -> Unit = { _, _ -> },
     onYtVideoSlotChanged: (rectInRoot: androidx.compose.ui.geometry.Rect?, isVisible: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
@@ -305,7 +306,12 @@ fun NowPlayingOverlay(
         mutableStateOf(activeOnlineStream?.hasVideo == true)
     }
 
+    val activeStreamVideoId = remember(activeOnlineStream?.youtubeVideoId, activeOnlineStream?.sourcePageUrl) {
+        activeOnlineStream?.youtubeVideoId?.takeIf { it.isNotBlank() }
+            ?: activeOnlineStream?.sourcePageUrl?.let { SnapWcMp4Extractor.extractYouTubeVideoId(it) }.orEmpty()
+    }
     val hasActiveVideo = activeOnlineStream?.hasVideo == true
+    val canSwitchToVideo = activeOnlineStream != null && (hasActiveVideo || activeStreamVideoId.isNotBlank())
     val isOnlineVideoMode = activeOnlineStream != null && hasActiveVideo && isVideoModeEnabled
 
     BackHandler {
@@ -923,11 +929,11 @@ fun NowPlayingOverlay(
                         val showVideoStage = hasActiveVideo && isVideoModeEnabled
 
                         val videoAudioTogglePill: @Composable () -> Unit = {
-                            if (hasActiveVideo) {
+                            if (canSwitchToVideo) {
                                 val selectedBg = atm.primary
                                 val selectedFg = Color(0xFF060609)
                                 val idleFg = Color.White
-                                val selectedVideoIdx = if (isVideoModeEnabled) 0 else 1
+                                val selectedVideoIdx = if (isOnlineVideoMode) 0 else 1
                                 Box(
                                     modifier = Modifier
                                         .width(244.dp)
@@ -968,7 +974,15 @@ fun NowPlayingOverlay(
                                                     .weight(1f)
                                                     .fillMaxHeight()
                                                     .clip(CircleShape)
-                                                    .clickable { isVideoModeEnabled = true }
+                                                    .clickable {
+                                                        val stream = activeOnlineStream
+                                                        if (hasActiveVideo) {
+                                                            isVideoModeEnabled = true
+                                                        } else if (stream != null && canSwitchToVideo) {
+                                                            isVideoModeEnabled = true
+                                                            onSwitchToVideoMode(stream, snapshot.positionMs)
+                                                        }
+                                                    }
                                                     .testTag("np_mode_video_btn"),
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -979,15 +993,15 @@ fun NowPlayingOverlay(
                                                     Icon(
                                                         imageVector = Icons.Rounded.Videocam,
                                                         contentDescription = "Video mode",
-                                                        tint = if (isVideoModeEnabled) selectedFg else idleFg,
+                                                        tint = if (isOnlineVideoMode) selectedFg else idleFg,
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Text(
                                                         text = "Video",
                                                         style = MaterialTheme.typography.labelLarge.copy(
-                                                            fontWeight = FontWeight.Bold
+                                                            fontWeight = if (isOnlineVideoMode) FontWeight.Bold else FontWeight.SemiBold
                                                         ),
-                                                        color = if (isVideoModeEnabled) selectedFg else idleFg
+                                                        color = if (isOnlineVideoMode) selectedFg else idleFg
                                                     )
                                                 }
                                             }
@@ -998,7 +1012,8 @@ fun NowPlayingOverlay(
                                                     .clip(CircleShape)
                                                     .clickable {
                                                         val stream = activeOnlineStream
-                                                        if (stream != null && stream.isYouTubeIframe) {
+                                                        if (stream != null && stream.hasVideo) {
+                                                            isVideoModeEnabled = false
                                                             onSwitchToAudioFallback(stream, snapshot.positionMs)
                                                         } else {
                                                             isVideoModeEnabled = false
@@ -1014,15 +1029,15 @@ fun NowPlayingOverlay(
                                                     Icon(
                                                         imageVector = Icons.Rounded.GraphicEq,
                                                         contentDescription = "Audio mode",
-                                                        tint = if (!isVideoModeEnabled) selectedFg else idleFg,
+                                                        tint = if (!isOnlineVideoMode) selectedFg else idleFg,
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Text(
                                                         text = "Audio",
                                                         style = MaterialTheme.typography.labelLarge.copy(
-                                                            fontWeight = if (!isVideoModeEnabled) FontWeight.Bold else FontWeight.SemiBold
+                                                            fontWeight = if (!isOnlineVideoMode) FontWeight.Bold else FontWeight.SemiBold
                                                         ),
-                                                        color = if (!isVideoModeEnabled) selectedFg else idleFg
+                                                        color = if (!isOnlineVideoMode) selectedFg else idleFg
                                                     )
                                                 }
                                             }
@@ -1038,10 +1053,10 @@ fun NowPlayingOverlay(
 
                         val mp4VideoFrame: @Composable (Modifier) -> Unit = { frameMod ->
                             val stream = activeOnlineStream
-                            val frameInsetDp = 16.dp
+                            val frameInsetDp = 12.dp
                             Box(
                                 modifier = frameMod
-                                    .aspectRatio(1f)
+                                    .aspectRatio(16f / 9f)
                                     .then(if (isOnlineVideoMode) Modifier else stageSwipeModifier),
                                 contentAlignment = Alignment.Center
                             ) {

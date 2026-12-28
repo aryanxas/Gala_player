@@ -1,10 +1,18 @@
 package com.example.playback
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -67,11 +75,25 @@ class GalaPlaybackService : MediaLibraryService() {
         const val CMD_TOGGLE_FAVORITE = "com.example.gala.TOGGLE_FAVORITE"
         const val CMD_CYCLE_REPEAT = "com.example.gala.CYCLE_REPEAT"
         const val EXTRA_FINGERPRINT = "fingerprint"
+
+        const val ACTION_SYNC_EXTERNAL = "com.example.gala.ACTION_SYNC_EXTERNAL"
+        const val ACTION_STOP_EXTERNAL = "com.example.gala.ACTION_STOP_EXTERNAL"
+        const val ACTION_EXT_TOGGLE_PLAY = "com.example.gala.ACTION_EXT_TOGGLE_PLAY"
+        const val ACTION_EXT_NEXT = "com.example.gala.ACTION_EXT_NEXT"
+        const val ACTION_EXT_PREV = "com.example.gala.ACTION_EXT_PREV"
+        const val EXTRA_EXT_TITLE = "ext_title"
+        const val EXTRA_EXT_ARTIST = "ext_artist"
+        const val EXTRA_EXT_PLAYING = "ext_playing"
+        private const val EXTERNAL_NOTIF_CHANNEL_ID = "gala_playback"
+        private const val EXTERNAL_NOTIF_ID = 4107
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaLibrarySession: MediaLibrarySession? = null
     private lateinit var player: ExoPlayer
+    private var externalPlaybackActive: Boolean = false
+    private var externalWakeLock: PowerManager.WakeLock? = null
+    private var externalWifiLock: WifiManager.WifiLock? = null
 
     private val app: GalaApplication get() = application as GalaApplication
 
@@ -394,18 +416,130 @@ class GalaPlaybackService : MediaLibraryService() {
             .build()
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_SYNC_EXTERNAL -> {
+                val title = intent.getStringExtra(EXTRA_EXT_TITLE).orEmpty().ifBlank { "Playing online" }
+                val artist = intent.getStringExtra(EXTRA_EXT_ARTIST).orEmpty().ifBlank { "YT Music" }
+                val isPlaying = intent.getBooleanExtra(EXTRA_EXT_PLAYING, true)
+                externalPlaybackActive = true
+                updateExternalLocks(active = isPlaying)
+                val notification = buildExternalNotification(title, artist, isPlaying)
+                runCatching {
+                    val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    } else {
+                        0
+                    }
+                    ServiceCompat.startForeground(this, EXTERNAL_NOTIF_ID, notification, fgType)
+                }
+                return START_STICKY
+            }
+            ACTION_STOP_EXTERNAL -> {
+                externalPlaybackActive = false
+                updateExternalLocks(active = false)
+                runCatching {
+                    if (!::player.isInitialized || !player.isPlaying) {
+                        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    } else {
+                        getSystemService(NotificationManager::class.java)?.cancel(EXTERNAL_NOTIF_ID)
+                    }
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_EXT_TOGGLE_PLAY,
+            ACTION_EXT_NEXT,
+            ACTION_EXT_PREV -> {
+                intent.action?.let { app.emitExternalPlaybackAction(it) }
+                return START_STICKY
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun updateExternalLocks(active: Boolean) {
+        if (active) {
+            if (externalWakeLock?.isHeld != true) {
+                externalWakeLock = runCatching {
+                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GalaPlayer:YtServiceWake")?.apply {
+                        setReferenceCounted(false)
+                        acquire(4L * 60L * 60L * 1000L)
+                    }
+                }.getOrNull()
+            }
+            if (externalWifiLock?.isHeld != true) {
+                externalWifiLock = runCatching {
+                    val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    @Suppress("DEPRECATION")
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    wm?.createWifiLock(mode, "GalaPlayer:YtServiceWifi")?.apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                }.getOrNull()
+            }
+        } else {
+            runCatching { if (externalWakeLock?.isHeld == true) externalWakeLock?.release() }
+            externalWakeLock = null
+            runCatching { if (externalWifiLock?.isHeld == true) externalWifiLock?.release() }
+            externalWifiLock = null
+        }
+    }
+
+    private fun buildExternalNotification(title: String, artist: String, isPlaying: Boolean): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            10,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        fun actionPending(code: Int, action: String): PendingIntent = PendingIntent.getService(
+            this,
+            code,
+            Intent(this, GalaPlaybackService::class.java).setAction(action),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val toggleIcon = if (isPlaying) {
+            android.R.drawable.ic_media_pause
+        } else {
+            android.R.drawable.ic_media_play
+        }
+        val toggleLabel = if (isPlaying) "Pause" else "Play"
+        return NotificationCompat.Builder(this, EXTERNAL_NOTIF_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(title)
+            .setContentText(artist)
+            .setContentIntent(openAppIntent)
+            .setOngoing(isPlaying)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .addAction(android.R.drawable.ic_media_previous, "Previous", actionPending(11, ACTION_EXT_PREV))
+            .addAction(toggleIcon, toggleLabel, actionPending(12, ACTION_EXT_TOGGLE_PLAY))
+            .addAction(android.R.drawable.ic_media_next, "Next", actionPending(13, ACTION_EXT_NEXT))
+            .build()
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
         return mediaLibrarySession
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = mediaLibrarySession?.player
-        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) {
+        if (!externalPlaybackActive && (p == null || !p.playWhenReady || p.mediaItemCount == 0)) {
             stopSelf()
         }
     }
 
     override fun onDestroy() {
+        externalPlaybackActive = false
+        updateExternalLocks(active = false)
         app.effectsController.release()
         app.visualizerProcessor.decayToSilence()
         mediaLibrarySession?.run {

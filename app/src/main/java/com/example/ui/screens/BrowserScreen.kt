@@ -430,6 +430,7 @@ fun BrowserScreen(
     // Drive Choreographer real-finger synthetic touch auto-scroll (works on MangaDex, NamiComi, Instagram, SPAs!)
     val shouldRunAutoScroll = autoScrollEnabled &&
         !autoScrollPaused &&
+        kotlin.math.abs(autoScrollSpeed) > 0.05f &&
         !isOfflineMode &&
         activeTab.url.isNotBlank() &&
         isLifecycleResumed &&
@@ -1147,107 +1148,30 @@ fun BrowserScreen(
             }
         }
 
-        // High-contrast floating auto-scroll pill (Play/Pause + fine speed control + Close)
+        // Vertical volume-style bi-directional auto-scroll pill docked along the right edge
         AnimatedVisibility(
             visible = autoScrollEnabled && activeTab.url.isNotBlank() && !showDownloadsPage,
             enter = com.example.ui.components.GalaMotion.panelFadeEnter(),
             exit = com.example.ui.components.GalaMotion.panelFadeExit(),
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(
-                    bottom = if (!isFullscreen && !showOnlineBubbleControls && (currentTrack != null || activeOnlineStream != null)) {
-                        82.dp
-                    } else {
-                        24.dp
-                    }
-                )
+                .align(Alignment.CenterEnd)
+                .padding(end = 10.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Color(0xFF091017).copy(alpha = 0.96f),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (autoScrollPaused) Color.White.copy(alpha = 0.34f) else chromeAccent.copy(alpha = 0.72f)
-                ),
-                shadowElevation = 12.dp
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 6.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            feedback?.buttonTap()
-                            browserViewModel.toggleAutoScrollPaused()
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (autoScrollPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            contentDescription = if (autoScrollPaused) "Resume auto scroll" else "Pause auto scroll",
-                            tint = if (autoScrollPaused) Color.White else chromeAccent,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    Text(
-                        text = if (autoScrollPaused) "Paused" else "Auto scroll",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (autoScrollPaused) Color.White.copy(alpha = 0.80f) else chromeAccent,
-                        maxLines = 1
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .clickable {
-                                feedback?.buttonTap()
-                                val step = if (autoScrollSpeed <= 1.0f) 0.1f else 0.5f
-                                browserViewModel.setAutoScrollSpeed(autoScrollSpeed - step)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("−", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    }
-                    Text(
-                        text = "%.1fx".format(autoScrollSpeed),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.width(38.dp)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                            .clickable {
-                                feedback?.buttonTap()
-                                val step = if (autoScrollSpeed < 1.0f) 0.1f else 0.5f
-                                browserViewModel.setAutoScrollSpeed(autoScrollSpeed + step)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("+", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    }
-                    IconButton(
-                        onClick = {
-                            feedback?.buttonTap()
-                            browserViewModel.setAutoScrollEnabled(false)
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Stop auto scroll",
-                            tint = chromeAccent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+            VerticalAutoScrollPill(
+                speed = autoScrollSpeed,
+                paused = autoScrollPaused,
+                onSpeedChange = { nextSpeed ->
+                    browserViewModel.setAutoScrollSpeed(nextSpeed)
+                },
+                onTogglePause = {
+                    feedback?.buttonTap()
+                    browserViewModel.toggleAutoScrollPaused()
+                },
+                onClose = {
+                    feedback?.buttonTap()
+                    browserViewModel.setAutoScrollEnabled(false)
                 }
-            }
+            )
         }
 
         // Floating screen dimmer slider card

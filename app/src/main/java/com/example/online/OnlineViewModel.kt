@@ -1926,6 +1926,58 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
+     * Switches a YouTube-backed stream from Audio mode back to Video mode at [positionMs],
+     * preferring a direct muxed MP4 stream (no YouTube chrome/logo) and falling back to
+     * YouTube IFrame if direct extraction is unavailable.
+     */
+    fun switchToVideoMode(
+        stream: ResolvedAudioStream,
+        positionMs: Long,
+        onReady: (ResolvedAudioStream, Long) -> Unit
+    ) {
+        if (!_uiState.value.onlineEnabled || offlineModeActive.get()) return
+        val ytId = stream.youtubeVideoId.ifBlank {
+            SnapWcMp4Extractor.extractYouTubeVideoId(stream.sourcePageUrl).orEmpty()
+        }
+        if (ytId.isBlank()) return
+        resolveJob?.cancel()
+        resolveJob = viewModelScope.launch {
+            _uiState.update { it.copy(isResolvingStream = true, errorMessage = null) }
+            val track = OnlineTrack(
+                title = stream.title,
+                artist = stream.artist,
+                pageUrl = stream.sourcePageUrl.ifBlank { "https://music.youtube.com/watch?v=$ytId" },
+                durationSeconds = stream.durationSeconds,
+                thumbnailUrl = stream.thumbnailUrl,
+                service = OnlineService.YOUTUBE_MUSIC,
+                viewCount = stream.viewCount,
+                genre = stream.genre,
+                resolvedVideoId = ytId
+            )
+            when (
+                val result = NewPipeService.resolveWithSoundCloudFallback(
+                    track = track,
+                    context = getApplication(),
+                    forceAudioFallback = false
+                )
+            ) {
+                is OnlineResult.Success -> {
+                    if (offlineModeActive.get()) {
+                        _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null) }
+                        return@launch
+                    }
+                    _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null, errorMessage = null) }
+                    onReady(result.data, positionMs.coerceAtLeast(0L))
+                }
+                is OnlineResult.Disabled -> handleResolveFailure(result.message)
+                is OnlineResult.Unavailable -> handleResolveFailure(result.message)
+                is OnlineResult.RateLimited -> handleResolveFailure(result.message)
+                is OnlineResult.Error -> handleResolveFailure(result.message)
+            }
+        }
+    }
+
+    /**
      * Loads SoundCloud Up Next queue for a new seed track.
      * IMPORTANT: If the song is ALREADY inside the current queue (e.g. user tapped next/prev
      * or picked another song in the drawer), the queue list stays untouched — only the active
