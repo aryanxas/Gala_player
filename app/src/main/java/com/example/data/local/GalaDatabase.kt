@@ -23,14 +23,18 @@ import kotlinx.coroutines.launch
         EqPresetEntity::class,
         BrowserShortcutEntity::class,
         BrowserHistoryEntity::class,
-        BrowserDownloadEntity::class
+        BrowserDownloadEntity::class,
+        ListeningHistoryEntity::class,
+        TrackSignalEntity::class,
+        GenreAffinityEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class GalaDatabase : RoomDatabase() {
     abstract fun galaDao(): GalaDao
     abstract fun browserDao(): BrowserDao
+    abstract fun tasteHistoryDao(): TasteHistoryDao
 
     companion object {
         @Volatile
@@ -276,6 +280,82 @@ abstract class GalaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `listening_history` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `trackKey` TEXT NOT NULL,
+                        `pageUrl` TEXT NOT NULL,
+                        `videoId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `artworkUrl` TEXT NOT NULL,
+                        `genre` TEXT NOT NULL,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `eventType` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_history_trackKey` ON `listening_history` (`trackKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_history_timestampMs` ON `listening_history` (`timestampMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_history_genre` ON `listening_history` (`genre`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_history_artist` ON `listening_history` (`artist`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_history_eventType_timestampMs` ON `listening_history` (`eventType`, `timestampMs`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `track_signals` (
+                        `trackKey` TEXT NOT NULL,
+                        `pageUrl` TEXT NOT NULL,
+                        `videoId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `artworkUrl` TEXT NOT NULL,
+                        `genre` TEXT NOT NULL,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `playCount` INTEGER NOT NULL,
+                        `completionCount` INTEGER NOT NULL,
+                        `skipCount` INTEGER NOT NULL,
+                        `playlistAddCount` INTEGER NOT NULL,
+                        `isFavorite` INTEGER NOT NULL,
+                        `isExcluded` INTEGER NOT NULL,
+                        `lastPlayedMs` INTEGER NOT NULL,
+                        `lastSkippedMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`trackKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_signals_genre` ON `track_signals` (`genre`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_signals_artist` ON `track_signals` (`artist`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_signals_lastPlayedMs` ON `track_signals` (`lastPlayedMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_signals_isFavorite` ON `track_signals` (`isFavorite`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_track_signals_isExcluded` ON `track_signals` (`isExcluded`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `genre_affinity` (
+                        `genre` TEXT NOT NULL,
+                        `playCount` INTEGER NOT NULL,
+                        `skipCount` INTEGER NOT NULL,
+                        `isExplicitlySelected` INTEGER NOT NULL,
+                        `score` REAL NOT NULL,
+                        `lastUpdatedMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`genre`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_genre_affinity_score` ON `genre_affinity` (`score`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_genre_affinity_isExplicitlySelected` ON `genre_affinity` (`isExplicitlySelected`)")
+
+                // Performance indexes for frequently sorted columns
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_tracks_lastPlayedMs` ON `tracks` (`lastPlayedMs`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_browser_history_visitedAtMs` ON `browser_history` (`visitedAtMs`)")
+            }
+        }
+
         private fun seedEqPresetsSync(db: SupportSQLiteDatabase) {
             builtInEqPresets.forEach { preset ->
                 val cv = ContentValues().apply {
@@ -313,7 +393,7 @@ abstract class GalaDatabase : RoomDatabase() {
                     GalaDatabase::class.java,
                     "gala_player.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

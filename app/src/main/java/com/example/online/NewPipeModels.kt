@@ -59,7 +59,19 @@ data class ResolvedAudioStream(
     val hasVideo: Boolean = false,
     val refererUrl: String = "",
     val isYouTubeIframe: Boolean = false,
-    val youtubeVideoId: String = ""
+    val youtubeVideoId: String = "",
+    val separateAudioUrl: String = "",
+    val audioCodec: String = "",
+    val audioSampleRateHz: Int = 0,
+    val audioChannels: Int = 0,
+    val audioIsLossless: Boolean = false,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val videoCodec: String = "",
+    val videoFps: Int = 0,
+    val deliveryModeLabel: String = "",
+    val videoQualitySelected: com.example.playback.VideoQualityPreference = com.example.playback.VideoQualityPreference.DEFAULT,
+    val audioQualitySelected: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT
 )
 
 sealed class OnlineResult<out T> {

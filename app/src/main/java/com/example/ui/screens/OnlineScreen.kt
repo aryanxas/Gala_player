@@ -20,6 +20,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import com.example.diagnostics.PerformanceTracker
+import com.example.engine.taste.RecommendationEngine
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
@@ -140,6 +148,7 @@ fun OnlineHomeContent(
     onPlayResolvedStream: (ResolvedAudioStream) -> Unit,
     onAddToUpNext: (OnlineTrack) -> Unit = {},
     onOpenNowPlaying: () -> Unit = {},
+    onOpenManageTaste: () -> Unit = {},
     topBarContentPadding: Dp = 0.dp,
     bottomContentPadding: Dp = 20.dp,
     modifier: Modifier = Modifier
@@ -363,17 +372,57 @@ fun OnlineHomeContent(
     val forYouColumns = remember(forYouSource) {
         forYouSource.chunked(5).take(14)
     }
-    val historyColumns = remember(uiState.recentTracks) {
-        uiState.recentTracks.chunked(5)
+    val listState = rememberLazyListState()
+    val feedPagination = uiState.feedPagination
+    val forYouVerticalTracks = remember(feedPagination.items, uiState.forYouTracks) {
+        if (feedPagination.items.isNotEmpty()) feedPagination.items else uiState.forYouTracks
+    }
+    val historyTracks = remember(uiState.recentlyPlayedFromDb, uiState.recentTracks) {
+        if (uiState.recentlyPlayedFromDb.isNotEmpty()) uiState.recentlyPlayedFromDb else uiState.recentTracks
+    }
+    val historyColumns = remember(historyTracks) {
+        historyTracks.chunked(5)
     }
     val quickPickColumns = remember(uiState.quickPicks) {
         uiState.quickPicks.chunked(4).take(16)
+    }
+    val topGenreChips = remember(uiState.selectedPreferenceGenres, showExtraGenres) {
+        val selected = uiState.selectedPreferenceGenres.filter { it.isNotBlank() }.distinct()
+        val defaults = listOf("Phonk", "Brazilian Phonk", "Hip-Hop", "Electronic", "Pop", "Lo-fi")
+        val base = if (selected.isNotEmpty()) {
+            selected + if (showExtraGenres) defaults.filterNot { d -> selected.any { it.equals(d, ignoreCase = true) } } else emptyList()
+        } else {
+            if (showExtraGenres) defaults + listOf("Bollywood", "Punjabi", "Rock", "Classical") else defaults.take(4)
+        }
+        base.distinct()
     }
     var isDiscoveryDrawerExpanded by remember { mutableStateOf(true) }
     var selectedDrawerShelfIndex by remember(uiState.drawerMode, uiState.drawerShelves.size) {
         mutableStateOf(0)
     }
     val isRefreshingFeed = uiState.isLoadingHome || uiState.isLoadingCharts
+
+    // Mark real cold startup timing once Home composes
+    LaunchedEffect(Unit) {
+        PerformanceTracker.markFirstHomeRendered()
+    }
+
+    // Infinite scroll prefetch: fetch next page before user hits the bottom without flashing
+    LaunchedEffect(listState, feedPagination.isEndReached, feedPagination.isLoadingMore, feedPagination.isLoadingInitial) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val total = info.totalItemsCount
+            total > 4 && lastVisible >= (total - 5)
+        }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect {
+                if (!feedPagination.isLoadingMore && !feedPagination.isLoadingInitial && !feedPagination.isEndReached) {
+                    onlineViewModel.loadMoreForYou()
+                }
+            }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -401,14 +450,15 @@ fun OnlineHomeContent(
             modifier = Modifier.fillMaxSize()
         ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 top = topBarContentPadding + 6.dp,
                 bottom = bottomContentPadding + 28.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // 1. Flat translucent category chips row (All Music | New & hot | Top 50 | Hip-Hop & Rap | Electronic | +)
+            // 1. Personalized genre category chips (user's selected genres prominently first + Edit Taste)
             item(key = "sc_chips_row") {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -418,71 +468,41 @@ fun OnlineHomeContent(
                 ) {
                     item(key = "chip_all_music") {
                         SleekFlatChip(
-                            label = SoundCloudGenre.ALL_MUSIC.label,
-                            selected = allMusicChipActive && uiState.selectedGenre == SoundCloudGenre.ALL_MUSIC,
+                            label = "All Music",
+                            selected = uiState.activeGenreChip.equals("All Music", ignoreCase = true),
                             onClick = {
                                 feedback?.tabSwitch()
                                 allMusicChipActive = true
-                                onlineViewModel.onGenreSelect(SoundCloudGenre.ALL_MUSIC)
-                                onlineViewModel.onChartKindSelect(SoundCloudChartKind.NEW_AND_HOT)
+                                onlineViewModel.onActiveGenreChipSelect("All Music")
                             },
                             testTag = "sc_genre_all_music"
                         )
                     }
-                    items(SoundCloudChartKind.entries, key = { "chart_${it.name}" }) { kind ->
-                        val selected = !allMusicChipActive && uiState.chartKind == kind && uiState.selectedGenre == SoundCloudGenre.ALL_MUSIC
+                    items(
+                        items = topGenreChips,
+                        key = { "pref_genre_${it.lowercase()}" }
+                    ) { genreLabel ->
                         SleekFlatChip(
-                            label = kind.label,
-                            selected = selected,
+                            label = genreLabel,
+                            selected = uiState.activeGenreChip.equals(genreLabel, ignoreCase = true),
                             onClick = {
                                 feedback?.tabSwitch()
                                 allMusicChipActive = false
-                                onlineViewModel.onGenreSelect(SoundCloudGenre.ALL_MUSIC)
-                                onlineViewModel.onChartKindSelect(kind)
+                                onlineViewModel.onActiveGenreChipSelect(genreLabel)
                             },
-                            testTag = "sc_chart_${kind.name.lowercase()}"
+                            testTag = "sc_genre_${genreLabel.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
                         )
                     }
-                    item(key = "chip_hip_hop") {
+                    item(key = "chips_edit_taste") {
                         SleekFlatChip(
-                            label = SoundCloudGenre.HIP_HOP_RAP.label,
-                            selected = uiState.selectedGenre == SoundCloudGenre.HIP_HOP_RAP,
+                            label = "Edit taste",
+                            selected = false,
                             onClick = {
-                                feedback?.tabSwitch()
-                                allMusicChipActive = false
-                                onlineViewModel.onGenreSelect(SoundCloudGenre.HIP_HOP_RAP)
+                                feedback?.buttonTap()
+                                onOpenManageTaste()
                             },
-                            testTag = "sc_genre_hip_hop_rap"
+                            testTag = "home_edit_taste_chip"
                         )
-                    }
-                    item(key = "chip_electronic") {
-                        SleekFlatChip(
-                            label = SoundCloudGenre.ELECTRONIC.label,
-                            selected = uiState.selectedGenre == SoundCloudGenre.ELECTRONIC,
-                            onClick = {
-                                feedback?.tabSwitch()
-                                allMusicChipActive = false
-                                onlineViewModel.onGenreSelect(SoundCloudGenre.ELECTRONIC)
-                            },
-                            testTag = "sc_genre_electronic"
-                        )
-                    }
-                    if (showExtraGenres) {
-                        items(
-                            listOf(SoundCloudGenre.POP, SoundCloudGenre.LOFI, SoundCloudGenre.INDIE),
-                            key = { "extra_genre_${it.name}" }
-                        ) { genre ->
-                            SleekFlatChip(
-                                label = genre.label,
-                                selected = uiState.selectedGenre == genre,
-                                onClick = {
-                                    feedback?.tabSwitch()
-                                    allMusicChipActive = false
-                                    onlineViewModel.onGenreSelect(genre)
-                                },
-                                testTag = "sc_genre_${genre.name.lowercase()}"
-                            )
-                        }
                     }
                     item(key = "chips_plus_more") {
                         SleekPlusChipButton(
@@ -1433,6 +1453,188 @@ fun OnlineHomeContent(
                                         )
                                     }
                                 }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Separate Discovery Mix (outside user's usual genres)
+        if (uiState.discoveryMixTracks.isNotEmpty()) {
+            item(key = "discovery_mix_section") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Discover Something New",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp
+                        ),
+                        color = Color(0xFFF3F6FA),
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(
+                            items = uiState.discoveryMixTracks,
+                            key = { "disc_${RecommendationEngine.stableTrackKey(it)}" }
+                        ) { track ->
+                            val isCurrent = isActiveOnlineTrack(track, activeStreamPageUrl, activeStreamTitle)
+                            OnlineSquareTrackCard(
+                                track = track,
+                                isCurrent = isCurrent,
+                                isPlaying = isStreamPlaying,
+                                isResolving = uiState.resolvingPageUrl == track.pageUrl,
+                                isLiked = track.pageUrl in uiState.likedUrls,
+                                onToggleLike = {
+                                    feedback?.buttonTap()
+                                    onlineViewModel.toggleLike(track)
+                                },
+                                onClick = {
+                                    feedback?.buttonTap()
+                                    if (isCurrent) {
+                                        onOpenNowPlaying()
+                                    } else {
+                                        onlineViewModel.setQueueAndPlay(
+                                            uiState.discoveryMixTracks,
+                                            track,
+                                            onPlayResolvedStream
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 8. Continuous Infinite-Scrolling Personalized Feed (appends without rebuilding or resetting scroll)
+        if (forYouVerticalTracks.isNotEmpty()) {
+            item(key = "infinite_for_you_header") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = if (uiState.activeGenreChip.equals("All Music", ignoreCase = true)) {
+                            "More For You"
+                        } else {
+                            "More ${uiState.activeGenreChip}"
+                        },
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp
+                        ),
+                        color = Color(0xFFF3F6FA)
+                    )
+                    Text(
+                        text = uiState.madeForYouSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF9EA6B8)
+                    )
+                }
+            }
+
+            itemsIndexed(
+                items = forYouVerticalTracks,
+                key = { idx, track -> "fy_inf_${RecommendationEngine.stableTrackKey(track)}_$idx" }
+            ) { _, track ->
+                val isCurrent = isActiveOnlineTrack(track, activeStreamPageUrl, activeStreamTitle)
+                Box(modifier = Modifier.padding(horizontal = 14.dp)) {
+                    OnlineTrendingCleanRow(
+                        track = track,
+                        isResolving = uiState.resolvingPageUrl == track.pageUrl,
+                        isCurrent = isCurrent,
+                        isPlaying = isStreamPlaying,
+                        isLiked = track.pageUrl in uiState.likedUrls,
+                        showWaveform = true,
+                        waveformWidthDp = waveformW,
+                        onToggleLike = {
+                            feedback?.buttonTap()
+                            onlineViewModel.toggleLike(track)
+                        },
+                        onAddToQueue = {
+                            feedback?.buttonTap()
+                            onAddToUpNext(track)
+                        },
+                        onRemoveFromHistory = {
+                            feedback?.buttonTap()
+                            onlineViewModel.removeTrackFromRecommendationHistory(track)
+                        },
+                        onClick = {
+                            feedback?.buttonTap()
+                            if (isCurrent) {
+                                onOpenNowPlaying()
+                            } else {
+                                onlineViewModel.setQueueAndPlay(
+                                    forYouVerticalTracks,
+                                    track,
+                                    onPlayResolvedStream
+                                )
+                            }
+                        }
+                    )
+                }
+            }
+
+            item(key = "infinite_for_you_footer") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                        .testTag("home_feed_pagination_footer"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        feedPagination.isLoadingMore -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = Color(0xFF53D6C0),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Loading more ${uiState.activeGenreChip}…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF9EA6B8)
+                                )
+                            }
+                        }
+                        feedPagination.errorMessage != null -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = feedPagination.errorMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFFB4AB),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SleekFlatChip(
+                                    label = "Retry",
+                                    selected = true,
+                                    onClick = {
+                                        feedback?.buttonTap()
+                                        onlineViewModel.loadMoreForYou(retry = true)
+                                    },
+                                    testTag = "home_feed_retry_button"
+                                )
+                            }
+                        }
+                        feedPagination.isEndReached -> {
+                            Text(
+                                text = "You've reached the end of your ${uiState.activeGenreChip} recommendations.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF7D869B)
                             )
                         }
                     }

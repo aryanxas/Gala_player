@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import android.content.Context
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,15 +18,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
@@ -32,6 +44,49 @@ import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFram
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
 
 private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+
+/**
+ * Intercepts and swallows all touch, long-press, hover, and focus events so nothing
+ * can reach the embedded YouTube WebView and trigger its native pause/controls overlay.
+ */
+private class TapShieldFrameLayout(context: Context) : FrameLayout(context) {
+    init {
+        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        isFocusable = false
+        isFocusableInTouchMode = false
+        isClickable = true
+        isLongClickable = true
+        isHapticFeedbackEnabled = false
+        setOnLongClickListener { true }
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = true
+
+    @Suppress("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent?): Boolean = true
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent?): Boolean = true
+}
+
+@Suppress("ClickableViewAccessibility")
+private fun disableWebViewInteraction(root: View) {
+    if (root is WebView) {
+        root.isFocusable = false
+        root.isFocusableInTouchMode = false
+        root.isClickable = false
+        root.isLongClickable = false
+        root.isHapticFeedbackEnabled = false
+        root.setOnTouchListener { _, _ -> true }
+        root.setOnLongClickListener { true }
+        root.setOnHoverListener { _, _ -> true }
+        return
+    }
+    if (root is ViewGroup) {
+        for (i in 0 until root.childCount) {
+            disableWebViewInteraction(root.getChildAt(i))
+        }
+    }
+}
 
 /**
  * Lightweight handle bridging Compose transport controls (Play/Pause, Seek) to the
@@ -77,7 +132,8 @@ class YouTubeIframeController {
 
 /**
  * Embeds the official YouTube IFrame Player API via `androidyoutubeplayer:core`
- * with full lifecycle awareness (`lifecycleOwner.lifecycle.addObserver`).
+ * with full tap shielding so the embedded WebView never receives accidental touches
+ * or pops up YouTube's pause/controls overlay.
  * Automatically reports playback state, position, duration, end-of-track, and errors
  * so Gala Player can sync its native transport bar or seamlessly fall back to audio.
  */
@@ -88,6 +144,7 @@ fun YouTubeIframePlayerView(
     posterUrl: String = "",
     isVisibleInStage: Boolean = true,
     backgroundPlayback: Boolean = true,
+    videoContentScale: Float = 1f,
     onControllerReady: (YouTubeIframeController) -> Unit,
     onControllerDisposed: () -> Unit,
     onStateChanged: (isPlaying: Boolean, isBuffering: Boolean) -> Unit,
@@ -128,7 +185,10 @@ fun YouTubeIframePlayerView(
     val controller = remember { YouTubeIframeController() }
     var isPlayerReady by remember { mutableStateOf(false) }
     var hasStartedPlayingForVideo by remember(safeVideoId) { mutableStateOf(false) }
+    var isPlayerPaused by remember(safeVideoId) { mutableStateOf(false) }
+    var lastReportedSecond by remember(safeVideoId) { mutableFloatStateOf(-1f) }
     var playerViewRef by remember { mutableStateOf<YouTubePlayerView?>(null) }
+    var lastAppliedBackgroundPlayback by remember { mutableStateOf<Boolean?>(null) }
 
     val iFramePlayerOptions = remember(context) {
         IFramePlayerOptions.Builder(context.applicationContext)
@@ -161,27 +221,47 @@ fun YouTubeIframePlayerView(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .background(Color.Black)
+    ) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            update = { view ->
-                view.keepScreenOn = isVisibleInStage
-                view.enableBackgroundPlayback(backgroundPlayback)
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = videoContentScale
+                    scaleY = videoContentScale
+                },
+            update = { _ ->
+                playerViewRef?.let { view ->
+                    if (view.keepScreenOn != isVisibleInStage) {
+                        view.keepScreenOn = isVisibleInStage
+                    }
+                    if (lastAppliedBackgroundPlayback != backgroundPlayback) {
+                        lastAppliedBackgroundPlayback = backgroundPlayback
+                        view.enableBackgroundPlayback(backgroundPlayback)
+                    }
+                }
             },
             factory = { ctx ->
-                YouTubePlayerView(ctx).apply {
+                val ytView = YouTubePlayerView(ctx).apply {
                     keepScreenOn = isVisibleInStage
                     enableAutomaticInitialization = false
                     // Do NOT attach lifecycleOwner observer when backgroundPlayback is enabled:
                     // LegacyYouTubePlayerView.onStop$core_release() unconditionally calls pause().
                     // Instead, keep playback alive in background/lock-screen and release in onDispose().
                     enableBackgroundPlayback(backgroundPlayback)
+                    lastAppliedBackgroundPlayback = backgroundPlayback
                     playerViewRef = this
 
                     val listener = object : AbstractYouTubePlayerListener() {
                         override fun onReady(youTubePlayer: YouTubePlayer) {
                             controller.attach(youTubePlayer)
                             isPlayerReady = true
+                            disableWebViewInteraction(this@apply)
+                            post { disableWebViewInteraction(this@apply) }
                             currentOnControllerReady(controller)
                             currentVideoId?.let { vid ->
                                 controller.loadVideo(vid, currentStartSeconds)
@@ -200,13 +280,18 @@ fun YouTubeIframePlayerView(
                             when (state) {
                                 PlayerConstants.PlayerState.PLAYING -> {
                                     hasStartedPlayingForVideo = true
+                                    isPlayerPaused = false
                                     currentOnStateChanged(true, false)
                                 }
-                                PlayerConstants.PlayerState.PAUSED ->
+                                PlayerConstants.PlayerState.PAUSED -> {
+                                    isPlayerPaused = true
                                     currentOnStateChanged(false, false)
-                                PlayerConstants.PlayerState.BUFFERING ->
+                                }
+                                PlayerConstants.PlayerState.BUFFERING -> {
                                     currentOnStateChanged(false, true)
+                                }
                                 PlayerConstants.PlayerState.ENDED -> {
+                                    isPlayerPaused = true
                                     currentOnStateChanged(false, false)
                                     currentOnEnded()
                                 }
@@ -218,6 +303,11 @@ fun YouTubeIframePlayerView(
 
                         override fun onCurrentSecond(youTubePlayer: YouTubePlayer, second: Float) {
                             if (second >= 0f && !second.isNaN()) {
+                                if (lastReportedSecond >= 0f && second > lastReportedSecond + 0.1f) {
+                                    hasStartedPlayingForVideo = true
+                                    isPlayerPaused = false
+                                }
+                                lastReportedSecond = second
                                 currentOnProgressChanged((second * 1000f).toLong())
                             }
                         }
@@ -243,13 +333,27 @@ fun YouTubeIframePlayerView(
 
                     // handleNetworkEvents = true lets the library auto-recover after connectivity drops
                     initialize(listener, handleNetworkEvents = true, playerOptions = iFramePlayerOptions)
+                    disableWebViewInteraction(this)
+                    post { disableWebViewInteraction(this) }
+                }
+
+                TapShieldFrameLayout(ctx).apply {
+                    addView(
+                        ytView,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
                 }
             }
         )
 
-        // Cover YouTube's initial paused/title/watermark chrome until video frames actually play.
+        // Cover YouTube's initial loading chrome and paused overlay (pause button / title / more videos).
+        // Kept outside videoContentScale so the poster & spinner render at crisp 1:1 scale.
+        val showCoverOverlay = isVisibleInStage && (!hasStartedPlayingForVideo || isPlayerPaused)
         AnimatedVisibility(
-            visible = isVisibleInStage && !hasStartedPlayingForVideo,
+            visible = showCoverOverlay,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -270,15 +374,32 @@ fun YouTubeIframePlayerView(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.35f))
+                            .background(Color.Black.copy(alpha = if (!hasStartedPlayingForVideo) 0.35f else 0.22f))
                     )
                 }
-                CircularProgressIndicator(
-                    color = Color.White,
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(34.dp)
-                )
+                if (!hasStartedPlayingForVideo) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
             }
         }
+
+        // Compose-level transparent tap shield blocking all pointer events over the video stage.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                }
+                .testTag("yt_video_tap_shield")
+        )
     }
 }

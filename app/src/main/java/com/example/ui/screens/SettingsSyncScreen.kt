@@ -133,6 +133,11 @@ fun SettingsSyncScreen(
     onRemoveProtocol69Photo: (String) -> Unit = {},
     onClearProtocol69Photos: () -> Unit = {},
     onShuffleNextProtocol69: () -> Unit = {},
+    onOpenMusicTaste: () -> Unit = {},
+    onOpenPerfDiagnostics: () -> Unit = {},
+    onClearCaches: () -> Unit = {},
+    onSelectVideoQuality: (com.example.playback.VideoQualityPreference) -> Unit = {},
+    onSelectAudioQuality: (com.example.playback.AudioQualityPreference) -> Unit = {},
     onBack: (() -> Unit)? = null,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -906,6 +911,207 @@ fun SettingsSyncScreen(
                             "Delete history & reset songs",
                             color = MaterialTheme.colorScheme.error
                         )
+                    }
+                }
+            }
+        }
+
+        // Your Music Taste & Manage Preferences Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = atm.surfaceCard.copy(alpha = 0.90f),
+                border = BorderStroke(0.8.dp, atm.hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        "Your Music Taste",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = atm.textPrimary
+                    )
+                    Text(
+                        "Manage selected genres, subgenres, moods, languages, excluded genres, 70/20/10 balance, listening history, and JSON backup/restore.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = atm.textSecondary
+                    )
+                    Button(
+                        onClick = {
+                            feedback?.buttonTap()
+                            onOpenMusicTaste()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF00E5FF),
+                            contentColor = Color(0xFF061117)
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("studio_open_music_taste_btn")
+                    ) {
+                        Text("Manage Music Preferences", fontWeight = FontWeight.SemiBold)
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                feedback?.buttonTap()
+                                onClearCaches()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("studio_clear_cache_btn")
+                        ) {
+                            Text("Clear Cache", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                feedback?.buttonTap()
+                                onOpenPerfDiagnostics()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("studio_open_perf_diag_btn")
+                        ) {
+                            Text("Diagnostics", maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Independent Audio & Video Quality Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = atm.surfaceCard.copy(alpha = 0.90f),
+                border = BorderStroke(0.8.dp, atm.hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "Audio & Video Quality",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = atm.textPrimary
+                    )
+                    Text(
+                        "Audio quality is always chosen independently of video resolution. Lower-resolution sources are never upscaled or labeled HD, and Bluetooth codecs follow device capabilities.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = atm.textSecondary
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Video Quality",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = atm.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                preferences.videoQualityPreference.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = atm.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.example.playback.VideoQualityPreference.entries.forEach { preset ->
+                                val selected = preferences.videoQualityPreference == preset
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) atm.primary else Color.White.copy(alpha = 0.08f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            feedback?.tabSwitch()
+                                            onSelectVideoQuality(preset)
+                                        }
+                                        .testTag("video_quality_${preset.name.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            preset.shortLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) Color(0xFF061117) else atm.textPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Audio Quality",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = atm.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                preferences.audioQualityPreference.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = atm.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.example.playback.AudioQualityPreference.entries.forEach { preset ->
+                                val selected = preferences.audioQualityPreference == preset
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) atm.primary else Color.White.copy(alpha = 0.08f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            feedback?.tabSwitch()
+                                            onSelectAudioQuality(preset)
+                                        }
+                                        .testTag("audio_quality_${preset.name.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            preset.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) Color(0xFF061117) else atm.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -187,7 +187,6 @@ import com.example.online.YtMusicRadioChip
 import com.example.ui.components.ChosicInteractiveFallbackDialog
 import com.example.ui.components.FullQueueOverlay
 import com.example.ui.components.UpNextMixDrawer
-import com.example.ui.components.VideoFrameReactiveVisualizer
 import com.example.ui.components.YouTubeIframeController
 import com.example.ui.components.YouTubeIframePlayerView
 import coil.compose.AsyncImage
@@ -205,7 +204,6 @@ import com.example.ui.theme.rememberGlassBackdropState
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 private enum class NowPlayingTab(val label: String) {
@@ -259,6 +257,7 @@ fun NowPlayingOverlay(
     dynamicArtEnabled: Boolean = true,
     onToggleDynamicArt: (Boolean) -> Unit = {},
     activeOnlineStream: ResolvedAudioStream? = null,
+    activeQualityInfo: com.example.playback.ActivePlaybackQualityInfo = com.example.playback.ActivePlaybackQualityInfo(),
     isOfflineMode: Boolean = false,
     upNextState: UpNextQueueState = UpNextQueueState(),
     onSelectUpNextFilter: (UpNextFilter) -> Unit = {},
@@ -1047,10 +1046,6 @@ fun NowPlayingOverlay(
                             }
                         }
 
-                        val videoVizAmp = (studioFrame.rmsEnergy * visualizerSettings.sensitivity).coerceIn(0f, 1f)
-                        val videoVizBass = (max(studioFrame.bassEnergy, studioFrame.beatPulse) * visualizerSettings.sensitivity).coerceIn(0f, 1f)
-                        val isCrimsonViz = visualizerStyle.isEyePreset()
-
                         val mp4VideoFrame: @Composable (Modifier) -> Unit = { frameMod ->
                             val stream = activeOnlineStream
                             val frameInsetDp = 12.dp
@@ -1060,22 +1055,6 @@ fun NowPlayingOverlay(
                                     .then(if (isOnlineVideoMode) Modifier else stageSwipeModifier),
                                 contentAlignment = Alignment.Center
                             ) {
-                                // Live frame & ambient reactive visualizer always active in Video mode
-                                // (blooms behind & extends outward around the sharp center 1:1 video)
-                                VideoFrameReactiveVisualizer(
-                                    amplitude = videoVizAmp,
-                                    bassBeat = videoVizBass,
-                                    fftBands = emptyList(),
-                                    fftBandsArray = studioFrame.bands64,
-                                    isPlaying = snapshot.isPlaying,
-                                    accentColor = studioAccent,
-                                    secondaryColor = studioSecondary,
-                                    isCrimsonEyeStyle = isCrimsonViz,
-                                    frameInset = frameInsetDp,
-                                    cornerRadius = 18.dp,
-                                    glowIntensity = visualizerSettings.glow,
-                                    modifier = Modifier.fillMaxSize()
-                                )
 
                                 if (stream != null && stream.isYouTubeIframe && stream.youtubeVideoId.isNotBlank()) {
                                     val shouldShowYtVideoOverlay = showVideoStage &&
@@ -1148,6 +1127,21 @@ fun NowPlayingOverlay(
                                                 applyTextureViewCenterCrop(tv, videoSize)
                                             },
                                             modifier = Modifier.fillMaxSize()
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .pointerInput(Unit) {
+                                                    awaitPointerEventScope {
+                                                        while (true) {
+                                                            val event = awaitPointerEvent(
+                                                                androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                                            )
+                                                            event.changes.forEach { it.consume() }
+                                                        }
+                                                    }
+                                                }
+                                                .testTag("mp4_video_tap_shield")
                                         )
                                     }
                                 }
@@ -1260,7 +1254,6 @@ fun NowPlayingOverlay(
                                                 .background(Color.Black.copy(alpha = 0.34f))
                                         )
                                         when (style) {
-                                            VisualizerStyle.SHARINGAN,
                                             VisualizerStyle.MADARA -> UchihaEyeVisualizer(
                                                 style = style,
                                                 frame = studioFrame,
@@ -1979,46 +1972,96 @@ fun NowPlayingOverlay(
         AlertDialog(
             onDismissRequest = { showAudioInfoDialog = false },
             containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
-            title = { Text("Audio Details & BPM", color = atm.textPrimary) },
+            title = { Text("Playback Quality & Details", color = atm.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Format: ${track.formatBadge} (${track.mimeType})", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
-                    Text("Sample Rate: ${TrackUtils.formatSampleRate(track.sampleRateHz)} · Bitrate: ${TrackUtils.formatBitrate(track.bitrateBps)}", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
-                    Text("File Size: ${TrackUtils.formatFileSize(track.sizeBytes)} · Plays: ${track.playCount}", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = manualBpm,
-                        onValueChange = { manualBpm = it.filter { ch -> ch.isDigit() }.take(3) },
-                        label = { Text("Manual BPM override") },
-                        singleLine = true,
+                    val isOnline = activeOnlineStream != null
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = atm.surfaceCard.copy(alpha = 0.72f),
+                        border = BorderStroke(0.8.dp, atm.hairline),
                         modifier = Modifier.fillMaxWidth()
-                    )
-                    Text("Energy: ${(manualEnergy * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = atm.primary)
-                    Slider(value = manualEnergy, onValueChange = { manualEnergy = it }, valueRange = 0.05f..1f)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        MoodTag.entries.filter { it != MoodTag.UNANALYZED }.forEach { m ->
-                            FilterChip(
-                                selected = manualMood == m,
-                                onClick = { manualMood = m },
-                                label = { Text(m.displayName, style = MaterialTheme.typography.labelSmall) },
-                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = atm.primary.copy(alpha = 0.25f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                "Actual Stream Information",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = atm.primary
                             )
+                            Text("Video resolution: ${activeQualityInfo.videoResolutionLabel}", style = MaterialTheme.typography.bodySmall, color = atm.textPrimary)
+                            Text("Audio codec: ${activeQualityInfo.audioCodecLabel} · ${activeQualityInfo.fidelityLabel}", style = MaterialTheme.typography.bodySmall, color = atm.textPrimary)
+                            Text("Audio bitrate: ${activeQualityInfo.audioBitrateLabel}", style = MaterialTheme.typography.bodySmall, color = atm.textSecondary)
+                            Text("Sample rate: ${activeQualityInfo.sampleRateLabel}", style = MaterialTheme.typography.bodySmall, color = atm.textSecondary)
+                            Text("Channels: ${activeQualityInfo.channelConfigLabel}", style = MaterialTheme.typography.bodySmall, color = atm.textSecondary)
+                            Text(
+                                "Mode: ${activeQualityInfo.deliveryModeLabel.ifBlank { if (isOnline) "Online" else "Local File" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = atm.textSecondary
+                            )
+                            if (isOnline) {
+                                Text(
+                                    "Selected: Video ${activeQualityInfo.selectedVideoQuality.label} · Audio ${activeQualityInfo.selectedAudioQuality.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = atm.primary
+                                )
+                            }
+                            if (activeQualityInfo.isActualDecoderInfo) {
+                                Text(
+                                    "Reported directly by Media3 decoder.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = atm.textTertiary
+                                )
+                            }
+                        }
+                    }
+                    if (!isOnline) {
+                        Text("Format: ${track.formatBadge} (${track.mimeType})", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
+                        Text("File Size: ${TrackUtils.formatFileSize(track.sizeBytes)} · Plays: ${track.playCount}", style = MaterialTheme.typography.bodyMedium, color = atm.textSecondary)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = manualBpm,
+                            onValueChange = { manualBpm = it.filter { ch -> ch.isDigit() }.take(3) },
+                            label = { Text("Manual BPM override") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Energy: ${(manualEnergy * 100).roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = atm.primary)
+                        Slider(value = manualEnergy, onValueChange = { manualEnergy = it }, valueRange = 0.05f..1f)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            MoodTag.entries.filter { it != MoodTag.UNANALYZED }.forEach { m ->
+                                FilterChip(
+                                    selected = manualMood == m,
+                                    onClick = { manualMood = m },
+                                    label = { Text(m.displayName, style = MaterialTheme.typography.labelSmall) },
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = atm.primary.copy(alpha = 0.25f))
+                                )
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        val bpmVal = manualBpm.toIntOrNull()?.coerceIn(40, 240) ?: 120
-                        onSaveManualAnalysis(bpmVal, manualEnergy, manualMood)
-                        showAudioInfoDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = Color(0xFF04080C))
-                ) { Text("Save Tag") }
+                if (activeOnlineStream == null) {
+                    Button(
+                        onClick = {
+                            val bpmVal = manualBpm.toIntOrNull()?.coerceIn(40, 240) ?: 120
+                            onSaveManualAnalysis(bpmVal, manualEnergy, manualMood)
+                            showAudioInfoDialog = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = atm.primary, contentColor = Color(0xFF04080C))
+                    ) { Text("Save Tag") }
+                } else {
+                    TextButton(onClick = { showAudioInfoDialog = false }) { Text("Close", color = atm.primary) }
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showAudioInfoDialog = false }) { Text("Close") }
+                if (activeOnlineStream == null) {
+                    TextButton(onClick = { showAudioInfoDialog = false }) { Text("Close") }
+                }
             }
         )
     }

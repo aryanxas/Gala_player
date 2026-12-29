@@ -474,9 +474,13 @@ object NewPipeService {
         val fallbackTracks = runCatching {
             ensureInitialized()
             val targetUrl = if (knownVid.isNotBlank()) {
-                "https://www.youtube.com/watch?v=$knownVid"
+                "https://music.youtube.com/watch?v=$knownVid"
             } else {
-                val ytSearch = ServiceList.YouTube.getSearchExtractor(searchQuery)
+                val ytSearch = ServiceList.YouTube.getSearchExtractor(
+                    searchQuery,
+                    listOf(org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
+                    ""
+                )
                 ytSearch.fetchPage()
                 val firstVideo = ytSearch.initialPage.items
                     .filterIsInstance<StreamInfoItem>()
@@ -788,59 +792,65 @@ object NewPipeService {
         if (trimmed.isEmpty()) return@withContext OnlineResult.Success(emptyList())
 
         val jsonMedia = "application/json; charset=utf-8".toMediaType()
-        val webContext = JSONObject().put(
+        val remixContext = JSONObject().put(
             "client",
             JSONObject()
-                .put("clientName", "WEB")
-                .put("clientVersion", "2.20250101.00.00")
+                .put("clientName", "WEB_REMIX")
+                .put("clientVersion", "1.20250101.01.00")
                 .put("hl", "en")
                 .put("gl", "US")
         )
         val collected = ArrayList<OnlineTrack>()
-        val searchQuery = if (
-            trimmed.contains("song", ignoreCase = true) ||
-            trimmed.contains("music", ignoreCase = true) ||
-            trimmed.contains("audio", ignoreCase = true) ||
-            trimmed.length > 18
-        ) {
-            trimmed
-        } else {
-            "$trimmed song"
-        }
 
-        // Fast primary: InnerTube WEB /search (returns rich music results in ~150-350ms)
-        runCatching {
+        fun queryYtMusic(params: String?) {
             val payload = JSONObject()
-                .put("context", webContext)
-                .put("query", searchQuery)
+                .put("context", remixContext)
+                .put("query", trimmed)
+            if (!params.isNullOrBlank()) {
+                payload.put("params", params)
+            }
             val req = Request.Builder()
-                .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+                .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
                 .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
-                .header("Origin", "https://www.youtube.com")
-                .header("Referer", "https://www.youtube.com/")
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
                 .header("Accept-Language", NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE)
                 .post(payload.toString().toRequestBody(jsonMedia))
                 .build()
             val body = probeClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use ""
+                if (!resp.isSuccessful) return
                 resp.body?.string().orEmpty()
             }
             if (body.isNotBlank()) {
-                collectYouTubeVideoRenderers(JSONObject(body)) { track, _ ->
-                    if (track.durationSeconds in 45L..600L) {
-                        collected.add(track)
-                    }
-                }
+                collectYtMusicListItems(JSONObject(body), collected, maxItems = limit.coerceAtLeast(25))
             }
-        }.onFailure {
-            Log.w(TAG, "YT Music live search failed for '$trimmed': ${it.message}")
         }
 
-        // Fallback via NewPipeExtractor YouTube search if InnerTube returned sparse results
+        // Primary: genuine YouTube Music InnerTube WEB_REMIX `/search` filtered to Songs
+        runCatching {
+            queryYtMusic("EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D")
+        }.onFailure {
+            Log.w(TAG, "YT Music WEB_REMIX song search failed for '$trimmed': ${it.message}")
+        }
+
+        // Secondary: broad YouTube Music WEB_REMIX search (includes videos/remixes/edits when songs filter is sparse)
+        if (collected.size < minOf(limit, 12)) {
+            runCatching {
+                queryYtMusic(null)
+            }.onFailure {
+                Log.w(TAG, "YT Music WEB_REMIX broad search failed for '$trimmed': ${it.message}")
+            }
+        }
+
+        // Tertiary fallback: NewPipeExtractor's dedicated YouTube Music Songs search extractor
         if (collected.size < 5) {
             runCatching {
                 ensureInitialized()
-                val extractor = ServiceList.YouTube.getSearchExtractor(searchQuery)
+                val extractor = ServiceList.YouTube.getSearchExtractor(
+                    trimmed,
+                    listOf(org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
+                    ""
+                )
                 extractor.fetchPage()
                 extractor.initialPage.items
                     .filterIsInstance<StreamInfoItem>()
@@ -848,12 +858,11 @@ object NewPipeService {
                         val url = item.url ?: return@forEach
                         val vidId = extractYouTubeVideoId(url)
                         if (vidId.length < 6) return@forEach
-                        if (item.duration !in 45L..600L) return@forEach
                         val title = item.name.orEmpty().trim()
                         val artist = item.uploaderName.orEmpty()
                             .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
                             .trim()
-                            .ifBlank { "YouTube Music" }
+                            .ifBlank { "YT Music" }
                         if (title.isBlank() || isNonMusicVideo(title, artist)) return@forEach
                         collected.add(
                             OnlineTrack(
@@ -868,11 +877,11 @@ object NewPipeService {
                         )
                     }
             }.onFailure {
-                Log.w(TAG, "NewPipe YT live search fallback failed for '$trimmed': ${it.message}")
+                Log.w(TAG, "NewPipe YT Music Songs fallback failed for '$trimmed': ${it.message}")
             }
         }
 
-        OnlineResult.Success(collected.distinctBy { it.pageUrl }.take(limit))
+        OnlineResult.Success(collected.distinctBy { extractYouTubeVideoId(it.pageUrl).ifBlank { it.pageUrl } }.take(limit))
     }
 
     /**
@@ -1246,6 +1255,56 @@ object NewPipeService {
     ): OnlineResult<List<OnlineTrack>> = withContext(Dispatchers.IO) {
         if (!NewPipeConfig.ONLINE_ENABLED) return@withContext OnlineResult.Disabled()
         val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val remixContext = JSONObject().put(
+            "client",
+            JSONObject()
+                .put("clientName", "WEB_REMIX")
+                .put("clientVersion", "1.20250101.01.00")
+                .put("hl", "en")
+                .put("gl", "US")
+        )
+        val cleanGenre = genreQuery.trim()
+        val baseTopic = cleanGenre.replace(Regex("""\btrending songs\b""", RegexOption.IGNORE_CASE), "").trim()
+        val ytmQueries = if (baseTopic.isNotBlank()) {
+            listOf("$baseTopic songs", "$baseTopic hits")
+        } else {
+            listOf("top songs", "trending music")
+        }
+        val ytmResults = ArrayList<OnlineTrack>()
+        for (q in ytmQueries) {
+            runCatching {
+                val payload = JSONObject()
+                    .put("context", remixContext)
+                    .put("query", q)
+                    .put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D")
+                val req = Request.Builder()
+                    .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+                    .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
+                    .header("Origin", "https://music.youtube.com")
+                    .header("Referer", "https://music.youtube.com/")
+                    .header("Accept-Language", NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE)
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .build()
+                val body = probeClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use ""
+                    resp.body?.string().orEmpty()
+                }
+                if (body.isNotBlank()) {
+                    collectYtMusicListItems(JSONObject(body), ytmResults, maxItems = limit.coerceAtLeast(35))
+                }
+            }.onFailure {
+                Log.w(TAG, "YT Music trending WEB_REMIX failed for '$q': ${it.message}")
+            }
+        }
+        val ytmCleaned = ytmResults
+            .distinctBy { extractYouTubeVideoId(it.pageUrl).ifBlank { it.pageUrl } }
+            .map { if (it.genre.isBlank() && cleanGenre.isNotBlank()) it.copy(genre = cleanGenre) else it }
+            .take(limit)
+        if (ytmCleaned.size >= 8) {
+            return@withContext OnlineResult.Success(ytmCleaned)
+        }
+
+        // Fallback to dated WEB search only if YT Music returned too few songs
         val webContext = JSONObject().put(
             "client",
             JSONObject()
@@ -1254,19 +1313,18 @@ object NewPipeService {
                 .put("hl", "en")
                 .put("gl", "US")
         )
-        val cleanGenre = genreQuery.trim()
-        val queries = if (cleanGenre.isNotBlank()) {
-            val base = cleanGenre.replace(Regex("""\btrending songs\b""", RegexOption.IGNORE_CASE), "").trim()
-            listOf("$base official music video", "$base song")
+        val queries = if (baseTopic.isNotBlank()) {
+            listOf("$baseTopic official audio", "$baseTopic song")
         } else {
-            listOf("official music video", "new hit song official audio")
+            listOf("new hit song official audio", "trending songs")
         }
-        // `CAM%3D` = sort by view count; `CAMSBAgFEAE%3D` = uploaded this year + sort by view count;
-        // `CAMSBAgEEAE%3D` = uploaded this month + sort by view count.
         val sortParamSets = listOf("CAMSBAgEEAE%3D", "CAMSBAgFEAE%3D")
 
         data class DatedTrack(val track: OnlineTrack, val ageDays: Int)
         val rawDated = ArrayList<DatedTrack>()
+        for (t in ytmCleaned) {
+            rawDated.add(DatedTrack(t, 1))
+        }
 
         for (q in queries) {
             for (params in sortParamSets) {
@@ -1293,7 +1351,7 @@ object NewPipeService {
                         }
                     }
                 }.onFailure {
-                    Log.w(TAG, "YT trending search failed (q='$q', params='$params'): ${it.message}")
+                    Log.w(TAG, "YT fallback trending search failed (q='$q', params='$params'): ${it.message}")
                 }
             }
         }
@@ -1656,14 +1714,15 @@ object NewPipeService {
     suspend fun resolveAudioStream(
         pageUrl: String,
         isFallback: Boolean = false,
-        sourcePageUrl: String = ""
+        sourcePageUrl: String = "",
+        audioQuality: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT
     ): OnlineResult<ResolvedAudioStream> = withContext(Dispatchers.IO) {
         if (!NewPipeConfig.ONLINE_ENABLED) return@withContext OnlineResult.Disabled()
         ensureInitialized()
         try {
             withTimeout(STREAM_RESOLVE_TIMEOUT_MS) {
                 withSoundCloudClientRetry {
-                    extractPlayableStreamInternal(pageUrl, isFallback, sourcePageUrl)
+                    extractPlayableStreamInternal(pageUrl, isFallback, sourcePageUrl, audioQuality)
                 }
             }
         } catch (_: TimeoutCancellationException) {
@@ -1693,12 +1752,13 @@ object NewPipeService {
     private fun extractPlayableStreamInternal(
         pageUrl: String,
         isFallback: Boolean,
-        sourcePageUrl: String
+        sourcePageUrl: String,
+        audioQuality: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT
     ): OnlineResult<ResolvedAudioStream> {
         val extractor = ServiceList.SoundCloud.getStreamExtractor(pageUrl)
         extractor.fetchPage()
 
-        val candidates = orderAudioCandidates(extractor.audioStreams)
+        val candidates = orderAudioCandidates(extractor.audioStreams, audioQuality)
         if (candidates.isEmpty()) {
             return OnlineResult.Unavailable("No direct audio stream found for this track.")
         }
@@ -1760,6 +1820,14 @@ object NewPipeService {
             append(bestAudio.format?.name ?: if (selectedIsHls) "HLS" else "AUDIO")
             if (selectedIsHls && !contains("HLS", ignoreCase = true)) append(" · HLS")
         }
+        val rawCodec = bestAudio.codec.orEmpty().ifBlank { bestAudio.itagItem?.codec.orEmpty() }
+        val sampleRate = bestAudio.itagItem?.sampleRate?.takeIf { it > 0 } ?: 0
+        val channels = bestAudio.itagItem?.audioChannels?.takeIf { it > 0 } ?: 0
+        val isLossless = com.example.playback.StreamQualitySelectionPolicy.isLosslessFormat(
+            mimeType = resolvedMime,
+            formatName = bestAudio.format?.name.orEmpty(),
+            codec = rawCodec
+        )
         val thumb = upscaleSoundCloudArtwork(extractor.thumbnails.firstOrNull()?.url.orEmpty())
         val genreHint = runCatching {
             extractor.category.orEmpty().ifBlank { extractor.tags.firstOrNull().orEmpty() }
@@ -1773,60 +1841,112 @@ object NewPipeService {
                 durationSeconds = extractor.length.coerceAtLeast(0L),
                 thumbnailUrl = thumb,
                 streamUrl = selectedUrl,
-                bitrateKbps = bestAudio.averageBitrate,
+                bitrateKbps = bestAudio.averageBitrate.coerceAtLeast(0),
                 formatName = formatLabel,
                 mimeType = resolvedMime,
                 providerLabel = "YT Music",
                 isFallback = isFallback,
                 sourcePageUrl = sourcePageUrl.ifBlank { pageUrl },
                 viewCount = viewCount,
-                genre = genreHint
+                genre = genreHint,
+                audioCodec = rawCodec,
+                audioSampleRateHz = sampleRate,
+                audioChannels = channels,
+                audioIsLossless = isLossless,
+                deliveryModeLabel = if (selectedIsHls) "Direct Audio (HLS)" else "Direct Audio",
+                audioQualitySelected = audioQuality
             )
         )
     }
 
     /**
-     * Always selects maximum sound quality: progressive lossless (FLAC/WAV/ALAC/AIFF) first,
-     * then highest-bitrate progressive streams (preferring Opus/M4A/OGG/WebM on ties),
-     * then highest-bitrate HLS streams, then any remaining usable streams.
+     * Converts a NewPipe [AudioStream] into a testable [com.example.playback.AudioStreamCandidate]
+     * using only actual source-exposed metadata (never estimating bitrate/sample rate/channels).
      */
-    private fun orderAudioCandidates(streams: List<AudioStream>): List<AudioStream> {
+    private fun AudioStream.toQualityCandidate(): com.example.playback.AudioStreamCandidate {
+        val isHls = deliveryMethod == DeliveryMethod.HLS ||
+            content.orEmpty().contains(".m3u8", ignoreCase = true) ||
+            manifestUrl?.contains(".m3u8", ignoreCase = true) == true
+        val resolvedUrl = when {
+            isHls && !manifestUrl.isNullOrBlank() -> manifestUrl!!
+            else -> content.orEmpty()
+        }.trim()
+        val itag = itagItem
+        val rawCodec = codec.orEmpty().ifBlank { itag?.codec.orEmpty() }
+        val mime = format?.mimeType.orEmpty()
+        val fmtName = format?.name.orEmpty()
+        val avgKbps = averageBitrate.takeIf { it > 0 } ?: (itag?.averageBitrate?.takeIf { it > 0 } ?: 0)
+        val rawBps = bitrate.takeIf { it > 0 } ?: (itag?.bitrate?.takeIf { it > 0 } ?: 0)
+        val sampleRate = itag?.sampleRate?.takeIf { it > 0 } ?: 0
+        val channels = itag?.audioChannels?.takeIf { it > 0 } ?: 0
+        val isDrc = runCatching { itag?.isDrc == true }.getOrDefault(false)
+        return com.example.playback.AudioStreamCandidate(
+            url = resolvedUrl,
+            mimeType = mime,
+            formatName = fmtName,
+            codec = rawCodec,
+            bitrateKbps = avgKbps,
+            bitrateBps = rawBps,
+            sampleRateHz = sampleRate,
+            channelCount = channels,
+            isProgressive = deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP,
+            isHls = isHls,
+            isDrc = isDrc,
+            itag = itag?.id ?: -1
+        )
+    }
+
+    private fun org.schabi.newpipe.extractor.stream.VideoStream.toQualityCandidate(): com.example.playback.VideoStreamCandidate {
+        val itag = itagItem
+        val rawCodec = codec.orEmpty().ifBlank { itag?.codec.orEmpty() }
+        val resolvedWidth = width.takeIf { it > 0 } ?: (itag?.width?.takeIf { it > 0 } ?: 0)
+        val resolvedHeight = height.takeIf { it > 0 } ?: (itag?.height?.takeIf { it > 0 } ?: 0)
+        val resolvedFps = fps.takeIf { it > 0 } ?: (itag?.fps?.takeIf { it > 0 } ?: 0)
+        val resolvedBps = bitrate.takeIf { it > 0 } ?: (itag?.bitrate?.takeIf { it > 0 } ?: 0)
+        return com.example.playback.VideoStreamCandidate(
+            url = content.orEmpty().trim(),
+            mimeType = format?.mimeType.orEmpty(),
+            formatName = format?.name.orEmpty(),
+            codec = rawCodec,
+            width = resolvedWidth,
+            height = resolvedHeight,
+            fps = resolvedFps,
+            bitrateBps = resolvedBps,
+            isVideoOnly = isVideoOnly,
+            itag = itag?.id ?: -1
+        )
+    }
+
+    /**
+     * Ranks available audio streams independently using [com.example.playback.StreamQualitySelectionPolicy]
+     * and actual device decoder compatibility via [com.example.playback.AudioCodecCapabilities].
+     */
+    private fun orderAudioCandidates(
+        streams: List<AudioStream>,
+        audioQuality: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT
+    ): List<AudioStream> {
         val usable = streams.filter {
             (it.isUrl && !it.content.isNullOrBlank()) || !it.manifestUrl.isNullOrBlank()
         }
-        val losslessFormats = setOf("flac", "wav", "alac", "aiff")
-        val modernLossyFormats = setOf("opus", "m4a", "ogg", "webm")
-        val progressiveLossless = usable
-            .filter {
-                it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
-                    it.format?.name.orEmpty().lowercase() in losslessFormats
+        if (usable.isEmpty()) return emptyList()
+        val pairs = usable.map { it to it.toQualityCandidate() }
+        val rankedUrls = com.example.playback.StreamQualitySelectionPolicy.rankAudioCandidates(
+            candidates = pairs.map { it.second },
+            preference = audioQuality,
+            isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+        )
+        val byUrl = LinkedHashMap<String, MutableList<AudioStream>>()
+        for ((stream, candidate) in pairs) {
+            byUrl.getOrPut(candidate.url) { mutableListOf() }.add(stream)
+        }
+        val out = ArrayList<AudioStream>(rankedUrls.size)
+        for (c in rankedUrls) {
+            val bucket = byUrl[c.url]
+            if (!bucket.isNullOrEmpty()) {
+                out.add(bucket.removeAt(0))
             }
-            .sortedByDescending { it.averageBitrate }
-        val progressiveLossy = usable
-            .filter {
-                it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP &&
-                    it.format?.name.orEmpty().lowercase() !in losslessFormats
-            }
-            .sortedWith(
-                compareByDescending<AudioStream> { it.averageBitrate }
-                    .thenByDescending { it.format?.name.orEmpty().lowercase() in modernLossyFormats }
-            )
-        val hlsStreams = usable
-            .filter { it.deliveryMethod == DeliveryMethod.HLS }
-            .sortedWith(
-                compareByDescending<AudioStream> { it.averageBitrate }
-                    .thenByDescending {
-                        val name = it.format?.name.orEmpty().lowercase()
-                        name in losslessFormats || name in modernLossyFormats
-                    }
-            )
-        val others = usable
-            .filter {
-                it.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP &&
-                    it.deliveryMethod != DeliveryMethod.HLS
-            }
-            .sortedByDescending { it.averageBitrate }
-        return progressiveLossless + progressiveLossy + hlsStreams + others
+        }
+        return out
     }
 
     private fun probeStreamStatus(url: String): Int {
@@ -1860,16 +1980,21 @@ object NewPipeService {
     }
 
     /**
-     * Resolves a track directly via the official YouTube IFrame Player (`isYouTubeIframe = true`),
-     * or attempts a direct YouTube audio stream via NewPipeExtractor when [forceAudioFallback] is
-     * requested (Audio mode). Non-YouTube tracks (e.g., SoundCloud charts/playlists/history) are
-     * automatically matched to their closest YouTube Music counterpart since SoundCloud playback
-     * is no longer used.
+     * Resolves a track honoring independent [videoQuality] (default 720p HD cap, max 1280×720)
+     * and [audioQuality] (default Highest Available):
+     * - Audio mode (`forceAudioFallback = true`): selects the best compatible audio-only stream
+     *   via [com.example.playback.StreamQualitySelectionPolicy].
+     * - Video mode (`forceAudioFallback = false`): prefers **separate adaptive streams**
+     *   (`videoOnlyStreams` + highest-quality `audioStreams`) merged synchronously by Media3
+     *   `MergingMediaSource` so video stays at 720p while audio stays at maximum compatible quality.
+     *   Falls back to best compatible muxed video stream up to cap, then YouTube IFrame Player.
      */
     suspend fun resolveWithSoundCloudFallback(
         track: OnlineTrack,
         context: Context? = null,
-        forceAudioFallback: Boolean = false
+        forceAudioFallback: Boolean = false,
+        videoQuality: com.example.playback.VideoQualityPreference = com.example.playback.VideoQualityPreference.DEFAULT,
+        audioQuality: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT
     ): OnlineResult<ResolvedAudioStream> {
         if (!NewPipeConfig.ONLINE_ENABLED) return OnlineResult.Disabled()
         var matchedTrack: OnlineTrack? = null
@@ -1910,34 +2035,31 @@ object NewPipeService {
         val effectiveGenre = track.genre.ifBlank { matchedTrack?.genre.orEmpty() }
 
         if (forceAudioFallback) {
-            // Attempt direct YouTube audio-only stream via NewPipeExtractor (no SoundCloud)
             val ytAudio = try {
                 withContext(Dispatchers.IO) {
                     ensureInitialized()
-                    val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                    val extractor = ServiceList.YouTube.getStreamExtractor("https://music.youtube.com/watch?v=$videoId")
                     extractor.fetchPage()
-                    val bestAudio = extractor.audioStreams
+                    val audioCandidates = extractor.audioStreams
                         .filter { !it.content.isNullOrBlank() }
-                        .sortedWith(
-                            compareByDescending<AudioStream> { it.averageBitrate }
-                                .thenByDescending {
-                                    val name = it.format?.name.orEmpty().lowercase()
-                                    name == "opus" || name == "webm" || name == "m4a"
-                                }
-                        )
-                        .firstOrNull()
-                    bestAudio?.let { stream ->
-                        val fmt = stream.format
-                        val mime = fmt?.mimeType ?: "audio/mp4"
-                        val fmtName = fmt?.name?.uppercase()
-                            ?: if (mime.contains("webm", ignoreCase = true) || mime.contains("opus", ignoreCase = true)) "OPUS" else "M4A"
+                        .map { it.toQualityCandidate() }
+                    val best = com.example.playback.StreamQualitySelectionPolicy.selectBestAudio(
+                        candidates = audioCandidates,
+                        preference = audioQuality,
+                        isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+                    )
+                    best?.let { candidate ->
+                        val mime = candidate.mimeType.ifBlank { "audio/mp4" }
+                        val fmtName = com.example.playback.StreamQualitySelectionPolicy.friendlyCodecName(mime, candidate.codec)
+                            .ifBlank { candidate.formatName.uppercase() }
+                            .ifBlank { "AUDIO" }
                         ResolvedAudioStream(
                             title = effectiveTitle.ifBlank { extractor.name.orEmpty() },
                             artist = effectiveArtist.ifBlank { extractor.uploaderName.orEmpty() },
                             durationSeconds = if (extractor.length > 0L) extractor.length else effectiveDuration,
                             thumbnailUrl = effectiveThumb.ifBlank { extractor.thumbnails.lastOrNull()?.url.orEmpty() },
-                            streamUrl = stream.content,
-                            bitrateKbps = stream.averageBitrate.coerceAtLeast(0),
+                            streamUrl = candidate.url,
+                            bitrateKbps = candidate.effectiveBitrateKbps,
                             formatName = fmtName,
                             mimeType = mime,
                             providerLabel = "YT Music",
@@ -1947,7 +2069,14 @@ object NewPipeService {
                             genre = effectiveGenre,
                             hasVideo = false,
                             isYouTubeIframe = false,
-                            youtubeVideoId = videoId
+                            youtubeVideoId = videoId,
+                            audioCodec = candidate.codec,
+                            audioSampleRateHz = candidate.sampleRateHz,
+                            audioChannels = candidate.channelCount,
+                            audioIsLossless = candidate.isLossless,
+                            deliveryModeLabel = "Direct Audio",
+                            videoQualitySelected = videoQuality,
+                            audioQualitySelected = audioQuality
                         )
                     }
                 }
@@ -1961,36 +2090,48 @@ object NewPipeService {
             }
         }
         if (!forceAudioFallback) {
-            // Prefer a direct muxed MP4 video stream so Video mode plays natively in TextureView
-            // with zero YouTube logos/title overlays/pause buttons and full Media3 background audio.
             val directVideo = try {
                 withContext(Dispatchers.IO) {
                     ensureInitialized()
-                    val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                    val extractor = ServiceList.YouTube.getStreamExtractor("https://music.youtube.com/watch?v=$videoId")
                     extractor.fetchPage()
-                    val bestVideo = extractor.videoStreams
-                        .filter { !it.isVideoOnly && !it.content.isNullOrBlank() }
-                        .sortedWith(
-                            compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> {
-                                val fmtName = it.format?.name.orEmpty().lowercase()
-                                fmtName == "mp4" || fmtName == "mpeg_4"
-                            }.thenByDescending {
-                                if (it.height in 1..720) it.height else 0
-                            }.thenByDescending { it.height }
-                        )
-                        .firstOrNull()
-                    bestVideo?.let { stream ->
-                        val fmt = stream.format
-                        val mime = fmt?.mimeType ?: "video/mp4"
+
+                    // 1) Preferred: independent adaptive video (up to user cap, default 720p HD)
+                    //    + highest-quality compatible audio (default Highest Available), merged via Media3.
+                    val videoOnlyCandidates = extractor.videoOnlyStreams
+                        .filter { !it.content.isNullOrBlank() }
+                        .map { it.toQualityCandidate() }
+                    val audioCandidates = extractor.audioStreams
+                        .filter { !it.content.isNullOrBlank() }
+                        .map { it.toQualityCandidate() }
+
+                    val bestVideoOnly = com.example.playback.StreamQualitySelectionPolicy.selectBestVideo(
+                        candidates = videoOnlyCandidates,
+                        preference = videoQuality,
+                        isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+                    )
+                    val bestAudioOnly = com.example.playback.StreamQualitySelectionPolicy.selectBestAudio(
+                        candidates = audioCandidates,
+                        preference = audioQuality,
+                        isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+                    )
+
+                    if (bestVideoOnly != null && bestAudioOnly != null) {
+                        val vMime = bestVideoOnly.mimeType.ifBlank { "video/mp4" }
+                        val aMime = bestAudioOnly.mimeType.ifBlank { "audio/webm" }
+                        val aLabel = com.example.playback.StreamQualitySelectionPolicy.friendlyCodecName(aMime, bestAudioOnly.codec)
+                            .ifBlank { bestAudioOnly.formatName.uppercase() }
+                        val vLabel = if (bestVideoOnly.height > 0) "${bestVideoOnly.height}p" else bestVideoOnly.formatName.uppercase()
                         ResolvedAudioStream(
                             title = effectiveTitle.ifBlank { extractor.name.orEmpty() },
                             artist = effectiveArtist.ifBlank { extractor.uploaderName.orEmpty() },
                             durationSeconds = if (extractor.length > 0L) extractor.length else effectiveDuration,
                             thumbnailUrl = effectiveThumb.ifBlank { extractor.thumbnails.lastOrNull()?.url.orEmpty() },
-                            streamUrl = stream.content,
-                            bitrateKbps = 0,
-                            formatName = "MP4",
-                            mimeType = mime,
+                            streamUrl = bestVideoOnly.url,
+                            separateAudioUrl = bestAudioOnly.url,
+                            bitrateKbps = bestAudioOnly.effectiveBitrateKbps,
+                            formatName = listOf(vLabel, aLabel).filter { it.isNotBlank() }.joinToString(" + "),
+                            mimeType = vMime,
                             providerLabel = "YT Music",
                             isFallback = wasBridgedFromNonYt,
                             sourcePageUrl = effectiveSourcePageUrl,
@@ -1998,8 +2139,57 @@ object NewPipeService {
                             genre = effectiveGenre,
                             hasVideo = true,
                             isYouTubeIframe = false,
-                            youtubeVideoId = videoId
+                            youtubeVideoId = videoId,
+                            audioCodec = bestAudioOnly.codec.ifBlank { aMime },
+                            audioSampleRateHz = bestAudioOnly.sampleRateHz,
+                            audioChannels = bestAudioOnly.channelCount,
+                            audioIsLossless = bestAudioOnly.isLossless,
+                            videoWidth = bestVideoOnly.width,
+                            videoHeight = bestVideoOnly.height,
+                            videoCodec = bestVideoOnly.codec.ifBlank { vMime },
+                            videoFps = bestVideoOnly.fps,
+                            deliveryModeLabel = "Dual Stream (Video + Max Audio)",
+                            videoQualitySelected = videoQuality,
+                            audioQualitySelected = audioQuality
                         )
+                    } else {
+                        // 2) Fallback: best compatible muxed video stream up to user cap (default 720p HD)
+                        val muxedCandidates = extractor.videoStreams
+                            .filter { !it.isVideoOnly && !it.content.isNullOrBlank() }
+                            .map { it.toQualityCandidate() }
+                        val bestMuxed = com.example.playback.StreamQualitySelectionPolicy.selectBestVideo(
+                            candidates = muxedCandidates,
+                            preference = videoQuality,
+                            isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+                        )
+                        bestMuxed?.let { stream ->
+                            val mime = stream.mimeType.ifBlank { "video/mp4" }
+                            ResolvedAudioStream(
+                                title = effectiveTitle.ifBlank { extractor.name.orEmpty() },
+                                artist = effectiveArtist.ifBlank { extractor.uploaderName.orEmpty() },
+                                durationSeconds = if (extractor.length > 0L) extractor.length else effectiveDuration,
+                                thumbnailUrl = effectiveThumb.ifBlank { extractor.thumbnails.lastOrNull()?.url.orEmpty() },
+                                streamUrl = stream.url,
+                                bitrateKbps = 0, // Muxed container audio bitrate is read live from ExoPlayer once decoded
+                                formatName = stream.formatName.uppercase().ifBlank { "MP4" },
+                                mimeType = mime,
+                                providerLabel = "YT Music",
+                                isFallback = wasBridgedFromNonYt,
+                                sourcePageUrl = effectiveSourcePageUrl,
+                                viewCount = effectiveViewCount,
+                                genre = effectiveGenre,
+                                hasVideo = true,
+                                isYouTubeIframe = false,
+                                youtubeVideoId = videoId,
+                                videoWidth = stream.width,
+                                videoHeight = stream.height,
+                                videoCodec = stream.codec.ifBlank { mime },
+                                videoFps = stream.fps,
+                                deliveryModeLabel = "Muxed Video",
+                                videoQualitySelected = videoQuality,
+                                audioQualitySelected = audioQuality
+                            )
+                        }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2028,7 +2218,10 @@ object NewPipeService {
                 genre = effectiveGenre,
                 hasVideo = true,
                 isYouTubeIframe = true,
-                youtubeVideoId = videoId
+                youtubeVideoId = videoId,
+                deliveryModeLabel = "YT Music IFrame",
+                videoQualitySelected = videoQuality,
+                audioQualitySelected = audioQuality
             )
         )
     }

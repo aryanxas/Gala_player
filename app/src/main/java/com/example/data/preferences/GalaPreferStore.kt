@@ -160,6 +160,22 @@ class GalaPreferStore(context: Context) {
         }
     }
 
+    suspend fun updateStarterGenres(genres: List<String>) {
+        val cleaned = genres.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        mutateAndPersist { cur ->
+            val updatedWeights = cur.songPreferences.genreWeights.toMutableMap()
+            cleaned.forEach { genre ->
+                updatedWeights[genre] = maxOf(updatedWeights[genre] ?: 0f, 5.0f)
+            }
+            cur.copy(
+                updatedAtMs = System.currentTimeMillis(),
+                selectedStarterGenres = cleaned,
+                skippedOnboarding = if (cleaned.isNotEmpty()) false else cur.skippedOnboarding,
+                songPreferences = cur.songPreferences.copy(genreWeights = updatedWeights)
+            )
+        }
+    }
+
     suspend fun completeTutorial() {
         mutateAndPersist { cur ->
             cur.copy(

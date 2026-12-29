@@ -215,6 +215,7 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     val activeOnlineStream: StateFlow<ResolvedAudioStream?> = playerClient.activeOnlineStream
     val isPlaybackBuffering: StateFlow<Boolean> = playerClient.isBuffering
     val videoSize: StateFlow<androidx.media3.common.VideoSize> = playerClient.videoSize
+    val activeQualityInfo: StateFlow<com.example.playback.ActivePlaybackQualityInfo> = playerClient.activeQualityInfo
 
     val currentTrack: StateFlow<TrackEntity?> = combine(
         playbackSnapshot.map { it.currentTrackFingerprint }.distinctUntilChanged(),
@@ -1402,6 +1403,14 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setUiScalePreset(preset: com.example.data.preferences.UiScalePreset) {
         viewModelScope.launch { prefsRepo.setUiScalePreset(preset) }
+    }
+
+    fun setVideoQualityPreference(quality: com.example.playback.VideoQualityPreference) {
+        viewModelScope.launch { prefsRepo.setVideoQualityPreference(quality) }
+    }
+
+    fun setAudioQualityPreference(quality: com.example.playback.AudioQualityPreference) {
+        viewModelScope.launch { prefsRepo.setAudioQualityPreference(quality) }
     }
 
     // --- Customizable Font Selector controls ---

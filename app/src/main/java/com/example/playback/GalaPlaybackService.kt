@@ -27,7 +27,11 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
@@ -84,6 +88,8 @@ class GalaPlaybackService : MediaLibraryService() {
         const val EXTRA_EXT_TITLE = "ext_title"
         const val EXTRA_EXT_ARTIST = "ext_artist"
         const val EXTRA_EXT_PLAYING = "ext_playing"
+        const val EXTRA_SEPARATE_AUDIO_URL = "gala_separate_audio_url"
+        const val EXTRA_SEPARATE_AUDIO_MIME = "gala_separate_audio_mime"
         private const val EXTERNAL_NOTIF_CHANNEL_ID = "gala_playback"
         private const val EXTERNAL_NOTIF_ID = 4107
     }
@@ -143,7 +149,53 @@ class GalaPlaybackService : MediaLibraryService() {
         val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
         val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+        val baseMediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+        // Wraps DefaultMediaSourceFactory so adaptive dual-stream items (independent 720p video
+        // + highest-quality audio) play synchronously via MergingMediaSource with zero transcoding
+        // while all local music and single-stream items pass straight through unchanged.
+        val mediaSourceFactory = object : MediaSource.Factory {
+            override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider): MediaSource.Factory {
+                baseMediaSourceFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
+                return this
+            }
+
+            override fun setLoadErrorHandlingPolicy(loadErrorHandlingPolicy: LoadErrorHandlingPolicy): MediaSource.Factory {
+                baseMediaSourceFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                return this
+            }
+
+            override fun getSupportedTypes(): IntArray = baseMediaSourceFactory.supportedTypes
+
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+                val extras = mediaItem.mediaMetadata.extras
+                val sepAudioUrl = extras?.getString(EXTRA_SEPARATE_AUDIO_URL).orEmpty().trim()
+                if (sepAudioUrl.isBlank()) {
+                    return baseMediaSourceFactory.createMediaSource(mediaItem)
+                }
+                val sepAudioMime = extras?.getString(EXTRA_SEPARATE_AUDIO_MIME)?.takeIf { it.isNotBlank() }
+                val videoItem = mediaItem.buildUpon()
+                    .setMediaMetadata(
+                        mediaItem.mediaMetadata.buildUpon()
+                            .setExtras(Bundle.EMPTY)
+                            .build()
+                    )
+                    .build()
+                val audioItemBuilder = MediaItem.Builder()
+                    .setMediaId("${mediaItem.mediaId}:audio")
+                    .setUri(Uri.parse(sepAudioUrl))
+                if (sepAudioMime != null && !sepAudioMime.contains("webm", ignoreCase = true) && !sepAudioMime.contains("opus", ignoreCase = true)) {
+                    audioItemBuilder.setMimeType(sepAudioMime)
+                }
+                val videoSource = baseMediaSourceFactory.createMediaSource(videoItem)
+                val audioSource = baseMediaSourceFactory.createMediaSource(audioItemBuilder.build())
+                return MergingMediaSource(
+                    /* adjustPeriodTimeOffsets = */ true,
+                    /* clipDurations = */ true,
+                    videoSource,
+                    audioSource
+                )
+            }
+        }
 
         player = ExoPlayer.Builder(this, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)

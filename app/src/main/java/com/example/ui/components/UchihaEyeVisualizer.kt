@@ -124,25 +124,6 @@ fun UchihaEyeVisualizer(
     onTapMorphOrPlay: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    if (style == VisualizerStyle.SHARINGAN) {
-        val speedMul = spinIntensity.speedMul.coerceIn(0.6f, 1.8f)
-        SharinganVisualizer(
-            amplitude = (frame.rmsEnergy * settings.sensitivity).coerceIn(0f, 1f),
-            bassBeat = (max(frame.bassEnergy, frame.beatPulse) * settings.sensitivity).coerceIn(0f, 1f),
-            fftBands = emptyList(),
-            fftBandsArray = frame.bands64,
-            isPlaying = isPlaying,
-            modifier = modifier,
-            idleTomoeSpeed = 20f * speedMul,
-            maxTomoeSpeed = 280f * speedMul,
-            idleParticleSpeed = 0.45f * speedMul,
-            maxParticleSpeed = 3.6f * speedMul,
-            tomoeDecayRate = 1.8f,
-            particleDecayRate = 2.2f
-        )
-        return
-    }
-
     val lifecycleOwner = LocalLifecycleOwner.current
     val config = LocalConfiguration.current
     val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -778,7 +759,6 @@ fun EyeVisualizerControlBar(
     val glass = LocalGlassTokens.current
     val eyeStyles = remember {
         listOf(
-            VisualizerStyle.SHARINGAN,
             VisualizerStyle.MADARA,
             VisualizerStyle.HALO
         )

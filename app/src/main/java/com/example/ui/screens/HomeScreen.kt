@@ -168,6 +168,7 @@ fun HomeScreen(
     isOnlineStreamPlaying: Boolean = false,
     onPlayResolvedOnlineStream: (ResolvedAudioStream) -> Unit = {},
     onAddOnlineToUpNext: (OnlineTrack) -> Unit = {},
+    onOpenManageTaste: () -> Unit = {},
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
@@ -289,6 +290,7 @@ fun HomeScreen(
                         onPlayResolvedStream = onPlayResolvedOnlineStream,
                         onAddToUpNext = onAddOnlineToUpNext,
                         onOpenNowPlaying = onOpenNowPlaying,
+                        onOpenManageTaste = onOpenManageTaste,
                         topBarContentPadding = floatingHeaderInset,
                         bottomContentPadding = contentPadding.calculateBottomPadding(),
                         modifier = Modifier.fillMaxSize()

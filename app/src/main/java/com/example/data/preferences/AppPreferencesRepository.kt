@@ -84,7 +84,9 @@ data class GalaPreferences(
     val bassVibrationIntensity: Float = 0.65f,
     val protocol69Unlocked: Boolean = false,
     val protocol69Enabled: Boolean = false,
-    val tastePrefs: com.example.engine.taste.TastePrefs = com.example.engine.taste.TastePrefs()
+    val tastePrefs: com.example.engine.taste.TastePrefs = com.example.engine.taste.TastePrefs(),
+    val videoQualityPreference: com.example.playback.VideoQualityPreference = com.example.playback.VideoQualityPreference.DEFAULT,
+    val audioQualityPreference: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -157,6 +159,19 @@ class AppPreferencesRepository(private val context: Context) {
         val TASTE_HISTORY_PAUSED = booleanPreferencesKey("taste_history_paused")
         val TASTE_DISCOVERY_BALANCE = floatPreferencesKey("taste_discovery_balance")
         val TASTE_COLD_START_SEEDS = stringSetPreferencesKey("taste_cold_start_seeds")
+        val TASTE_SELECTED_GENRES = stringSetPreferencesKey("taste_selected_genres")
+        val TASTE_PREFERRED_SUBGENRES = stringSetPreferencesKey("taste_preferred_subgenres")
+        val TASTE_PREFERRED_MOODS = stringSetPreferencesKey("taste_preferred_moods")
+        val TASTE_PREFERRED_LANGUAGES = stringSetPreferencesKey("taste_preferred_languages")
+        val TASTE_EXCLUDED_GENRES = stringSetPreferencesKey("taste_excluded_genres")
+        val TASTE_PERSONALIZATION_ENABLED = booleanPreferencesKey("taste_personalization_enabled")
+        val TASTE_SELECTED_GENRE_RATIO = floatPreferencesKey("taste_selected_genre_ratio")
+        val TASTE_RELATED_BEHAVIOR_RATIO = floatPreferencesKey("taste_related_behavior_ratio")
+        val TASTE_DISCOVERY_RATIO = floatPreferencesKey("taste_discovery_ratio")
+        val TASTE_CREATED_AT_MS = longPreferencesKey("taste_created_at_ms")
+        val TASTE_UPDATED_AT_MS = longPreferencesKey("taste_updated_at_ms")
+        val VIDEO_QUALITY_PREFERENCE = stringPreferencesKey("video_quality_preference")
+        val AUDIO_QUALITY_PREFERENCE = stringPreferencesKey("audio_quality_preference")
     }
 
     val preferences: Flow<GalaPreferences> = context.galaDataStore.data.map { prefs ->
@@ -241,9 +256,22 @@ class AppPreferencesRepository(private val context: Context) {
                 onlineEnrichmentEnabled = prefs[Keys.TASTE_ONLINE_ENRICH] ?: true,
                 includeSoundCloudInTaste = prefs[Keys.TASTE_INCLUDE_SOUNDCLOUD] ?: true,
                 historyPaused = prefs[Keys.TASTE_HISTORY_PAUSED] ?: false,
-                discoveryBalance = (prefs[Keys.TASTE_DISCOVERY_BALANCE] ?: 0.40f).coerceIn(0f, 1f),
-                coldStartSeeds = prefs[Keys.TASTE_COLD_START_SEEDS] ?: emptySet()
-            )
+                discoveryBalance = (prefs[Keys.TASTE_DISCOVERY_BALANCE] ?: 0.10f).coerceIn(0f, 1f),
+                coldStartSeeds = prefs[Keys.TASTE_COLD_START_SEEDS] ?: emptySet(),
+                selectedGenres = prefs[Keys.TASTE_SELECTED_GENRES] ?: emptySet(),
+                preferredSubgenres = prefs[Keys.TASTE_PREFERRED_SUBGENRES] ?: emptySet(),
+                preferredMoods = prefs[Keys.TASTE_PREFERRED_MOODS] ?: emptySet(),
+                preferredLanguages = prefs[Keys.TASTE_PREFERRED_LANGUAGES] ?: emptySet(),
+                excludedGenres = prefs[Keys.TASTE_EXCLUDED_GENRES] ?: emptySet(),
+                personalizationEnabled = prefs[Keys.TASTE_PERSONALIZATION_ENABLED] ?: true,
+                selectedGenreRatio = (prefs[Keys.TASTE_SELECTED_GENRE_RATIO] ?: 0.70f).coerceIn(0f, 1f),
+                relatedBehaviorRatio = (prefs[Keys.TASTE_RELATED_BEHAVIOR_RATIO] ?: 0.20f).coerceIn(0f, 1f),
+                discoveryRatio = (prefs[Keys.TASTE_DISCOVERY_RATIO] ?: 0.10f).coerceIn(0f, 1f),
+                tasteCreatedAtMs = prefs[Keys.TASTE_CREATED_AT_MS] ?: 0L,
+                tasteUpdatedAtMs = prefs[Keys.TASTE_UPDATED_AT_MS] ?: 0L
+            ),
+            videoQualityPreference = com.example.playback.VideoQualityPreference.fromStorage(prefs[Keys.VIDEO_QUALITY_PREFERENCE]),
+            audioQualityPreference = com.example.playback.AudioQualityPreference.fromStorage(prefs[Keys.AUDIO_QUALITY_PREFERENCE])
         )
     }.distinctUntilChanged()
 
@@ -634,5 +662,116 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setTasteColdStartSeeds(seeds: Set<String>) {
         context.galaDataStore.edit { it[Keys.TASTE_COLD_START_SEEDS] = seeds }
+    }
+
+    suspend fun setSelectedGenres(genres: Set<String>) {
+        val now = System.currentTimeMillis()
+        val cleaned = genres.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        context.galaDataStore.edit { prefs ->
+            prefs[Keys.TASTE_SELECTED_GENRES] = cleaned
+            // Remove any newly selected genre from excluded list without touching other categories
+            val excluded = (prefs[Keys.TASTE_EXCLUDED_GENRES] ?: emptySet())
+                .filterNot { ex -> cleaned.any { it.equals(ex, ignoreCase = true) } }
+                .toSet()
+            prefs[Keys.TASTE_EXCLUDED_GENRES] = excluded
+            if ((prefs[Keys.TASTE_CREATED_AT_MS] ?: 0L) == 0L) {
+                prefs[Keys.TASTE_CREATED_AT_MS] = now
+            }
+            prefs[Keys.TASTE_UPDATED_AT_MS] = now
+        }
+    }
+
+    suspend fun setPreferredSubgenres(subgenres: Set<String>) {
+        val now = System.currentTimeMillis()
+        val cleaned = subgenres.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        context.galaDataStore.edit { prefs ->
+            prefs[Keys.TASTE_PREFERRED_SUBGENRES] = cleaned
+            if ((prefs[Keys.TASTE_CREATED_AT_MS] ?: 0L) == 0L) prefs[Keys.TASTE_CREATED_AT_MS] = now
+            prefs[Keys.TASTE_UPDATED_AT_MS] = now
+        }
+    }
+
+    suspend fun setPreferredMoods(moods: Set<String>) {
+        val now = System.currentTimeMillis()
+        val cleaned = moods.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        context.galaDataStore.edit { prefs ->
+            prefs[Keys.TASTE_PREFERRED_MOODS] = cleaned
+            if ((prefs[Keys.TASTE_CREATED_AT_MS] ?: 0L) == 0L) prefs[Keys.TASTE_CREATED_AT_MS] = now
+            prefs[Keys.TASTE_UPDATED_AT_MS] = now
+        }
+    }
+
+    suspend fun setPreferredLanguages(languages: Set<String>) {
+        val now = System.currentTimeMillis()
+        val cleaned = languages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        context.galaDataStore.edit { prefs ->
+            prefs[Keys.TASTE_PREFERRED_LANGUAGES] = cleaned
+            if ((prefs[Keys.TASTE_CREATED_AT_MS] ?: 0L) == 0L) prefs[Keys.TASTE_CREATED_AT_MS] = now
+            prefs[Keys.TASTE_UPDATED_AT_MS] = now
+        }
+    }
+
+    suspend fun setExcludedGenres(excluded: Set<String>) {
+        val now = System.currentTimeMillis()
+        val cleaned = excluded.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        context.galaDataStore.edit { prefs ->
+            prefs[Keys.TASTE_EXCLUDED_GENRES] = cleaned
+            // Remove newly excluded genres from selected genres without touching other categories
+            val selected = (prefs[Keys.TASTE_SELECTED_GENRES] ?: emptySet())
+                .filterNot { sel -> cleaned.any { it.equals(sel, ignoreCase = true) } }
+                .toSet()
+            prefs[Keys.TASTE_SELECTED_GENRES] = selected
+            if ((prefs[Keys.TASTE_CREATED_AT_MS] ?: 0L) == 0L) prefs[Keys.TASTE_CREATED_AT_MS] = now
+            prefs[Keys.TASTE_UPDATED_AT_MS] = now
+        }
+    }
+
+    suspend fun setTastePersonalizationEnabled(enabled: Boolean) {
+        val now = System.currentTimeMillis()
+        context.galaDataStore.edit { prefs ->
+            prefs[Keys.TASTE_PERSONALIZATION_ENABLED] = enabled
+            prefs[Keys.TASTE_UPDATED_AT_MS] = now
+        }
+    }
+
+    suspend fun setTasteRatios(selectedRatio: Float, relatedRatio: Float, discoveryRatio: Float) {
+        val s = selectedRatio.coerceIn(0f, 1f)
+        val r = relatedRatio.coerceIn(0f, 1f)
+        val d = discoveryRatio.coerceIn(0f, 1f)
+        val total = (s + r + d).takeIf { it > 0.001f } ?: 1f
+        val now = System.currentTimeMillis()
+        context.galaDataStore.edit { prefs ->
+            prefs[Keys.TASTE_SELECTED_GENRE_RATIO] = s / total
+            prefs[Keys.TASTE_RELATED_BEHAVIOR_RATIO] = r / total
+            prefs[Keys.TASTE_DISCOVERY_RATIO] = d / total
+            prefs[Keys.TASTE_UPDATED_AT_MS] = now
+        }
+    }
+
+    suspend fun importTastePrefs(imported: com.example.engine.taste.TastePrefs) {
+        val now = System.currentTimeMillis()
+        context.galaDataStore.edit { prefs ->
+            prefs[Keys.TASTE_SELECTED_GENRES] = imported.selectedGenres
+            prefs[Keys.TASTE_PREFERRED_SUBGENRES] = imported.preferredSubgenres
+            prefs[Keys.TASTE_PREFERRED_MOODS] = imported.preferredMoods
+            prefs[Keys.TASTE_PREFERRED_LANGUAGES] = imported.preferredLanguages
+            prefs[Keys.TASTE_EXCLUDED_GENRES] = imported.excludedGenres
+            prefs[Keys.TASTE_PERSONALIZATION_ENABLED] = imported.personalizationEnabled
+            prefs[Keys.TASTE_HISTORY_PAUSED] = imported.historyPaused
+            prefs[Keys.TASTE_SELECTED_GENRE_RATIO] = imported.selectedGenreRatio.coerceIn(0f, 1f)
+            prefs[Keys.TASTE_RELATED_BEHAVIOR_RATIO] = imported.relatedBehaviorRatio.coerceIn(0f, 1f)
+            prefs[Keys.TASTE_DISCOVERY_RATIO] = imported.discoveryRatio.coerceIn(0f, 1f)
+            val created = if (imported.tasteCreatedAtMs > 0L) imported.tasteCreatedAtMs else now
+            prefs[Keys.TASTE_CREATED_AT_MS] = created
+            prefs[Keys.TASTE_UPDATED_AT_MS] = now
+        }
+    }
+
+    suspend fun setVideoQualityPreference(quality: com.example.playback.VideoQualityPreference) {
+        context.galaDataStore.edit { it[Keys.VIDEO_QUALITY_PREFERENCE] = quality.name }
+    }
+
+    suspend fun setAudioQualityPreference(quality: com.example.playback.AudioQualityPreference) {
+        context.galaDataStore.edit { it[Keys.AUDIO_QUALITY_PREFERENCE] = quality.name }
     }
 }

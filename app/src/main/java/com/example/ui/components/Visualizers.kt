@@ -112,7 +112,6 @@ fun BeatVisualizer(
                 glowBoost = glowBoost,
                 bounceMul = bounceMul
             )
-            VisualizerStyle.SHARINGAN,
             VisualizerStyle.MADARA -> drawRadialHalo(
                 bands = frame.bands64,
                 primary = Color(0xFFFF1A1A),

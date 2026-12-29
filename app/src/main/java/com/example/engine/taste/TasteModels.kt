@@ -43,9 +43,20 @@ data class TastePrefs(
     val onlineEnrichmentEnabled: Boolean = true,
     val includeSoundCloudInTaste: Boolean = true,
     val historyPaused: Boolean = false,
-    /** Fixed at 60% familiar / 40% fresh discovery */
-    val discoveryBalance: Float = 0.40f,
-    val coldStartSeeds: Set<String> = emptySet()
+    /** Discovery balance (legacy 0..1 slider compatibility) */
+    val discoveryBalance: Float = 0.10f,
+    val coldStartSeeds: Set<String> = emptySet(),
+    val selectedGenres: Set<String> = emptySet(),
+    val preferredSubgenres: Set<String> = emptySet(),
+    val preferredMoods: Set<String> = emptySet(),
+    val preferredLanguages: Set<String> = emptySet(),
+    val excludedGenres: Set<String> = emptySet(),
+    val personalizationEnabled: Boolean = true,
+    val selectedGenreRatio: Float = 0.70f,
+    val relatedBehaviorRatio: Float = 0.20f,
+    val discoveryRatio: Float = 0.10f,
+    val tasteCreatedAtMs: Long = 0L,
+    val tasteUpdatedAtMs: Long = 0L
 )
 
 data class TrackTasteMeta(

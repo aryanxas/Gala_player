@@ -3,6 +3,7 @@ package com.example.playback
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -12,6 +13,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
@@ -65,6 +67,9 @@ class PlaybackControllerClient(private val context: Context) {
     private val _videoSize = MutableStateFlow(VideoSize.UNKNOWN)
     val videoSize: StateFlow<VideoSize> = _videoSize.asStateFlow()
 
+    private val _activeQualityInfo = MutableStateFlow(ActivePlaybackQualityInfo())
+    val activeQualityInfo: StateFlow<ActivePlaybackQualityInfo> = _activeQualityInfo.asStateFlow()
+
     private val retriedStreamUrls = mutableSetOf<String>()
 
     var onOnlineTrackEnded: (() -> Unit)? = null
@@ -102,6 +107,21 @@ class PlaybackControllerClient(private val context: Context) {
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 _videoSize.value = videoSize
+                if (videoSize.width > 0 && videoSize.height > 0 && _activeOnlineStream.value?.isYouTubeIframe != true) {
+                    _activeQualityInfo.update { old ->
+                        old.copy(
+                            hasVideo = true,
+                            videoWidth = videoSize.width,
+                            videoHeight = videoSize.height,
+                            isActualDecoderInfo = true
+                        )
+                    }
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (_activeOnlineStream.value?.isYouTubeIframe == true) return
+                updateQualityInfoFromTracks(tracks)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -298,6 +318,16 @@ class PlaybackControllerClient(private val context: Context) {
         _isBuffering.value = false
         _activeOnlineStream.value = null
         _videoSize.value = VideoSize.UNKNOWN
+        _activeQualityInfo.value = ActivePlaybackQualityInfo(
+            isLocalFile = true,
+            hasVideo = false,
+            audioMimeType = targetTrack.mimeType,
+            audioBitrateKbps = (targetTrack.bitrateBps / 1000).coerceAtLeast(0),
+            sampleRateHz = targetTrack.sampleRateHz.coerceAtLeast(0),
+            isLossless = StreamQualitySelectionPolicy.isLosslessFormat(targetTrack.mimeType, targetTrack.formatBadge),
+            deliveryModeLabel = "Local File",
+            isActualDecoderInfo = false
+        )
 
         // Optimistic frame-0 snapshot prevents mini-player / theme / progress flicker
         val optimisticFps = tracks.map { it.fingerprint }
@@ -392,6 +422,32 @@ class PlaybackControllerClient(private val context: Context) {
         _activeOnlineStream.value = stream
         _videoSize.value = VideoSize.UNKNOWN
         _isBuffering.value = true
+        _activeQualityInfo.value = ActivePlaybackQualityInfo(
+            isLocalFile = false,
+            isYouTubeIframe = stream.isYouTubeIframe,
+            hasVideo = stream.hasVideo,
+            videoWidth = stream.videoWidth,
+            videoHeight = stream.videoHeight,
+            videoCodec = stream.videoCodec,
+            videoMimeType = if (stream.hasVideo) stream.mimeType else "",
+            audioCodec = stream.audioCodec,
+            audioMimeType = if (stream.hasVideo) "" else stream.mimeType,
+            audioBitrateKbps = stream.bitrateKbps.coerceAtLeast(0),
+            sampleRateHz = stream.audioSampleRateHz.coerceAtLeast(0),
+            channelCount = stream.audioChannels.coerceAtLeast(0),
+            isLossless = stream.audioIsLossless,
+            deliveryModeLabel = stream.deliveryModeLabel.ifBlank {
+                when {
+                    stream.isYouTubeIframe -> "YT Music IFrame"
+                    stream.separateAudioUrl.isNotBlank() -> "Dual Stream (Video + Max Audio)"
+                    stream.hasVideo -> "Muxed Video"
+                    else -> "Direct Audio"
+                }
+            },
+            selectedVideoQuality = stream.videoQualitySelected,
+            selectedAudioQuality = stream.audioQualitySelected,
+            isActualDecoderInfo = false
+        )
 
         // YouTube IFrame Player handles rendering & audio; stop ExoPlayer so two sources never overlap.
         if (stream.isYouTubeIframe) {
@@ -422,6 +478,15 @@ class PlaybackControllerClient(private val context: Context) {
             )
         }
 
+        val extras = if (stream.separateAudioUrl.isNotBlank()) {
+            Bundle().apply {
+                putString(GalaPlaybackService.EXTRA_SEPARATE_AUDIO_URL, stream.separateAudioUrl)
+                if (stream.audioCodec.isNotBlank()) {
+                    putString(GalaPlaybackService.EXTRA_SEPARATE_AUDIO_MIME, stream.audioCodec)
+                }
+            }
+        } else null
+
         val metadata = MediaMetadata.Builder()
             .setTitle(stream.title)
             .setArtist(stream.artist)
@@ -429,6 +494,7 @@ class PlaybackControllerClient(private val context: Context) {
             .setIsPlayable(true)
             .setIsBrowsable(false)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .apply { if (extras != null) setExtras(extras) }
             .build()
 
         val isHls = stream.mimeType.equals(MimeTypes.APPLICATION_M3U8, ignoreCase = true) ||
@@ -454,6 +520,77 @@ class PlaybackControllerClient(private val context: Context) {
         c.prepare()
         c.play()
         startBufferingTimeout()
+    }
+
+    private fun updateQualityInfoFromTracks(tracks: Tracks) {
+        var vWidth = 0
+        var vHeight = 0
+        var vCodec = ""
+        var vMime = ""
+        var aCodec = ""
+        var aMime = ""
+        var aBitrateKbps = 0
+        var aSampleRate = 0
+        var aChannels = 0
+        var hasVideoTrack = false
+
+        for (group in tracks.groups) {
+            if (!group.isSelected) continue
+            for (i in 0 until group.length) {
+                if (!group.isTrackSelected(i)) continue
+                val fmt = group.getTrackFormat(i)
+                when (group.type) {
+                    C.TRACK_TYPE_VIDEO -> {
+                        hasVideoTrack = true
+                        if (fmt.width > 0) vWidth = fmt.width
+                        if (fmt.height > 0) vHeight = fmt.height
+                        if (!fmt.codecs.isNullOrBlank()) vCodec = fmt.codecs!!
+                        if (!fmt.sampleMimeType.isNullOrBlank()) vMime = fmt.sampleMimeType!!
+                    }
+                    C.TRACK_TYPE_AUDIO -> {
+                        if (!fmt.codecs.isNullOrBlank()) aCodec = fmt.codecs!!
+                        if (!fmt.sampleMimeType.isNullOrBlank()) aMime = fmt.sampleMimeType!!
+                        val rawBps = when {
+                            fmt.averageBitrate > 0 -> fmt.averageBitrate
+                            fmt.bitrate > 0 -> fmt.bitrate
+                            fmt.peakBitrate > 0 -> fmt.peakBitrate
+                            else -> 0
+                        }
+                        if (rawBps > 0) aBitrateKbps = rawBps / 1000
+                        if (fmt.sampleRate > 0) aSampleRate = fmt.sampleRate
+                        if (fmt.channelCount > 0) aChannels = fmt.channelCount
+                    }
+                }
+            }
+        }
+
+        val online = _activeOnlineStream.value
+        _activeQualityInfo.update { old ->
+            val resolvedAudioMime = aMime.ifBlank { old.audioMimeType }
+            val resolvedAudioCodec = aCodec.ifBlank { old.audioCodec }
+            val resolvedSampleRate = if (aSampleRate > 0) aSampleRate else old.sampleRateHz
+            val resolvedChannels = if (aChannels > 0) aChannels else old.channelCount
+            val resolvedBitrate = if (aBitrateKbps > 0) aBitrateKbps else old.audioBitrateKbps
+            val isLossless = StreamQualitySelectionPolicy.isLosslessFormat(
+                mimeType = resolvedAudioMime,
+                formatName = online?.formatName.orEmpty(),
+                codec = resolvedAudioCodec
+            )
+            old.copy(
+                hasVideo = hasVideoTrack || old.hasVideo,
+                videoWidth = if (vWidth > 0) vWidth else old.videoWidth,
+                videoHeight = if (vHeight > 0) vHeight else old.videoHeight,
+                videoCodec = vCodec.ifBlank { old.videoCodec },
+                videoMimeType = vMime.ifBlank { old.videoMimeType },
+                audioCodec = resolvedAudioCodec,
+                audioMimeType = resolvedAudioMime,
+                audioBitrateKbps = resolvedBitrate,
+                sampleRateHz = resolvedSampleRate,
+                channelCount = resolvedChannels,
+                isLossless = isLossless,
+                isActualDecoderInfo = true
+            )
+        }
     }
 
     fun clearOnlineStream() {
@@ -500,10 +637,11 @@ class PlaybackControllerClient(private val context: Context) {
     fun updateExternalPlaybackState(isPlaying: Boolean, isBuffering: Boolean) {
         if (_activeOnlineStream.value?.isYouTubeIframe != true) return
         _isBuffering.value = isBuffering
-        _snapshot.update {
-            it.copy(
-                isPlaying = isPlaying,
-                playbackError = if (isPlaying) null else it.playbackError
+        _snapshot.update { old ->
+            val nextIsPlaying = if (isBuffering && !isPlaying) old.isPlaying else isPlaying
+            old.copy(
+                isPlaying = nextIsPlaying,
+                playbackError = if (nextIsPlaying) null else old.playbackError
             )
         }
     }

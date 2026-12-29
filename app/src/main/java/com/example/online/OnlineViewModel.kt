@@ -3,13 +3,24 @@ package com.example.online
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.os.SystemClock
 import com.example.diagnostics.AppDiagnostics
+import com.example.diagnostics.PerformanceTracker
+import com.example.engine.taste.FeedPaginationState
+import com.example.engine.taste.MusicGenreCatalog
+import com.example.engine.taste.PreferenceBackupCodec
+import com.example.engine.taste.RecommendationBucket
+import com.example.engine.taste.RecommendationEngine
+import com.example.engine.taste.TastePrefs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.schabi.newpipe.extractor.Page
@@ -113,13 +124,33 @@ data class OnlineUiState(
     val libraryRelatedGenreLabel: String = "",
     val isLoadingLibraryRelated: Boolean = false,
     val librarySearchResults: List<OnlineTrack> = emptyList(),
-    val isSearchingLibrary: Boolean = false
+    val isSearchingLibrary: Boolean = false,
+    // Personalized preference memory, balanced feed & infinite scrolling
+    val tastePrefs: TastePrefs = TastePrefs(),
+    val selectedPreferenceGenres: List<String> = emptyList(),
+    val activeGenreChip: String = "All Music",
+    val madeForYouShelves: List<OnlineMixShelf> = emptyList(),
+    val discoveryMixTracks: List<OnlineTrack> = emptyList(),
+    val recentlyPlayedFromDb: List<OnlineTrack> = emptyList(),
+    val feedPagination: FeedPaginationState = FeedPaginationState()
 )
 
 class OnlineViewModel(application: Application) : AndroidViewModel(application) {
     private val personalizationStore = OnlinePersonalizationStore(application)
-    private val galaPreferStore = (application as? com.example.GalaApplication)?.galaPreferStore
+    private val galaApp = application as? com.example.GalaApplication
+    private val galaPreferStore = galaApp?.galaPreferStore
+    private val appPrefs = galaApp?.preferences
+    private val tasteHistoryRepo = galaApp?.tasteHistoryRepository
+    private val feedCache = galaApp?.feedCacheManager
     private val sessionPlayedUrls = LinkedHashSet<String>()
+
+    private var forYouPaginationJob: Job? = null
+    private var forYouQueryPool: List<String> = emptyList()
+    private val forYouSeenKeys = LinkedHashSet<String>()
+    private val forYouSeenContentKeys = LinkedHashSet<String>()
+    private var forYouConsecutiveEmptyPages = 0
+    private var latestCachedPool: List<OnlineTrack> = emptyList()
+    private var lastLoadedChipKey: String = ""
 
     private val _uiState = MutableStateFlow(OnlineUiState())
     val uiState: StateFlow<OnlineUiState> = _uiState.asStateFlow()
@@ -184,6 +215,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private val preloadedAudioFallbacks = java.util.concurrent.ConcurrentHashMap<String, PreloadedStreamEntry>()
     private val preloadTtlMs = 20L * 60_000L // 20 min TTL so signed URLs stay fresh
 
+    @Volatile
+    private var activeVideoQuality: com.example.playback.VideoQualityPreference =
+        com.example.playback.VideoQualityPreference.DEFAULT
+
+    @Volatile
+    private var activeAudioQuality: com.example.playback.AudioQualityPreference =
+        com.example.playback.AudioQualityPreference.DEFAULT
+
     private fun getValidPreloadedStream(pageUrl: String): ResolvedAudioStream? {
         if (pageUrl.isBlank()) return null
         val entry = preloadedStreams[pageUrl] ?: return null
@@ -244,7 +283,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     NewPipeService.resolveWithSoundCloudFallback(
                         track = candidate,
                         context = getApplication(),
-                        forceAudioFallback = isYt
+                        forceAudioFallback = isYt,
+                        videoQuality = activeVideoQuality,
+                        audioQuality = activeAudioQuality
                     )
                 }.getOrNull()
                 if (res is OnlineResult.Success) {
@@ -276,8 +317,11 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 val storedPrefs = galaPreferStore?.state?.value
                 val preferredSongs = _uiState.value.selectedStarterSongs
                     .ifEmpty { storedPrefs?.selectedStarterSongs.orEmpty() }
-                val preferredGenres = _uiState.value.starterGenresSeeded
-                    .ifEmpty { storedPrefs?.selectedStarterGenres.orEmpty() }
+                val preferredGenres = _uiState.value.tastePrefs.selectedGenres.toList()
+                    .ifEmpty {
+                        _uiState.value.starterGenresSeeded
+                            .ifEmpty { storedPrefs?.selectedStarterGenres.orEmpty() }
+                    }
                 val activeMode = resolveDrawerMode(
                     hasHistory = hasHistoryNow,
                     skippedOnboarding = storedPrefs?.skippedOnboarding == true,
@@ -286,7 +330,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 val activeForYouSubtitle = when (activeMode) {
                     DiscoveryDrawerMode.HISTORY -> "Based on your history & familiar songs"
-                    DiscoveryDrawerMode.PREFERENCE_GENRES -> "Picked from your favorite starter songs"
+                    DiscoveryDrawerMode.PREFERENCE_GENRES -> "Picked from your favorite starter genres"
                     DiscoveryDrawerMode.WORLD_TRENDING -> "World picks until you listen to a song"
                 }
                 _uiState.update {
@@ -298,12 +342,60 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                         topGenres = genres,
                         drawerMode = activeMode,
                         forYouSubtitle = activeForYouSubtitle,
-                        selectedStarterSongs = preferredSongs
+                        selectedStarterSongs = preferredSongs,
+                        selectedPreferenceGenres = preferredGenres
                     )
                 }
                 rebuildLibraryRelatedFromCache(pState.recentTracks, genres)
                 if (switchedToHistory && _uiState.value.onlineEnabled) {
                     refreshDiscoveryDrawer(forceRefresh = true)
+                }
+            }
+        }
+        appPrefs?.let { prefsRepo ->
+            viewModelScope.launch {
+                prefsRepo.preferences
+                    .map { it.videoQualityPreference to it.audioQualityPreference }
+                    .distinctUntilChanged()
+                    .collect { (videoQ, audioQ) ->
+                        val changed = videoQ != activeVideoQuality || audioQ != activeAudioQuality
+                        activeVideoQuality = videoQ
+                        activeAudioQuality = audioQ
+                        if (changed) {
+                            preloadedStreams.clear()
+                            preloadedAudioFallbacks.clear()
+                        }
+                    }
+            }
+            viewModelScope.launch {
+                prefsRepo.preferences
+                    .map { it.tastePrefs }
+                    .distinctUntilChanged()
+                    .collect { taste ->
+                        val fallbackStarter = galaPreferStore?.state?.value?.selectedStarterGenres.orEmpty()
+                        val effectiveGenres = taste.selectedGenres.toList()
+                            .ifEmpty { fallbackStarter }
+                        _uiState.update { cur ->
+                            val nextChip = if (
+                                cur.activeGenreChip == "All Music" ||
+                                effectiveGenres.any { it.equals(cur.activeGenreChip, ignoreCase = true) }
+                            ) cur.activeGenreChip else "All Music"
+                            cur.copy(
+                                tastePrefs = taste,
+                                selectedPreferenceGenres = effectiveGenres,
+                                starterGenresSeeded = effectiveGenres.ifEmpty { cur.starterGenresSeeded },
+                                activeGenreChip = nextChip
+                            )
+                        }
+                    }
+            }
+        }
+        tasteHistoryRepo?.let { repo ->
+            viewModelScope.launch {
+                repo.recentPlayedTracks.collect { dbRecent ->
+                    if (dbRecent.isNotEmpty()) {
+                        _uiState.update { it.copy(recentlyPlayedFromDb = dbRecent) }
+                    }
                 }
             }
         }
@@ -473,16 +565,21 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 starterGenresSeeded = cleaned,
+                selectedPreferenceGenres = cleaned,
                 selectedStarterSongs = cleanedSongs,
                 drawerMode = if (it.recentTracks.isNotEmpty()) DiscoveryDrawerMode.HISTORY else DiscoveryDrawerMode.PREFERENCE_GENRES,
                 forYouSubtitle = if (it.recentTracks.isNotEmpty()) {
                     "Based on your history & familiar songs"
                 } else {
-                    "Picked from your favorite starter songs"
+                    "Picked from your favorite starter genres"
                 }
             )
         }
         viewModelScope.launch {
+            appPrefs?.setSelectedGenres(cleaned.toSet())
+            cleaned.forEach { g ->
+                tasteHistoryRepo?.recordGenreSelectionChange(g, selected = true)
+            }
             personalizationStore.seedStarterGenres(cleaned)
             homeLoadedOnce = false
             loadHomeFeed(forceRefresh = true)
@@ -938,248 +1035,556 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         loadHomeFeed(forceRefresh = false)
     }
 
+    fun onActiveGenreChipSelect(genreLabel: String) {
+        val clean = genreLabel.trim().ifBlank { "All Music" }
+        val prev = _uiState.value
+        if (prev.activeGenreChip.equals(clean, ignoreCase = true) && prev.feedPagination.items.isNotEmpty()) {
+            return
+        }
+        val mappedGenre = SoundCloudGenre.entries.firstOrNull {
+            it.label.equals(clean, ignoreCase = true)
+        } ?: SoundCloudGenre.ALL_MUSIC
+        _uiState.update {
+            it.copy(
+                activeGenreChip = clean,
+                selectedGenre = mappedGenre,
+                feedPagination = FeedPaginationState(
+                    items = emptyList(),
+                    isLoadingInitial = true,
+                    activeFilterLabel = clean
+                )
+            )
+        }
+        loadHomeFeed(forceRefresh = true)
+    }
+
+    fun updateSelectedGenres(genres: Set<String>) {
+        val cleaned = genres.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val previous = _uiState.value.tastePrefs.selectedGenres
+        viewModelScope.launch {
+            appPrefs?.setSelectedGenres(cleaned)
+            galaPreferStore?.updateStarterGenres(cleaned.toList())
+            val added = cleaned - previous
+            val removed = previous - cleaned
+            added.forEach { tasteHistoryRepo?.recordGenreSelectionChange(it, selected = true) }
+            removed.forEach { tasteHistoryRepo?.recordGenreSelectionChange(it, selected = false) }
+            personalizationStore.seedStarterGenres(cleaned.toList())
+            _uiState.update {
+                it.copy(
+                    selectedPreferenceGenres = cleaned.toList(),
+                    starterGenresSeeded = cleaned.toList()
+                )
+            }
+            homeLoadedOnce = false
+            loadHomeFeed(forceRefresh = true)
+        }
+    }
+
+    fun updatePreferredSubgenres(subgenres: Set<String>) {
+        viewModelScope.launch { appPrefs?.setPreferredSubgenres(subgenres) }
+    }
+
+    fun updatePreferredMoods(moods: Set<String>) {
+        viewModelScope.launch { appPrefs?.setPreferredMoods(moods) }
+    }
+
+    fun updatePreferredLanguages(languages: Set<String>) {
+        viewModelScope.launch { appPrefs?.setPreferredLanguages(languages) }
+    }
+
+    fun updateExcludedGenres(excluded: Set<String>) {
+        viewModelScope.launch {
+            appPrefs?.setExcludedGenres(excluded)
+            loadHomeFeed(forceRefresh = true)
+        }
+    }
+
+    fun setPersonalizationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            appPrefs?.setTastePersonalizationEnabled(enabled)
+            loadHomeFeed(forceRefresh = true)
+        }
+    }
+
+    fun setHistoryPaused(paused: Boolean) {
+        viewModelScope.launch { appPrefs?.setTasteHistoryPaused(paused) }
+    }
+
+    fun updateTasteRatios(selectedRatio: Float, relatedRatio: Float, discoveryRatio: Float) {
+        viewModelScope.launch {
+            appPrefs?.setTasteRatios(selectedRatio, relatedRatio, discoveryRatio)
+        }
+    }
+
+    fun recordPlaybackThresholdReached(track: OnlineTrack, genreHint: String = "") {
+        viewModelScope.launch {
+            tasteHistoryRepo?.recordTrackEvent(
+                track = track,
+                eventType = com.example.data.repository.TasteHistoryRepository.EVENT_PLAYED_THRESHOLD,
+                genreHint = genreHint,
+                historyPaused = _uiState.value.tastePrefs.historyPaused
+            )
+        }
+    }
+
+    fun recordTrackCompleted(track: OnlineTrack, genreHint: String = "") {
+        viewModelScope.launch {
+            tasteHistoryRepo?.recordTrackEvent(
+                track = track,
+                eventType = com.example.data.repository.TasteHistoryRepository.EVENT_COMPLETED,
+                genreHint = genreHint,
+                historyPaused = _uiState.value.tastePrefs.historyPaused
+            )
+        }
+    }
+
+    fun recordTrackSkipped(track: OnlineTrack, genreHint: String = "") {
+        viewModelScope.launch {
+            tasteHistoryRepo?.recordTrackEvent(
+                track = track,
+                eventType = com.example.data.repository.TasteHistoryRepository.EVENT_SKIPPED,
+                genreHint = genreHint,
+                historyPaused = _uiState.value.tastePrefs.historyPaused
+            )
+        }
+    }
+
+    fun recordTrackAddedToPlaylist(track: OnlineTrack, genreHint: String = "") {
+        viewModelScope.launch {
+            tasteHistoryRepo?.recordTrackEvent(
+                track = track,
+                eventType = com.example.data.repository.TasteHistoryRepository.EVENT_PLAYLIST_ADD,
+                genreHint = genreHint,
+                historyPaused = false
+            )
+        }
+    }
+
+    fun removeTrackFromRecommendationHistory(track: OnlineTrack) {
+        val stableKey = RecommendationEngine.stableTrackKey(track)
+        viewModelScope.launch {
+            tasteHistoryRepo?.excludeTrackFromRecommendations(track)
+            _uiState.update { cur ->
+                cur.copy(
+                    forYouTracks = cur.forYouTracks.filterNot { RecommendationEngine.stableTrackKey(it) == stableKey },
+                    feedPagination = cur.feedPagination.copy(
+                        items = cur.feedPagination.items.filterNot { RecommendationEngine.stableTrackKey(it) == stableKey }
+                    ),
+                    recentlyPlayedFromDb = cur.recentlyPlayedFromDb.filterNot {
+                        RecommendationEngine.stableTrackKey(it) == stableKey
+                    }
+                )
+            }
+        }
+    }
+
+    fun clearListeningHistoryOnly() {
+        viewModelScope.launch {
+            tasteHistoryRepo?.clearListeningHistoryOnly()
+            _uiState.update { it.copy(recentlyPlayedFromDb = emptyList()) }
+        }
+    }
+
+    fun resetRecommendationLearning() {
+        viewModelScope.launch {
+            tasteHistoryRepo?.resetRecommendationLearning()
+            feedCache?.clearAll()
+            loadHomeFeed(forceRefresh = true)
+        }
+    }
+
+    fun exportTastePrefsJson(): String = PreferenceBackupCodec.encode(_uiState.value.tastePrefs)
+
+    suspend fun importTastePrefsJson(json: String): Result<Unit> {
+        return PreferenceBackupCodec.decode(json).mapCatching { imported ->
+            appPrefs?.importTastePrefs(imported)
+            galaPreferStore?.updateStarterGenres(imported.selectedGenres.toList())
+            imported.selectedGenres.forEach { g ->
+                tasteHistoryRepo?.recordGenreSelectionChange(g, selected = true)
+            }
+            homeLoadedOnce = false
+            loadHomeFeed(forceRefresh = true)
+        }
+    }
+
+    private suspend fun fetchQueryCached(query: String, limit: Int = 24, forceRefresh: Boolean = false): List<OnlineTrack> {
+        val cache = feedCache
+        val fetcher: suspend () -> List<OnlineTrack> = {
+            val yt = runCatching { NewPipeService.searchYouTubeMusic(query, limit = limit) }.getOrNull()
+            val ytTracks = (yt as? OnlineResult.Success)?.data.orEmpty()
+            if (ytTracks.size >= 6) {
+                ytTracks
+            } else {
+                val trend = runCatching {
+                    NewPipeService.fetchYouTubeMusicTrendingSongs(genreQuery = query, limit = limit)
+                }.getOrNull()
+                ytTracks + (trend as? OnlineResult.Success)?.data.orEmpty()
+            }
+        }
+        return if (cache != null) {
+            cache.getOrFetchQuery("q:$query:$limit", forceRefresh = forceRefresh, fetcher = fetcher)
+        } else {
+            fetcher()
+        }
+    }
+
+    private fun buildForYouQueryPool(activeChip: String, selectedGenres: List<String>, topArtists: List<String>): List<String> {
+        val pool = LinkedHashSet<String>()
+        if (!activeChip.equals("All Music", ignoreCase = true)) {
+            pool.addAll(MusicGenreCatalog.queriesForGenre(activeChip))
+        } else {
+            selectedGenres.forEach { g -> pool.addAll(MusicGenreCatalog.queriesForGenre(g)) }
+        }
+        topArtists.take(3).forEach { pool.add("$it songs") }
+        if (activeChip.equals("All Music", ignoreCase = true)) {
+            pool.addAll(
+                listOf(
+                    "new trending songs",
+                    "viral hits playlist",
+                    "popular music right now",
+                    "global top tracks",
+                    "late night chill songs",
+                    "energetic workout hits",
+                    "best indie electronic songs"
+                )
+            )
+        } else {
+            pool.add("$activeChip best tracks")
+            pool.add("$activeChip playlist")
+            pool.add("top $activeChip")
+            pool.add("new $activeChip")
+        }
+        return pool.toList()
+    }
+
     fun loadHomeFeed(forceRefresh: Boolean = true) {
         val state = _uiState.value
         if (!state.onlineEnabled) return
-        if (!forceRefresh && homeLoadedOnce && state.trendingTracks.isNotEmpty()) return
+        val activeChip = state.activeGenreChip.ifBlank { "All Music" }
+        if (!forceRefresh && homeLoadedOnce && state.feedPagination.items.isNotEmpty() && lastLoadedChipKey == activeChip) {
+            return
+        }
         homeLoadedOnce = true
+        lastLoadedChipKey = activeChip
         homeJob?.cancel()
+        forYouPaginationJob?.cancel()
+        forYouConsecutiveEmptyPages = 0
+
         homeJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(isLoadingHome = true, errorMessage = null)
-            }
+            val feedStartMs = SystemClock.elapsedRealtime()
             val pState = personalizationStore.state.value
-            val skipped = pState.skippedUrls
+            val tastePrefs = _uiState.value.tastePrefs
+            val storedStarter = galaPreferStore?.state?.value?.selectedStarterGenres.orEmpty()
+            val explicitGenres = tastePrefs.selectedGenres.toList()
+                .ifEmpty { _uiState.value.selectedPreferenceGenres }
+                .ifEmpty { _uiState.value.starterGenresSeeded }
+                .ifEmpty { storedStarter }
             val topArtists = pState.topArtists(4)
-            val starterSeed = _uiState.value.starterGenresSeeded.ifEmpty {
-                galaPreferStore?.state?.value?.selectedStarterGenres.orEmpty()
+            val cacheKey = if (activeChip.equals("All Music", ignoreCase = true)) {
+                "all_${explicitGenres.sorted().joinToString("_").ifBlank { "global" }}"
+            } else {
+                "chip_$activeChip"
             }
-            val topGenres = (pState.topGenres(4) + starterSeed).distinct().take(6)
-            val latestSc = pState.recentTracks.firstOrNull() ?: pState.likedTracks.firstOrNull()
 
-            val ytmTrendingGenreQuery = when {
-                _uiState.value.selectedGenre != SoundCloudGenre.ALL_MUSIC -> "${_uiState.value.selectedGenre.label} trending songs"
-                _uiState.value.chartKind == SoundCloudChartKind.NEW_AND_HOT -> "new trending songs 2025"
-                else -> ""
+            // 1. Instant startup / chip switch: display cached disk snapshot immediately while refreshing
+            val cachedSnapshot = feedCache?.loadHomeSnapshot(cacheKey)
+            if (cachedSnapshot != null && (_uiState.value.feedPagination.items.isEmpty() || !forceRefresh)) {
+                val cachedTracks = RecommendationEngine.deduplicateTracks(cachedSnapshot.tracks)
+                _uiState.update { cur ->
+                    cur.copy(
+                        trendingTracks = if (cur.trendingTracks.isEmpty()) cachedTracks.take(25) else cur.trendingTracks,
+                        forYouTracks = cachedTracks,
+                        quickPlayTracks = if (cur.quickPlayTracks.isEmpty()) cachedTracks.take(30) else cur.quickPlayTracks,
+                        feedPagination = cur.feedPagination.copy(
+                            items = cachedTracks,
+                            isLoadingInitial = false,
+                            errorMessage = null,
+                            activeFilterLabel = activeChip
+                        )
+                    )
+                }
+                if (!forceRefresh && !cachedSnapshot.isExpired(FeedCacheManager.HOME_SNAPSHOT_STALE_MS)) {
+                    PerformanceTracker.recordFeedLoad(SystemClock.elapsedRealtime() - feedStartMs)
+                    return@launch
+                }
             }
-            val ytmTrendingDeferred = async {
-                NewPipeService.fetchYouTubeMusicTrendingSongs(
-                    genreQuery = ytmTrendingGenreQuery,
-                    limit = 35
+
+            // If offline, stay on cached content rather than endlessly retrying network requests
+            if (offlineModeActive.get()) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        isLoadingHome = false,
+                        feedPagination = cur.feedPagination.copy(
+                            isLoadingInitial = false,
+                            errorMessage = if (cur.feedPagination.items.isEmpty()) "Offline mode — showing cached music." else null
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            _uiState.update { cur ->
+                cur.copy(
+                    isLoadingHome = cur.feedPagination.items.isEmpty(),
+                    errorMessage = null,
+                    feedPagination = cur.feedPagination.copy(
+                        isLoadingInitial = cur.feedPagination.items.isEmpty(),
+                        isLoadingMore = false,
+                        errorMessage = null,
+                        isEndReached = false,
+                        activeFilterLabel = activeChip
+                    )
                 )
             }
 
-            val chartsDeferred = async {
-                NewPipeService.searchYouTubeMusic(
-                    query = ytmTrendingGenreQuery.ifBlank { _uiState.value.selectedGenre.fallbackQuery },
-                    limit = 45
-                )
-            }
+            val queryPool = buildForYouQueryPool(activeChip, explicitGenres, topArtists)
+            forYouQueryPool = queryPool
+            val initialQueries = queryPool.take(3)
+            val queryIndexAfterInitial = initialQueries.size
 
-            val playlistQuery = when {
-                topGenres.isNotEmpty() -> "${topGenres.first()} mix playlist"
-                _uiState.value.selectedGenre != SoundCloudGenre.ALL_MUSIC -> "${_uiState.value.selectedGenre.label} mix"
-                else -> "chill hits mix playlist"
+            // Fetch explicit selected genre queries + discovery query in parallel (deduped & cached)
+            val primaryDeferreds = initialQueries.map { q ->
+                async { fetchQueryCached(q, limit = 24, forceRefresh = forceRefresh) }
+            }
+            val discoveryQuery = when {
+                explicitGenres.any { it.contains("phonk", ignoreCase = true) } -> "indie electronic chill hits"
+                explicitGenres.isNotEmpty() -> "global viral songs"
+                else -> "indie pop alternative hits"
+            }
+            val discoveryDeferred = async {
+                fetchQueryCached(discoveryQuery, limit = 16, forceRefresh = forceRefresh)
             }
             val playlistsDeferred = async {
-                NewPipeService.searchSoundCloudPlaylists(playlistQuery, limit = 12)
+                val plQ = if (!activeChip.equals("All Music", ignoreCase = true)) "$activeChip mix playlist"
+                else if (explicitGenres.isNotEmpty()) "${explicitGenres.first()} mix playlist"
+                else "trending music playlist"
+                runCatching { NewPipeService.searchSoundCloudPlaylists(plQ, limit = 10) }.getOrNull()
             }
 
-            val quickPicksQuery = when {
-                topArtists.isNotEmpty() -> "${topArtists.first()} ${topGenres.firstOrNull().orEmpty()}".trim()
-                topGenres.isNotEmpty() -> "${topGenres.first()} popular"
-                else -> "popular electronic hip hop"
-            }
-            val quickPicksDeferred = async {
-                NewPipeService.search(quickPicksQuery)
-            }
+            val primaryTracks = primaryDeferreds.flatMap { it.await() }
+            val discoveryRaw = discoveryDeferred.await()
+            val playlists = (playlistsDeferred.await() as? OnlineResult.Success)?.data.orEmpty()
 
-            val becauseLabel = when {
-                topGenres.isNotEmpty() -> topGenres.first()
-                topArtists.isNotEmpty() -> topArtists.first()
-                latestSc != null -> latestSc.artist.ifBlank { latestSc.title.take(18) }
-                else -> "Discovery"
-            }
-            val madeForYouDeferred = async {
-                if (latestSc != null) {
-                    val rel = NewPipeService.fetchSoundCloudRelatedTracks(
-                        trackPageUrl = latestSc.pageUrl,
-                        excludeSeedTitle = latestSc.title,
-                        limit = 40
-                    )
-                    if (rel is OnlineResult.Success && rel.data.isNotEmpty()) {
-                        Pair("Based on ${latestSc.title.take(28)}", rel.data)
-                    } else {
-                        val fallbackQ = "${topArtists.firstOrNull() ?: topGenres.firstOrNull() ?: "viral"} mix"
-                        val searchRes = NewPipeService.search(fallbackQ)
-                        Pair(
-                            if (topArtists.isNotEmpty()) "Because you play ${topArtists.first()}"
-                            else "Made for your vibe",
-                            (searchRes as? OnlineResult.Success)?.data.orEmpty()
-                        )
-                    }
-                } else {
-                    val seedQ = topGenres.firstOrNull()?.let { "$it hits mix" } ?: "indie lofi electronic hits"
-                    val searchRes = NewPipeService.search(seedQ)
-                    Pair("Made for discovery", (searchRes as? OnlineResult.Success)?.data.orEmpty())
-                }
-            }
+            // 2. Score & rank using configurable 70 / 20 / 10 strategy
+            val recStartMs = SystemClock.elapsedRealtime()
+            val roomSignals = tasteHistoryRepo?.buildSignalsSnapshot(
+                tastePrefs.copy(selectedGenres = explicitGenres.toSet())
+            )
+            val signals = roomSignals ?: com.example.engine.taste.RecommendationSignals(
+                selectedGenres = explicitGenres.toSet(),
+                preferredSubgenres = tastePrefs.preferredSubgenres,
+                preferredMoods = tastePrefs.preferredMoods,
+                preferredLanguages = tastePrefs.preferredLanguages,
+                excludedGenres = tastePrefs.excludedGenres,
+                personalizationEnabled = tastePrefs.personalizationEnabled,
+                favoriteArtists = topArtists.toSet(),
+                weights = com.example.engine.taste.RecommendationWeights.fromPrefs(tastePrefs)
+            )
+            val combinedCandidates = primaryTracks + discoveryRaw + pState.likedTracks.take(8)
+            latestCachedPool = RecommendationEngine.deduplicateTracks(combinedCandidates)
 
-            // Build 5–6 diverse mix themes in parallel (20–30 tracks per mix)
-            val mixTopics = (topGenres + listOf("Chill Lo-Fi", "Night Drive Phonk", "Workout Energy", "Indie Feel Good", "Late Night Electronic", "Global Hits"))
-                .distinct()
-                .take(6)
-            val mixDeferreds = mixTopics.map { topic ->
-                async {
-                    val res = NewPipeService.search("$topic mix")
-                    topic to (res as? OnlineResult.Success)?.data.orEmpty()
-                }
+            val rankedScored = RecommendationEngine.scoreAndRankBalanced(
+                candidates = combinedCandidates,
+                signals = signals,
+                limit = 40,
+                activeGenreFilter = activeChip.takeUnless { it.equals("All Music", ignoreCase = true) }
+            )
+            val forYouTracks = rankedScored.map { it.track }
+            val discoveryTracks = rankedScored
+                .filter { it.bucket == RecommendationBucket.DISCOVERY }
+                .map { it.track }
+                .ifEmpty { RecommendationEngine.deduplicateTracks(discoveryRaw).take(14) }
+
+            // Track seen keys for infinite scroll deduplication (never recycles already-displayed items)
+            forYouSeenKeys.clear()
+            forYouSeenContentKeys.clear()
+            forYouTracks.forEach { t ->
+                forYouSeenKeys.add(RecommendationEngine.stableTrackKey(t))
+                forYouSeenContentKeys.add(RecommendationEngine.normalizedContentKey(t))
             }
 
-            val ytmTrendingRes = ytmTrendingDeferred.await()
-            val chartsRes = chartsDeferred.await()
-            val playlistsRes = playlistsDeferred.await()
-            val quickPicksRes = quickPicksDeferred.await()
-            val (madeSubtitle, madeRaw) = madeForYouDeferred.await()
-            val mixResults = mixDeferreds.map { it.await() }
-
-            val ytmTrending = (ytmTrendingRes as? OnlineResult.Success)?.data
-                .orEmpty()
-                .filterNot { it.pageUrl in skipped }
-                .take(35)
-            val scChartsBackup = when (chartsRes) {
-                is OnlineResult.Success -> enforceNoBackToBackArtist(
-                    chartsRes.data.filterNot { it.pageUrl in skipped },
-                    limit = 45
-                )
-                else -> emptyList()
-            }
-            val trending = ytmTrending.ifEmpty { scChartsBackup }
-
-            // Cross-shelf deduplication so the same 3–4 songs don't repeat everywhere
-            val usedUrls = LinkedHashSet<String>()
-            trending.take(15).forEach { usedUrls.add(it.pageUrl) }
-
-            val qpPool = NewPipeService.deduplicateTracks(
-                (quickPicksRes as? OnlineResult.Success)?.data.orEmpty() +
-                    pState.likedTracks.take(4) +
-                    scChartsBackup.drop(10) +
-                    mixResults.flatMap { it.second }.take(30)
-            ).filterNot { it.pageUrl in skipped || it.pageUrl in usedUrls }
+            // Cross-shelf dedup for Quick Play
+            val quickPlayPool = RecommendationEngine.deduplicateTracks(
+                pState.likedTracks.take(4) + forYouTracks + primaryTracks
+            ).take(QUICK_PLAY_TARGET_COUNT)
 
             val quickPicks = enforceNoBackToBackArtist(
-                qpPool.ifEmpty { scChartsBackup.ifEmpty { trending } },
-                limit = 24
-            )
-            quickPicks.forEach { usedUrls.add(it.pageUrl) }
-
-            val becausePool = NewPipeService.deduplicateTracks(
-                madeRaw + mixResults.firstOrNull()?.second.orEmpty()
-            ).filterNot { it.pageUrl in skipped || it.pageUrl in usedUrls }
-            val becauseTracks = enforceNoBackToBackArtist(
-                becausePool.ifEmpty { qpPool },
+                RecommendationEngine.deduplicateTracks(primaryTracks).filterNot { t ->
+                    RecommendationEngine.stableTrackKey(t) in forYouTracks.take(6).map { RecommendationEngine.stableTrackKey(it) }.toSet()
+                },
                 limit = 20
             )
-            becauseTracks.forEach { usedUrls.add(it.pageUrl) }
 
-            val madeForYou = enforceNoBackToBackArtist(
-                NewPipeService.deduplicateTracks(madeRaw + trending.take(20))
-                    .filterNot { it.pageUrl in skipped },
-                limit = 30
+            val madeForYouShelves = RecommendationEngine.buildMadeForYouMixes(
+                allCandidates = latestCachedPool,
+                selectedGenres = explicitGenres,
+                likedTracks = pState.likedTracks,
+                recentTracks = _uiState.value.recentlyPlayedFromDb.ifEmpty { pState.recentTracks },
+                discoveryPool = discoveryRaw,
+                excludedKeys = signals.excludedTrackKeys
             )
+            val recMs = SystemClock.elapsedRealtime() - recStartMs
+            PerformanceTracker.recordRecommendationGen(recMs)
 
-            val allBackupPool = NewPipeService.deduplicateTracks(
-                trending + quickPicks + madeForYou + mixResults.flatMap { it.second }
-            ).filterNot { it.pageUrl in skipped }
+            // Save disk snapshot for instant next cold launch (no stream URLs)
+            if (forYouTracks.isNotEmpty()) {
+                feedCache?.saveHomeSnapshot(cacheKey, forYouTracks)
+            }
 
-            val mixedShelves = mixResults.mapIndexedNotNull { idx, (topic, rawTracks) ->
-                val mixStyle = detectStyleProfile(topic, "")
-                val topicTracks = if (mixStyle != null) {
-                    val matchingRaw = rawTracks.filter { matchesStyle(it, mixStyle) }
-                    val matchingBackup = allBackupPool.filter { matchesStyle(it, mixStyle) }
-                    val pool = if (matchingRaw.size >= 6) matchingRaw + matchingBackup else rawTracks
-                    rankAndFilterByStyle(
-                        NewPipeService.deduplicateTracks(pool).filterNot { it.pageUrl in skipped },
-                        mixStyle,
-                        seedDurationSec = 210L,
-                        minStrictCount = 6
-                    )
-                } else {
-                    NewPipeService.deduplicateTracks(rawTracks.ifEmpty { allBackupPool.drop(idx * 5) })
-                        .filterNot { it.pageUrl in skipped }
-                }
-                val dedup = enforceNoBackToBackArtist(topicTracks, limit = 28)
-                if (dedup.size < 4) null
-                else OnlineMixShelf(
-                    id = "sc_mix_${idx}_${topic.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
-                    title = "$topic Mix",
-                    subtitle = "${dedup.size} tracks · Curated for you",
-                    tracks = dedup
-                )
-            }.take(6)
+            val becauseLabel = explicitGenres.firstOrNull()
+                ?: topArtists.firstOrNull()
+                ?: "Your Vibe"
 
-            val playlists = (playlistsRes as? OnlineResult.Success)?.data.orEmpty()
-
-            val firstError = if (trending.isEmpty() && quickPicks.isEmpty()) {
-                when (chartsRes) {
-                    is OnlineResult.Error -> chartsRes.message
-                    is OnlineResult.Unavailable -> chartsRes.message
-                    is OnlineResult.RateLimited -> chartsRes.message
-                    is OnlineResult.Disabled -> chartsRes.message
-                    else -> null
-                }
+            val errorMsg = if (forYouTracks.isEmpty() && quickPlayPool.isEmpty()) {
+                "Couldn't load recommendations right now. Check your connection and retry."
             } else null
 
-            val forYouPool = NewPipeService.deduplicateTracks(
-                pState.recentTracks.take(12) +
-                    pState.likedTracks.take(8) +
-                    madeRaw.take(18) +
-                    trending.take(15)
-            ).filterNot { it.pageUrl in skipped }
-            val forYouTracks = if (pState.recentTracks.isNotEmpty()) {
-                forYouPool.take(35)
-            } else {
-                enforceNoBackToBackArtist(forYouPool, limit = 35)
-            }
-
-            val initialQuickPlaySeed = deduplicateQuickPlayTracks(
-                trending +
-                    pState.recentTracks.take(8) +
-                    pState.likedTracks.take(8) +
-                    quickPicks +
-                    madeForYou +
-                    becauseTracks +
-                    scChartsBackup +
-                    mixResults.flatMap { it.second }
-            ).filterNot { it.pageUrl in skipped }
-            val initialQuickPlay = enforceNoBackToBackArtist(
-                initialQuickPlaySeed,
-                limit = QUICK_PLAY_TARGET_COUNT
-            )
-
-            _uiState.update {
-                it.copy(
-                    trendingTracks = trending,
+            _uiState.update { cur ->
+                cur.copy(
+                    trendingTracks = forYouTracks.take(25),
                     forYouTracks = forYouTracks,
                     quickPicks = quickPicks,
-                    quickPlayTracks = initialQuickPlay,
-                    madeForYouTracks = madeForYou,
-                    madeForYouSubtitle = madeSubtitle,
+                    quickPlayTracks = quickPlayPool,
+                    madeForYouTracks = forYouTracks.take(20),
+                    madeForYouSubtitle = if (explicitGenres.isNotEmpty()) {
+                        "70% ${explicitGenres.take(2).joinToString(" & ")} · tuned to you"
+                    } else {
+                        "Fresh picks tuned to your listening"
+                    },
                     becauseYouLikeTitle = "Because you like $becauseLabel",
-                    becauseYouLikeTracks = becauseTracks,
-                    mixedForYouShelves = mixedShelves,
+                    becauseYouLikeTracks = quickPicks.take(18),
+                    mixedForYouShelves = madeForYouShelves,
+                    madeForYouShelves = madeForYouShelves,
+                    discoveryMixTracks = discoveryTracks.take(16),
                     recommendedPlaylists = playlists,
                     isLoadingHome = false,
-                    errorMessage = firstError
+                    errorMessage = errorMsg,
+                    feedPagination = FeedPaginationState(
+                        items = forYouTracks,
+                        pageIndex = 1,
+                        queryIndex = queryIndexAfterInitial,
+                        isLoadingInitial = false,
+                        isLoadingMore = false,
+                        errorMessage = errorMsg,
+                        isEndReached = forYouTracks.isEmpty() || queryIndexAfterInitial >= queryPool.size,
+                        activeFilterLabel = activeChip
+                    )
                 )
             }
+            PerformanceTracker.recordFeedLoad(SystemClock.elapsedRealtime() - feedStartMs)
             refreshDiscoveryDrawer(forceRefresh = forceRefresh)
             rebuildLibraryRelatedFromCache(pState.recentTracks, pState.topGenres(4))
             prepareQuickPlayPaging(
-                topGenres = topGenres,
+                topGenres = explicitGenres.ifEmpty { pState.topGenres(4) },
                 topArtists = topArtists,
-                skipped = skipped
+                skipped = pState.skippedUrls
             )
+        }
+    }
+
+    /**
+     * Real repository-level infinite scrolling pagination for the Home "For You" feed.
+     * - Guards against simultaneous duplicate in-flight requests
+     * - Deduplicates against already-displayed track keys (`yt:<id>` + normalized title|artist)
+     * - Appends fresh tracks without rebuilding or scrolling back the existing list
+     * - Reports real error + retry state and genuine end-of-results (never recycles old tracks)
+     */
+    fun loadMoreForYou(retry: Boolean = false) {
+        val state = _uiState.value
+        val page = state.feedPagination
+        if (!state.onlineEnabled || offlineModeActive.get()) return
+        if (page.isLoadingInitial || page.isLoadingMore || page.isEndReached) return
+        if (page.errorMessage != null && !retry) return
+        if (page.queryIndex >= forYouQueryPool.size) {
+            _uiState.update {
+                it.copy(feedPagination = it.feedPagination.copy(isEndReached = true, isLoadingMore = false))
+            }
+            return
+        }
+
+        val startIdx = page.queryIndex
+        val endIdx = minOf(startIdx + 2, forYouQueryPool.size)
+        val batchQueries = forYouQueryPool.subList(startIdx, endIdx)
+
+        forYouPaginationJob?.cancel()
+        forYouPaginationJob = viewModelScope.launch {
+            val t0 = SystemClock.elapsedRealtime()
+            _uiState.update {
+                it.copy(
+                    feedPagination = it.feedPagination.copy(
+                        isLoadingMore = true,
+                        errorMessage = null
+                    )
+                )
+            }
+            try {
+                val fetched = batchQueries.map { q ->
+                    async { fetchQueryCached(q, limit = 20, forceRefresh = false) }
+                }.flatMap { it.await() }
+
+                val prefs = _uiState.value.tastePrefs
+                val explicitGenres = _uiState.value.selectedPreferenceGenres.toSet()
+                val signals = tasteHistoryRepo?.buildSignalsSnapshot(prefs.copy(selectedGenres = explicitGenres))
+                    ?: com.example.engine.taste.RecommendationSignals(
+                        selectedGenres = explicitGenres,
+                        excludedGenres = prefs.excludedGenres,
+                        personalizationEnabled = prefs.personalizationEnabled,
+                        weights = com.example.engine.taste.RecommendationWeights.fromPrefs(prefs)
+                    )
+
+                val rankedFresh = RecommendationEngine.scoreAndRankBalanced(
+                    candidates = fetched,
+                    signals = signals,
+                    limit = 20,
+                    alreadySeenKeys = forYouSeenKeys,
+                    alreadySeenContentKeys = forYouSeenContentKeys,
+                    activeGenreFilter = _uiState.value.activeGenreChip.takeUnless {
+                        it.equals("All Music", ignoreCase = true)
+                    }
+                ).map { it.track }
+
+                rankedFresh.forEach { t ->
+                    forYouSeenKeys.add(RecommendationEngine.stableTrackKey(t))
+                    forYouSeenContentKeys.add(RecommendationEngine.normalizedContentKey(t))
+                }
+
+                if (rankedFresh.isEmpty()) {
+                    forYouConsecutiveEmptyPages++
+                } else {
+                    forYouConsecutiveEmptyPages = 0
+                }
+                val exhausted = endIdx >= forYouQueryPool.size || forYouConsecutiveEmptyPages >= 3
+
+                _uiState.update { cur ->
+                    val appended = cur.feedPagination.items + rankedFresh
+                    cur.copy(
+                        forYouTracks = appended,
+                        feedPagination = cur.feedPagination.copy(
+                            items = appended,
+                            pageIndex = cur.feedPagination.pageIndex + 1,
+                            queryIndex = endIdx,
+                            isLoadingMore = false,
+                            errorMessage = null,
+                            isEndReached = exhausted
+                        )
+                    )
+                }
+                PerformanceTracker.recordPagination(SystemClock.elapsedRealtime() - t0)
+            } catch (ce: CancellationException) {
+                _uiState.update {
+                    it.copy(feedPagination = it.feedPagination.copy(isLoadingMore = false))
+                }
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        feedPagination = it.feedPagination.copy(
+                            isLoadingMore = false,
+                            errorMessage = "Couldn't load more recommendations. Tap Retry."
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -1595,6 +2000,15 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val nowLiked = personalizationStore.toggleLike(track)
             galaPreferStore?.setTrackLiked("sc:${track.pageUrl}", nowLiked)
+            tasteHistoryRepo?.recordTrackEvent(
+                track = track,
+                eventType = if (nowLiked) {
+                    com.example.data.repository.TasteHistoryRepository.EVENT_FAVORITED
+                } else {
+                    com.example.data.repository.TasteHistoryRepository.EVENT_UNFAVORITED
+                },
+                historyPaused = false
+            )
             if (nowLiked) {
                 adaptHomeForPlayedTrack(track.title, track.artist, track.pageUrl, track.genre, force = false)
             }
@@ -1652,6 +2066,15 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     genre = enrichedGenre,
                     artist = cachedStream.artist,
                     weightDelta = 1.2f
+                )
+                tasteHistoryRepo?.recordTrackEvent(
+                    track = track.copy(
+                        thumbnailUrl = track.thumbnailUrl.ifBlank { cachedStream.thumbnailUrl },
+                        genre = enrichedGenre
+                    ),
+                    eventType = com.example.data.repository.TasteHistoryRepository.EVENT_STARTED,
+                    genreHint = enrichedGenre,
+                    historyPaused = _uiState.value.tastePrefs.historyPaused
                 )
             }
             adaptHomeForPlayedTrack(
@@ -1717,7 +2140,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
             }
-            when (val result = NewPipeService.resolveWithSoundCloudFallback(track, getApplication())) {
+            when (
+                val result = NewPipeService.resolveWithSoundCloudFallback(
+                    track = track,
+                    context = getApplication(),
+                    videoQuality = activeVideoQuality,
+                    audioQuality = activeAudioQuality
+                )
+            ) {
                 is OnlineResult.Success -> {
                     if (offlineModeActive.get()) {
                         _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null) }
@@ -1744,6 +2174,15 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                         genre = enrichedGenre,
                         artist = stream.artist,
                         weightDelta = 1.2f
+                    )
+                    tasteHistoryRepo?.recordTrackEvent(
+                        track = track.copy(
+                            thumbnailUrl = track.thumbnailUrl.ifBlank { stream.thumbnailUrl },
+                            genre = enrichedGenre
+                        ),
+                        eventType = com.example.data.repository.TasteHistoryRepository.EVENT_STARTED,
+                        genreHint = enrichedGenre,
+                        historyPaused = _uiState.value.tastePrefs.historyPaused
                     )
                     adaptHomeForPlayedTrack(
                         title = stream.title,
@@ -1884,7 +2323,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 val result = NewPipeService.resolveWithSoundCloudFallback(
                     track = retryTrack,
                     context = getApplication(),
-                    forceAudioFallback = shouldForceAudio
+                    forceAudioFallback = shouldForceAudio,
+                    videoQuality = activeVideoQuality,
+                    audioQuality = activeAudioQuality
                 )
             ) {
                 is OnlineResult.Success -> {
@@ -1958,7 +2399,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 val result = NewPipeService.resolveWithSoundCloudFallback(
                     track = track,
                     context = getApplication(),
-                    forceAudioFallback = false
+                    forceAudioFallback = false,
+                    videoQuality = activeVideoQuality,
+                    audioQuality = activeAudioQuality
                 )
             ) {
                 is OnlineResult.Success -> {

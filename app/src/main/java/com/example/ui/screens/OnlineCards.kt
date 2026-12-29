@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NotInterested
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistAddCheck
@@ -620,8 +621,20 @@ fun OnlineSquareTrackCard(
                 .background(Color.White.copy(alpha = 0.06f))
         ) {
             if (track.thumbnailUrl.isNotBlank()) {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val thumbPx = remember(density) { with(density) { 142.dp.roundToPx() } }
+                val req = remember(track.thumbnailUrl, thumbPx) {
+                    coil.request.ImageRequest.Builder(ctx)
+                        .data(track.thumbnailUrl)
+                        .size(thumbPx)
+                        .memoryCacheKey("${track.thumbnailUrl}_$thumbPx")
+                        .diskCacheKey(track.thumbnailUrl)
+                        .crossfade(true)
+                        .build()
+                }
                 AsyncImage(
-                    model = track.thumbnailUrl,
+                    model = req,
                     contentDescription = "Artwork for ${track.title}",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1044,6 +1057,7 @@ fun OnlineTrendingCleanRow(
     isLiked: Boolean = false,
     onToggleLike: (() -> Unit)? = null,
     onAddToQueue: () -> Unit,
+    onRemoveFromHistory: (() -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     showWaveform: Boolean = true,
@@ -1074,8 +1088,20 @@ fun OnlineTrendingCleanRow(
             contentAlignment = Alignment.Center
         ) {
             if (track.thumbnailUrl.isNotBlank()) {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val thumbPx = remember(density) { with(density) { 48.dp.roundToPx() } }
+                val req = remember(track.thumbnailUrl, thumbPx) {
+                    coil.request.ImageRequest.Builder(ctx)
+                        .data(track.thumbnailUrl)
+                        .size(thumbPx)
+                        .memoryCacheKey("${track.thumbnailUrl}_$thumbPx")
+                        .diskCacheKey(track.thumbnailUrl)
+                        .crossfade(true)
+                        .build()
+                }
                 AsyncImage(
-                    model = track.thumbnailUrl,
+                    model = req,
                     contentDescription = "Artwork for ${track.title}",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1167,6 +1193,19 @@ fun OnlineTrendingCleanRow(
                             )
                         },
                         onClick = { showMenu = false; onToggleLike() }
+                    )
+                }
+                if (onRemoveFromHistory != null) {
+                    DropdownMenuItem(
+                        text = { Text("Hide from recommendations", color = Color.White) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.NotInterested,
+                                contentDescription = null,
+                                tint = Color(0xFFFF8A80)
+                            )
+                        },
+                        onClick = { showMenu = false; onRemoveFromHistory() }
                     )
                 }
             }

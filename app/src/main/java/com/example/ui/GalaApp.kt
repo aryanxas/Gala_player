@@ -235,6 +235,7 @@ fun GalaApp(
     val filteredTracks by viewModel.filteredSortedTracks.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val activeOnlineStream by viewModel.activeOnlineStream.collectAsStateWithLifecycle()
+    val activeQualityInfo by viewModel.activeQualityInfo.collectAsStateWithLifecycle()
     val videoSize by viewModel.videoSize.collectAsStateWithLifecycle()
     val isPlaybackBuffering by viewModel.isPlaybackBuffering.collectAsStateWithLifecycle()
     val positionMsFlow = remember(context) {
@@ -294,6 +295,8 @@ fun GalaApp(
         }
     }
     var showStudioOverlay by rememberSaveable { mutableStateOf(false) }
+    var showMusicTasteOverlay by rememberSaveable { mutableStateOf(false) }
+    var showPerfDiagnosticsOverlay by rememberSaveable { mutableStateOf(false) }
     var showFontSelectorOverlay by rememberSaveable { mutableStateOf(false) }
     var showGlassStudioOverlay by rememberSaveable { mutableStateOf(false) }
     var showEqualizerOverlay by rememberSaveable { mutableStateOf(false) }
@@ -830,7 +833,7 @@ fun GalaApp(
             val isWide = maxWidth >= 600.dp
             val inBrowser = destination == GalaDestination.BROWSER
 
-            val hasFullscreenOverlay = isNowPlayingExpanded || showStudioOverlay || showEqualizerOverlay || showGlassStudioOverlay || showFontSelectorOverlay
+            val hasFullscreenOverlay = isNowPlayingExpanded || showStudioOverlay || showMusicTasteOverlay || showPerfDiagnosticsOverlay || showEqualizerOverlay || showGlassStudioOverlay || showFontSelectorOverlay
             val rootDepthScale by animateFloatAsState(
                 targetValue = if (hasFullscreenOverlay) 0.96f else 1f,
                 animationSpec = GalaMotion.cubicFloatSpec(
@@ -1045,6 +1048,10 @@ fun GalaApp(
                                             if (added) "Added to Up Next Mix" else "Already in Up Next Mix"
                                         )
                                     }
+                                },
+                                onOpenManageTaste = {
+                                    uiFeedback?.buttonTap()
+                                    showMusicTasteOverlay = true
                                 },
                                 contentPadding = PaddingValues(bottom = bottomReserved)
                             )
@@ -1796,11 +1803,71 @@ fun GalaApp(
                                 protocol69ShuffleSeed++
                             }
                         },
+                        onOpenMusicTaste = {
+                            showMusicTasteOverlay = true
+                        },
+                        onOpenPerfDiagnostics = {
+                            showPerfDiagnosticsOverlay = true
+                        },
+                        onSelectVideoQuality = viewModel::setVideoQualityPreference,
+                        onSelectAudioQuality = viewModel::setAudioQualityPreference,
+                        onClearCaches = {
+                            coroutineScope.launch {
+                                (context.applicationContext as? com.example.GalaApplication)?.clearAllAppCaches()
+                                snackbarHostState.showSnackbar("Feed & artwork caches cleared")
+                            }
+                        },
                         onBack = {
                             uiFeedback?.buttonTap()
                             showStudioOverlay = false
                         },
                         contentPadding = PaddingValues(bottom = 24.dp)
+                    )
+                }
+            }
+
+            // Your Music Taste & Manage Preferences Overlay
+            AnimatedVisibility(
+                visible = showMusicTasteOverlay,
+                enter = GalaMotion.overlaySlideIn(),
+                exit = GalaMotion.overlaySlideOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                ) {
+                    com.example.ui.screens.MusicTasteScreen(
+                        onlineViewModel = onlineViewModel,
+                        onBack = {
+                            uiFeedback?.buttonTap()
+                            showMusicTasteOverlay = false
+                        },
+                        onMessage = { msg ->
+                            coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                        }
+                    )
+                }
+            }
+
+            // Developer Performance Diagnostics Overlay
+            AnimatedVisibility(
+                visible = showPerfDiagnosticsOverlay,
+                enter = GalaMotion.overlaySlideIn(),
+                exit = GalaMotion.overlaySlideOut()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                ) {
+                    com.example.ui.screens.PerformanceDiagnosticsScreen(
+                        onBack = {
+                            uiFeedback?.buttonTap()
+                            showPerfDiagnosticsOverlay = false
+                        }
                     )
                 }
             }
@@ -2013,6 +2080,7 @@ fun GalaApp(
                             },
                             swipeToChangeEnabled = preferences.swipeToChangeEnabled,
                             activeOnlineStream = activeOnlineStream,
+                            activeQualityInfo = activeQualityInfo,
                             videoSize = videoSize,
                             onAttachVideoTextureView = viewModel::attachVideoTextureView,
                             onClearVideoTextureView = viewModel::clearVideoTextureView,
@@ -2213,6 +2281,7 @@ fun GalaApp(
                         posterUrl = persistentYtStream.thumbnailUrl,
                         isVisibleInStage = canDisplayYtInline,
                         backgroundPlayback = true,
+                        videoContentScale = if (canDisplayYtInline) 1.78f else 1f,
                         onControllerReady = { ctrl ->
                             activeYtControllerRef.value = ctrl
                         },
@@ -2242,14 +2311,7 @@ fun GalaApp(
                                 }
                             }
                         },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                if (canDisplayYtInline) {
-                                    scaleX = 1.78f
-                                    scaleY = 1.78f
-                                }
-                            }
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
