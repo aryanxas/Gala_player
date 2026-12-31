@@ -86,12 +86,16 @@ data class GalaPreferences(
     val protocol69Enabled: Boolean = false,
     val tastePrefs: com.example.engine.taste.TastePrefs = com.example.engine.taste.TastePrefs(),
     val videoQualityPreference: com.example.playback.VideoQualityPreference = com.example.playback.VideoQualityPreference.DEFAULT,
-    val audioQualityPreference: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT
+    val audioQualityPreference: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT,
+    val offlineMediaCacheMaxMb: Int = 500,
+    val portraitQuickActionsCsv: String = AppPreferencesRepository.DEFAULT_PORTRAIT_QUICK_ACTIONS
 )
 
 class AppPreferencesRepository(private val context: Context) {
     companion object {
         const val DEFAULT_UPDATE_REPO_SLUG = "aryanxas/Gala_player"
+        const val DEFAULT_PORTRAIT_QUICK_ACTIONS = "FAVORITE,LYRICS,DISLIKE,EQUALIZER,INFO"
+        val CACHE_SIZE_OPTIONS_MB = listOf(250, 500, 1024, 2048)
     }
     private object Keys {
         val UI_SCALE_PRESET = stringPreferencesKey("ui_scale_preset")
@@ -172,6 +176,8 @@ class AppPreferencesRepository(private val context: Context) {
         val TASTE_UPDATED_AT_MS = longPreferencesKey("taste_updated_at_ms")
         val VIDEO_QUALITY_PREFERENCE = stringPreferencesKey("video_quality_preference")
         val AUDIO_QUALITY_PREFERENCE = stringPreferencesKey("audio_quality_preference")
+        val OFFLINE_MEDIA_CACHE_MAX_MB = intPreferencesKey("offline_media_cache_max_mb")
+        val PORTRAIT_QUICK_ACTIONS = stringPreferencesKey("portrait_quick_actions_csv")
     }
 
     val preferences: Flow<GalaPreferences> = context.galaDataStore.data.map { prefs ->
@@ -228,7 +234,13 @@ class AppPreferencesRepository(private val context: Context) {
             browserKeepAwake = prefs[Keys.BROWSER_KEEP_AWAKE] ?: false,
             browserRotationLocked = prefs[Keys.BROWSER_ROTATION_LOCKED] ?: false,
             browserBrightness = (prefs[Keys.BROWSER_BRIGHTNESS] ?: 1.0f).coerceIn(0.20f, 1.0f),
-            browserSearchEngine = prefs[Keys.BROWSER_SEARCH_ENGINE] ?: "https://www.google.com/search?q=",
+            browserSearchEngine = (prefs[Keys.BROWSER_SEARCH_ENGINE] ?: "https://www.google.com/search?q=").let { saved ->
+                if (saved.contains("duckduckgo.com", ignoreCase = true)) {
+                    "https://search.brave.com/search?q="
+                } else {
+                    saved
+                }
+            },
             browserDownloadThreads = (prefs[Keys.BROWSER_DOWNLOAD_THREADS] ?: 8).coerceIn(1, 16),
             updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.takeIf { it.isNotBlank() } ?: DEFAULT_UPDATE_REPO_SLUG,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
@@ -271,7 +283,9 @@ class AppPreferencesRepository(private val context: Context) {
                 tasteUpdatedAtMs = prefs[Keys.TASTE_UPDATED_AT_MS] ?: 0L
             ),
             videoQualityPreference = com.example.playback.VideoQualityPreference.fromStorage(prefs[Keys.VIDEO_QUALITY_PREFERENCE]),
-            audioQualityPreference = com.example.playback.AudioQualityPreference.fromStorage(prefs[Keys.AUDIO_QUALITY_PREFERENCE])
+            audioQualityPreference = com.example.playback.AudioQualityPreference.fromStorage(prefs[Keys.AUDIO_QUALITY_PREFERENCE]),
+            offlineMediaCacheMaxMb = (prefs[Keys.OFFLINE_MEDIA_CACHE_MAX_MB] ?: 500).coerceIn(100, 4096),
+            portraitQuickActionsCsv = prefs[Keys.PORTRAIT_QUICK_ACTIONS] ?: DEFAULT_PORTRAIT_QUICK_ACTIONS
         )
     }.distinctUntilChanged()
 
@@ -505,7 +519,12 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setBrowserSearchEngine(template: String) {
-        context.galaDataStore.edit { it[Keys.BROWSER_SEARCH_ENGINE] = template }
+        val normalized = if (template.contains("duckduckgo.com", ignoreCase = true)) {
+            "https://search.brave.com/search?q="
+        } else {
+            template
+        }
+        context.galaDataStore.edit { it[Keys.BROWSER_SEARCH_ENGINE] = normalized }
     }
 
     suspend fun setBrowserDownloadThreads(threads: Int) {
@@ -773,5 +792,13 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setAudioQualityPreference(quality: com.example.playback.AudioQualityPreference) {
         context.galaDataStore.edit { it[Keys.AUDIO_QUALITY_PREFERENCE] = quality.name }
+    }
+
+    suspend fun setOfflineMediaCacheMaxMb(maxMb: Int) {
+        context.galaDataStore.edit { it[Keys.OFFLINE_MEDIA_CACHE_MAX_MB] = maxMb.coerceIn(100, 4096) }
+    }
+
+    suspend fun setPortraitQuickActionsCsv(csv: String) {
+        context.galaDataStore.edit { it[Keys.PORTRAIT_QUICK_ACTIONS] = csv }
     }
 }

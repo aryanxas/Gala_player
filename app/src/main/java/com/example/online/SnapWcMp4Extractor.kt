@@ -224,7 +224,7 @@ object SnapWcMp4Extractor {
                 blockNetworkImage = true
                 loadsImagesAutomatically = false
                 cacheMode = WebSettings.LOAD_DEFAULT
-                userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
             }
 
             view.setDownloadListener(DownloadListener { url, _, _, mimetype, _ ->

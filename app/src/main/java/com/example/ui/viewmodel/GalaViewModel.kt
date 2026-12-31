@@ -864,6 +864,8 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pausePlayback() = playerClient.pausePlayback()
 
+    fun resumeExternalPlayback() = playerClient.resumeExternalPlayback()
+
     fun togglePlayPause() {
         if (activeOnlineStream.value != null) {
             playerClient.togglePlayPause()
@@ -1411,6 +1413,14 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAudioQualityPreference(quality: com.example.playback.AudioQualityPreference) {
         viewModelScope.launch { prefsRepo.setAudioQualityPreference(quality) }
+    }
+
+    fun setOfflineMediaCacheMaxMb(maxMb: Int) {
+        viewModelScope.launch { prefsRepo.setOfflineMediaCacheMaxMb(maxMb) }
+    }
+
+    fun setPortraitQuickActionsCsv(csv: String) {
+        viewModelScope.launch { prefsRepo.setPortraitQuickActionsCsv(csv) }
     }
 
     // --- Customizable Font Selector controls ---

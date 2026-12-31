@@ -73,11 +73,19 @@ class NewPipeDownloader private constructor(
         }
 
         private fun buildDefaultClient(): OkHttpClient {
+            val dispatcher = okhttp3.Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 12
+            }
             return OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(15, TimeUnit.SECONDS)
+                .dispatcher(dispatcher)
+                .connectionPool(okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES))
+                .retryOnConnectionFailure(true)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .writeTimeout(8, TimeUnit.SECONDS)
                 .followRedirects(true)
+                .followSslRedirects(true)
                 .build()
         }
     }

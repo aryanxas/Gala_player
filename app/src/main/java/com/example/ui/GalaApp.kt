@@ -103,6 +103,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -153,6 +154,7 @@ import com.example.ui.components.GalaMotion
 import com.example.ui.components.LocalCustomAppLogo
 import com.example.ui.components.LocalCustomTrackArtwork
 import com.example.feedback.LocalUiFeedback
+import com.example.ui.components.LandscapeFullscreenVideoControlsChrome
 import com.example.ui.components.LocalThemeRippleController
 import com.example.ui.components.OnlineMiniPlayerBar
 import com.example.ui.components.ThemeEnergyBackdropCanvas
@@ -400,6 +402,13 @@ fun GalaApp(
     val activeYtControllerRef = remember { mutableStateOf<YouTubeIframeController?>(null) }
     var ytVideoSlotRect by remember { mutableStateOf<Rect?>(null) }
     var isYtVideoSlotVisible by remember { mutableStateOf(false) }
+    var isYtVideoFullscreen by remember { mutableStateOf(false) }
+    var exitYtFullscreenTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(isNowPlayingExpanded) {
+        if (!isNowPlayingExpanded) {
+            isYtVideoFullscreen = false
+        }
+    }
 
     // Keep CPU, Wi-Fi, and process alive in the background while YouTube IFrame plays/buffers
     // by promoting GalaPlaybackService into a real foreground service with a transport notification.
@@ -408,13 +417,15 @@ fun GalaApp(
     val isYtIframeStream = activeOnlineStream?.isYouTubeIframe == true
     val ytNotifTitle = activeOnlineStream?.title.orEmpty()
     val ytNotifArtist = activeOnlineStream?.artist.orEmpty()
+    val ytNotifArtworkUrl = activeOnlineStream?.thumbnailUrl.orEmpty()
     val isYtIframePlayingOrBuffering = isYtIframeStream && (playbackSnapshot.isPlaying || isPlaybackBuffering)
-    LaunchedEffect(ytBgContext, isYtIframeStream, ytNotifTitle, ytNotifArtist, isYtIframePlayingOrBuffering) {
+    LaunchedEffect(ytBgContext, isYtIframeStream, ytNotifTitle, ytNotifArtist, ytNotifArtworkUrl, isYtIframePlayingOrBuffering) {
         if (isYtIframeStream) {
             val intent = android.content.Intent(ytBgContext, com.example.playback.GalaPlaybackService::class.java).apply {
                 action = com.example.playback.GalaPlaybackService.ACTION_SYNC_EXTERNAL
                 putExtra(com.example.playback.GalaPlaybackService.EXTRA_EXT_TITLE, ytNotifTitle)
                 putExtra(com.example.playback.GalaPlaybackService.EXTRA_EXT_ARTIST, ytNotifArtist)
+                putExtra(com.example.playback.GalaPlaybackService.EXTRA_EXT_ARTWORK_URL, ytNotifArtworkUrl)
                 putExtra(com.example.playback.GalaPlaybackService.EXTRA_EXT_PLAYING, isYtIframePlayingOrBuffering)
             }
             runCatching {
@@ -492,12 +503,13 @@ fun GalaApp(
         app.externalPlaybackActions.collect { action ->
             when (action) {
                 com.example.playback.GalaPlaybackService.ACTION_EXT_TOGGLE_PLAY -> {
-                    val ctrl = activeYtControllerRef.value
-                    if (viewModel.playbackSnapshot.value.isPlaying) {
-                        ctrl?.pause()
-                    } else {
-                        ctrl?.play()
-                    }
+                    viewModel.togglePlayPause()
+                }
+                com.example.playback.GalaPlaybackService.ACTION_EXT_PAUSE -> {
+                    viewModel.pausePlayback()
+                }
+                com.example.playback.GalaPlaybackService.ACTION_EXT_PLAY -> {
+                    viewModel.resumeExternalPlayback()
                 }
                 com.example.playback.GalaPlaybackService.ACTION_EXT_NEXT -> {
                     advanceOnlineTrack()
@@ -647,16 +659,62 @@ fun GalaApp(
             }
         }
     }
-    // Silent auto-rescan & resume installer handoff whenever app returns to foreground
+    // Silent auto-rescan & resume installer handoff on foreground; auto-switch Video mode to
+    // audio-only when backgrounded or locked (skipping rotation/config changes).
+    var lastBackgroundAudioSwitchUrl by remember { mutableStateOf("") }
+    var offlineCacheUsedBytes by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(showStudioOverlay, preferences.offlineMediaCacheMaxMb) {
+        if (showStudioOverlay) {
+            offlineCacheUsedBytes = withContext(Dispatchers.IO) {
+                galaAppInstance?.mediaCache?.cacheSizeBytes() ?: 0L
+            }
+        }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                appUpdateViewModel.onHostResumed(context)
-                if (ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED) {
-                    viewModel.registerMediaStoreObserver()
-                    viewModel.syncRefreshLibrary(showToast = false)
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    lastBackgroundAudioSwitchUrl = ""
+                    appUpdateViewModel.onHostResumed(context)
+                    if (ContextCompat.checkSelfPermission(context, audioPermission) == PackageManager.PERMISSION_GRANTED) {
+                        viewModel.registerMediaStoreObserver()
+                        viewModel.syncRefreshLibrary(showToast = false)
+                    }
                 }
+                Lifecycle.Event.ON_STOP -> {
+                    val isConfigChange = (context as? android.app.Activity)?.isChangingConfigurations == true
+                    val curStream = viewModel.activeOnlineStream.value
+                    val isActivelyPlaying = viewModel.playbackSnapshot.value.isPlaying
+                    val streamKey = curStream?.sourcePageUrl?.ifBlank { curStream.streamUrl }.orEmpty()
+                    if (!isConfigChange &&
+                        !latestOfflineMode &&
+                        !viewModel.preferences.value.offlineMode &&
+                        curStream != null &&
+                        curStream.hasVideo &&
+                        !curStream.isYouTubeIframe &&
+                        isActivelyPlaying &&
+                        streamKey.isNotBlank() &&
+                        lastBackgroundAudioSwitchUrl != streamKey
+                    ) {
+                        lastBackgroundAudioSwitchUrl = streamKey
+                        val resumePosMs = positionMsProvider().coerceAtLeast(0L)
+                        onlineViewModel.fallbackToSoundCloudAudio(
+                            stream = curStream,
+                            positionMs = resumePosMs,
+                            reasonLabel = "Audio mode · Background"
+                        ) { audioStream, resumePos ->
+                            if (!latestOfflineMode && !viewModel.preferences.value.offlineMode && viewModel.activeOnlineStream.value != null) {
+                                viewModel.playOnlineStream(
+                                    stream = audioStream,
+                                    seekPositionMs = resumePos,
+                                    isRetry = true
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1462,11 +1520,24 @@ fun GalaApp(
                                                 onlineViewModel.skipInUpNext(
                                                     forward = true,
                                                     currentTitle = stream.title,
-                                                    currentArtist = stream.artist
+                                                    currentArtist = stream.artist,
+                                                    userInitiatedSkip = true
                                                 ) { nextStream ->
                                                     viewModel.playOnlineStream(nextStream)
                                                 }
                                             },
+                                            onSkipPrevious = {
+                                                uiFeedback?.trackChange(forward = false)
+                                                val handled = onlineViewModel.skipInUpNext(
+                                                    forward = false,
+                                                    currentTitle = stream.title,
+                                                    currentArtist = stream.artist
+                                                ) { prevStream ->
+                                                    viewModel.playOnlineStream(prevStream)
+                                                }
+                                                if (!handled) viewModel.seekTo(0L)
+                                            },
+                                            swipeToChangeEnabled = preferences.swipeToChangeEnabled && destination != GalaDestination.BROWSER,
                                             onClose = {
                                                 uiFeedback?.buttonTap()
                                                 onlineViewModel.clearActiveOnlineMarker()
@@ -1811,10 +1882,20 @@ fun GalaApp(
                         },
                         onSelectVideoQuality = viewModel::setVideoQualityPreference,
                         onSelectAudioQuality = viewModel::setAudioQualityPreference,
+                        offlineCacheUsedBytes = offlineCacheUsedBytes,
+                        onSelectOfflineCacheMaxMb = { maxMb ->
+                            viewModel.setOfflineMediaCacheMaxMb(maxMb)
+                            coroutineScope.launch {
+                                offlineCacheUsedBytes = withContext(Dispatchers.IO) {
+                                    galaAppInstance?.mediaCache?.cacheSizeBytes() ?: 0L
+                                }
+                            }
+                        },
                         onClearCaches = {
                             coroutineScope.launch {
-                                (context.applicationContext as? com.example.GalaApplication)?.clearAllAppCaches()
-                                snackbarHostState.showSnackbar("Feed & artwork caches cleared")
+                                galaAppInstance?.clearAllAppCaches()
+                                offlineCacheUsedBytes = 0L
+                                snackbarHostState.showSnackbar("Feed, artwork & offline media caches cleared")
                             }
                         },
                         onBack = {
@@ -2231,7 +2312,40 @@ fun GalaApp(
                             onYtVideoSlotChanged = { rect, visible ->
                                 ytVideoSlotRect = rect
                                 isYtVideoSlotVisible = visible
-                            }
+                            },
+                            onYtVideoFullscreenChanged = { isFs ->
+                                isYtVideoFullscreen = isFs
+                            },
+                            exitFullscreenRequestTick = exitYtFullscreenTick,
+                            portraitQuickActionsCsv = preferences.portraitQuickActionsCsv,
+                            onUpdatePortraitQuickActionsCsv = viewModel::setPortraitQuickActionsCsv,
+                            onDislikeTrack = {
+                                val curStream = activeOnlineStream
+                                if (curStream != null) {
+                                    val t = com.example.online.OnlineTrack(
+                                        title = curStream.title,
+                                        artist = curStream.artist,
+                                        pageUrl = curStream.sourcePageUrl,
+                                        durationSeconds = curStream.durationSeconds,
+                                        thumbnailUrl = curStream.thumbnailUrl,
+                                        service = com.example.online.OnlineService.YOUTUBE_MUSIC,
+                                        genre = curStream.genre,
+                                        resolvedVideoId = curStream.youtubeVideoId
+                                    )
+                                    onlineViewModel.dislikeTrack(t, genreHint = curStream.genre)
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("We'll show less like \"${curStream.title}\"")
+                                    }
+                                    advanceOnlineTrack()
+                                } else {
+                                    viewModel.hideTrack(track)
+                                    coroutineScope.launch {
+                                        snackbarHostState.showSnackbar("Hidden \"${track.title}\" from library")
+                                    }
+                                    viewModel.skipNext()
+                                }
+                            },
+                            isBuffering = isPlaybackBuffering
                         )
                     }
                 }
@@ -2265,7 +2379,7 @@ fun GalaApp(
                     Modifier
                         .offset { IntOffset(offX, offY) }
                         .size(slotW, slotH)
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(if (isYtVideoFullscreen) 0.dp else 18.dp))
                         .zIndex(2f)
                 } else {
                     Modifier
@@ -2281,7 +2395,7 @@ fun GalaApp(
                         posterUrl = persistentYtStream.thumbnailUrl,
                         isVisibleInStage = canDisplayYtInline,
                         backgroundPlayback = true,
-                        videoContentScale = if (canDisplayYtInline) 1.78f else 1f,
+                        videoContentScale = if (canDisplayYtInline && !isYtVideoFullscreen) 1.78f else 1f,
                         onControllerReady = { ctrl ->
                             activeYtControllerRef.value = ctrl
                         },
@@ -2313,6 +2427,83 @@ fun GalaApp(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+                }
+
+                // Render fullscreen YT IFrame tap-shield and auto-hiding controls ABOVE the zIndex(2f) WebView.
+                if (canDisplayYtInline && isYtVideoFullscreen && slot != null) {
+                    nowPlayingDisplayTrack?.let { fsTrack ->
+                        val slotW = with(localDensity) { slot.width.toDp() }
+                        val slotH = with(localDensity) { slot.height.toDp() }
+                        val offX = (slot.left - origin.x).roundToInt()
+                        val offY = (slot.top - origin.y).roundToInt()
+                        val liveFsSnapshot by viewModel.playbackSnapshot.collectAsStateWithLifecycle()
+                        val fsDuration = liveFsSnapshot.durationMs.coerceAtLeast(fsTrack.durationMs).coerceAtLeast(1L)
+                        LandscapeFullscreenVideoControlsChrome(
+                            track = fsTrack,
+                            snapshot = liveFsSnapshot,
+                            durationMs = fsDuration,
+                            isResolvingNext = upNextState.resolvingPageUrl != null,
+                            qualityBadge = "",
+                            onPlayPause = {
+                                uiFeedback?.buttonTap()
+                                viewModel.togglePlayPause()
+                            },
+                            onSeek = viewModel::seekTo,
+                            onSkipNext = {
+                                uiFeedback?.trackChange(forward = true)
+                                onlineViewModel.skipInUpNext(
+                                    forward = true,
+                                    currentTitle = persistentYtStream.title,
+                                    currentArtist = persistentYtStream.artist,
+                                    userInitiatedSkip = true
+                                ) { nextStream ->
+                                    viewModel.playOnlineStream(nextStream)
+                                }
+                            },
+                            onSkipPrevious = {
+                                uiFeedback?.trackChange(forward = false)
+                                val handled = onlineViewModel.skipInUpNext(
+                                    forward = false,
+                                    currentTitle = persistentYtStream.title,
+                                    currentArtist = persistentYtStream.artist
+                                ) { prevStream ->
+                                    viewModel.playOnlineStream(prevStream)
+                                }
+                                if (!handled) viewModel.seekTo(0L)
+                            },
+                            onToggleFavorite = {
+                                uiFeedback?.toggleChanged(!fsTrack.isFavorite)
+                                onlineViewModel.toggleLikeForStream(persistentYtStream)
+                            },
+                            onCycleRepeat = {
+                                uiFeedback?.buttonTap()
+                                viewModel.cycleRepeat()
+                            },
+                            onSwitchToAudioMode = {
+                                if (!preferences.offlineMode) {
+                                    val curStream = viewModel.activeOnlineStream.value ?: persistentYtStream
+                                    onlineViewModel.fallbackToSoundCloudAudio(
+                                        stream = curStream,
+                                        positionMs = positionMsProvider(),
+                                        reasonLabel = "Audio mode · YT Music"
+                                    ) { audioStream, resumePos ->
+                                        viewModel.playOnlineStream(
+                                            stream = audioStream,
+                                            seekPositionMs = resumePos,
+                                            isRetry = true
+                                        )
+                                    }
+                                }
+                            },
+                            onExitFullscreen = {
+                                exitYtFullscreenTick++
+                            },
+                            modifier = Modifier
+                                .offset { IntOffset(offX, offY) }
+                                .size(slotW, slotH)
+                                .zIndex(4f)
+                        )
+                    }
                 }
             }
 

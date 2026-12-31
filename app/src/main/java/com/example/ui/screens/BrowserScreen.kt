@@ -154,7 +154,7 @@ import java.io.File
 import kotlin.math.abs
 
 private const val DESKTOP_USER_AGENT =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 private const val MAX_POOLED_WEBVIEWS = 3
 
 /**
@@ -445,15 +445,30 @@ fun BrowserScreen(
     }
 
     BackHandler {
-        val wv = webViewRef
+        val wv = webViewPool[activeTab.id]?.webView ?: webViewRef
+        val canStepBack = wv != null && (
+            wv.canGoBack() || runCatching { wv.copyBackForwardList().currentIndex > 0 }.getOrDefault(false)
+        )
         when {
             customVideoView != null -> exitCustomVideoView()
+            showOverflowMenu -> showOverflowMenu = false
+            showSettingsSheet -> showSettingsSheet = false
+            showHistorySheet -> showHistorySheet = false
+            showStarredSheet -> showStarredSheet = false
+            showAddBookmarkDialog -> showAddBookmarkDialog = false
+            shortcutToDelete != null -> shortcutToDelete = null
+            showClearDataDialog -> showClearDataDialog = false
+            showOnlineBubbleControls -> showOnlineBubbleControls = false
             showDownloadsPage -> showDownloadsPage = false
             showTabSwitcher -> showTabSwitcher = false
             showDimmerOverlay -> browserViewModel.setShowDimmerOverlay(false)
             isFullscreen -> browserViewModel.setFullscreen(false)
             isOfflineMode -> onExitBrowser()
-            activeTab.url.isNotBlank() && wv?.canGoBack() == true -> {
+            canStepBack -> {
+                tabErrors.remove(activeTab.id)
+                wv?.goBack()
+            }
+            activeTab.url.isNotBlank() && activeTab.canGoBack && wv != null -> {
                 tabErrors.remove(activeTab.id)
                 wv.goBack()
             }
@@ -1051,21 +1066,26 @@ fun BrowserScreen(
                         )
 
                         currentActiveTabError?.let { pageError ->
+                            val activeWv = webViewPool[activeTab.id]?.webView ?: webViewRef
+                            val errorCanGoBack = activeWv != null && (
+                                activeWv.canGoBack() || runCatching { activeWv.copyBackForwardList().currentIndex > 0 }.getOrDefault(false)
+                            )
                             BrowserErrorOverlay(
                                 error = pageError,
                                 accentColor = chromeAccent,
-                                canGoBack = webViewRef?.canGoBack() == true,
+                                canGoBack = errorCanGoBack,
                                 onRetry = {
                                     tabErrors.remove(activeTab.id)
-                                    val wv = webViewRef
+                                    val wv = webViewPool[activeTab.id]?.webView ?: webViewRef
                                     if (wv != null) {
                                         if (pageError.url.isNotBlank()) wv.loadUrl(pageError.url) else wv.reload()
                                     }
                                 },
                                 onGoBack = {
                                     tabErrors.remove(activeTab.id)
-                                    if (webViewRef?.canGoBack() == true) {
-                                        webViewRef?.goBack()
+                                    val wv = webViewPool[activeTab.id]?.webView ?: webViewRef
+                                    if (wv != null && (wv.canGoBack() || runCatching { wv.copyBackForwardList().currentIndex > 0 }.getOrDefault(false))) {
+                                        wv.goBack()
                                     } else {
                                         browserViewModel.goHome()
                                     }
@@ -2171,6 +2191,22 @@ private fun BrowserWebViewPane(
                     if (safeUrl.isNotBlank()) {
                         currentOnPageFinished(entryTabId, safeTitle, safeUrl)
                     }
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    val safeUrl = url ?: view?.url
+                    entry?.lastReportedUrl = safeUrl
+                    currentOnStateChange(
+                        entryTabId,
+                        view?.title,
+                        safeUrl,
+                        null,
+                        null,
+                        view?.canGoBack() == true,
+                        view?.canGoForward() == true,
+                        false
+                    )
                 }
 
                 override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {

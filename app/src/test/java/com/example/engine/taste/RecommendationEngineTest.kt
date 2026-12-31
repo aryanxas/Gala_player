@@ -224,4 +224,33 @@ class RecommendationEngineTest {
         assertEquals(0.10f, decoded.discoveryRatio, 0.001f)
         assertEquals(original.tasteCreatedAtMs, decoded.tasteCreatedAtMs)
     }
+
+    @Test
+    fun dislikedArtistSuppressionAndSkippedUrlRanking() {
+        val suppressed = track("sup0000001", "Heavy Phonk", artist = "BannedDJ", genre = "Phonk")
+        val penalized = track("pen0000001", "Soft Phonk", artist = "MehDJ", genre = "Phonk")
+        val skipped = track("skp0000001", "Skipped Phonk", artist = "SkipDJ", genre = "Phonk")
+        val fresh = track("frsh000001", "Fresh Phonk", artist = "TopDJ", genre = "Phonk")
+
+        val signals = RecommendationSignals(
+            selectedGenres = setOf("Phonk"),
+            dislikedArtistCounts = mapOf(
+                "banneddj" to 3,
+                "mehdj" to 1
+            ),
+            skippedTrackUrls = setOf(skipped.pageUrl)
+        )
+
+        val ranked = RecommendationEngine.scoreAndRankBalanced(
+            candidates = listOf(suppressed, penalized, skipped, fresh),
+            signals = signals,
+            limit = 10
+        )
+        val ids = ranked.map { it.track.resolvedVideoId }
+
+        assertFalse("Artist disliked >= 3 times must be suppressed", "sup0000001" in ids)
+        assertTrue("Artist disliked once remains visible but penalized", "pen0000001" in ids)
+        assertTrue("Skipped URL track remains visible", "skp0000001" in ids)
+        assertEquals("Fresh track must outrank skipped and penalized tracks", "frsh000001", ids.first())
+    }
 }

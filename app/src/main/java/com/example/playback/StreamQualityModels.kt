@@ -118,7 +118,11 @@ data class ActivePlaybackQualityInfo(
     val deliveryModeLabel: String = "",
     val selectedVideoQuality: VideoQualityPreference = VideoQualityPreference.DEFAULT,
     val selectedAudioQuality: AudioQualityPreference = AudioQualityPreference.DEFAULT,
-    val isActualDecoderInfo: Boolean = false
+    val isActualDecoderInfo: Boolean = false,
+    val bufferedPositionMs: Long = 0L,
+    val bufferedPercent: Int = 0,
+    val connectionTypeLabel: String = "",
+    val cacheStatusLabel: String = ""
 ) {
     val isTrueHdVideo: Boolean
         get() = StreamQualitySelectionPolicy.isTrueHd(videoWidth, videoHeight)
@@ -164,6 +168,20 @@ data class ActivePlaybackQualityInfo(
             audioCodec.isNotBlank() || audioMimeType.isNotBlank() -> "Lossy source"
             else -> "—"
         }
+
+    val bufferLabel: String
+        get() = when {
+            isLocalFile -> "Local file (100%)"
+            isYouTubeIframe -> "Managed by YT Music"
+            bufferedPercent > 0 -> "$bufferedPercent% buffered"
+            else -> "Buffering…"
+        }
+
+    val networkAndCacheLabel: String
+        get() = listOfNotNull(
+            connectionTypeLabel.takeIf { it.isNotBlank() },
+            cacheStatusLabel.takeIf { it.isNotBlank() }
+        ).joinToString(" · ").ifBlank { "—" }
 }
 
 /**

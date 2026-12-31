@@ -223,6 +223,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private var activeAudioQuality: com.example.playback.AudioQualityPreference =
         com.example.playback.AudioQualityPreference.DEFAULT
 
+    /**
+     * Default and sticky playback mode: always starts in Audio mode (`false`).
+     * Switching to Audio (manually or via player fallback) keeps Audio sticky
+     * until the user explicitly taps Video.
+     */
+    @Volatile
+    private var preferVideoMode: Boolean = false
+
     private fun getValidPreloadedStream(pageUrl: String): ResolvedAudioStream? {
         if (pageUrl.isBlank()) return null
         val entry = preloadedStreams[pageUrl] ?: return null
@@ -258,46 +266,66 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         } else -1
         val startIdx = (curIdx + 1).coerceAtLeast(0)
         if (startIdx >= queue.size) return
-        val nextTwo = queue.subList(startIdx, minOf(startIdx + 2, queue.size))
+        val nextBatch = queue.subList(startIdx, minOf(startIdx + 3, queue.size))
             .filter { candidate ->
-                if (candidate.pageUrl.isBlank()) return@filter false
-                if (NewPipeService.isYouTubeUrl(candidate.pageUrl)) {
-                    getValidPreloadedAudioFallback(candidate.pageUrl) == null
-                } else {
-                    getValidPreloadedStream(candidate.pageUrl) == null
-                }
+                candidate.pageUrl.isNotBlank() && getValidPreloadedStream(candidate.pageUrl) == null
             }
-        if (nextTwo.isEmpty()) return
+        if (nextBatch.isEmpty()) return
 
         preloadJob?.cancel()
         preloadJob = viewModelScope.launch {
-            for (candidate in nextTwo) {
+            for (candidate in nextBatch) {
                 if (!_uiState.value.onlineEnabled) break
-                val isYt = NewPipeService.isYouTubeUrl(candidate.pageUrl)
-                if (isYt) {
-                    if (getValidPreloadedAudioFallback(candidate.pageUrl) != null) continue
-                } else {
-                    if (getValidPreloadedStream(candidate.pageUrl) != null) continue
-                }
+                if (getValidPreloadedStream(candidate.pageUrl) != null) continue
                 val res = runCatching {
                     NewPipeService.resolveWithSoundCloudFallback(
                         track = candidate,
                         context = getApplication(),
-                        forceAudioFallback = isYt,
+                        forceAudioFallback = !preferVideoMode,
                         videoQuality = activeVideoQuality,
                         audioQuality = activeAudioQuality
                     )
                 }.getOrNull()
                 if (res is OnlineResult.Success) {
-                    val targetMap = if (isYt) preloadedAudioFallbacks else preloadedStreams
-                    targetMap[candidate.pageUrl] = PreloadedStreamEntry(
+                    val stream = res.data
+                    if (!stream.isYouTubeIframe) {
+                        preloadedStreams[candidate.pageUrl] = PreloadedStreamEntry(
+                            stream = stream,
+                            cachedAtMs = System.currentTimeMillis()
+                        )
+                        if (preloadedStreams.size > 30) {
+                            val oldestKey = preloadedStreams.entries.minByOrNull { it.value.cachedAtMs }?.key
+                            if (oldestKey != null) preloadedStreams.remove(oldestKey)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Silently pre-resolves the top 2 tracks on the Home feed right after startup so first play is instant. */
+    private fun warmPreloadTopTracks(tracks: List<OnlineTrack>) {
+        if (!_uiState.value.onlineEnabled || offlineModeActive.get()) return
+        val candidates = tracks.filter { it.pageUrl.isNotBlank() && getValidPreloadedStream(it.pageUrl) == null }.take(2)
+        if (candidates.isEmpty()) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            for (candidate in candidates) {
+                if (!_uiState.value.onlineEnabled || offlineModeActive.get()) break
+                if (getValidPreloadedStream(candidate.pageUrl) != null) continue
+                val res = runCatching {
+                    NewPipeService.resolveWithSoundCloudFallback(
+                        track = candidate,
+                        context = getApplication(),
+                        forceAudioFallback = !preferVideoMode,
+                        videoQuality = activeVideoQuality,
+                        audioQuality = activeAudioQuality
+                    )
+                }.getOrNull()
+                if (res is OnlineResult.Success && !res.data.isYouTubeIframe) {
+                    preloadedStreams[candidate.pageUrl] = PreloadedStreamEntry(
                         stream = res.data,
                         cachedAtMs = System.currentTimeMillis()
                     )
-                    if (targetMap.size > 30) {
-                        val oldestKey = targetMap.entries.minByOrNull { it.value.cachedAtMs }?.key
-                        if (oldestKey != null) targetMap.remove(oldestKey)
-                    }
                 }
             }
         }
@@ -1160,22 +1188,45 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun removeTrackFromRecommendationHistory(track: OnlineTrack) {
+    fun dislikeTrack(track: OnlineTrack, genreHint: String = "") {
         val stableKey = RecommendationEngine.stableTrackKey(track)
+        val cleanUrl = track.pageUrl.trim()
         viewModelScope.launch {
+            personalizationStore.recordDislike(track, genreHint)
             tasteHistoryRepo?.excludeTrackFromRecommendations(track)
             _uiState.update { cur ->
                 cur.copy(
-                    forYouTracks = cur.forYouTracks.filterNot { RecommendationEngine.stableTrackKey(it) == stableKey },
+                    forYouTracks = cur.forYouTracks.filterNot {
+                        RecommendationEngine.stableTrackKey(it) == stableKey || it.pageUrl == cleanUrl
+                    },
                     feedPagination = cur.feedPagination.copy(
-                        items = cur.feedPagination.items.filterNot { RecommendationEngine.stableTrackKey(it) == stableKey }
+                        items = cur.feedPagination.items.filterNot {
+                            RecommendationEngine.stableTrackKey(it) == stableKey || it.pageUrl == cleanUrl
+                        }
                     ),
                     recentlyPlayedFromDb = cur.recentlyPlayedFromDb.filterNot {
-                        RecommendationEngine.stableTrackKey(it) == stableKey
+                        RecommendationEngine.stableTrackKey(it) == stableKey || it.pageUrl == cleanUrl
+                    }
+                )
+            }
+            _upNextState.update { q ->
+                q.copy(
+                    tracks = q.tracks.filterNot {
+                        RecommendationEngine.stableTrackKey(it) == stableKey || it.pageUrl == cleanUrl
                     }
                 )
             }
         }
+    }
+
+    fun undoDislikeTrack(track: OnlineTrack) {
+        viewModelScope.launch {
+            personalizationStore.undoDislike(track)
+        }
+    }
+
+    fun removeTrackFromRecommendationHistory(track: OnlineTrack) {
+        dislikeTrack(track)
     }
 
     fun clearListeningHistoryOnly() {
@@ -1370,7 +1421,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             val roomSignals = tasteHistoryRepo?.buildSignalsSnapshot(
                 tastePrefs.copy(selectedGenres = explicitGenres.toSet())
             )
-            val signals = roomSignals ?: com.example.engine.taste.RecommendationSignals(
+            val baseSignals = roomSignals ?: com.example.engine.taste.RecommendationSignals(
                 selectedGenres = explicitGenres.toSet(),
                 preferredSubgenres = tastePrefs.preferredSubgenres,
                 preferredMoods = tastePrefs.preferredMoods,
@@ -1379,6 +1430,13 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 personalizationEnabled = tastePrefs.personalizationEnabled,
                 favoriteArtists = topArtists.toSet(),
                 weights = com.example.engine.taste.RecommendationWeights.fromPrefs(tastePrefs)
+            )
+            val signals = baseSignals.copy(
+                excludedTrackKeys = baseSignals.excludedTrackKeys + pState.dislikedUrls.mapNotNull { url ->
+                    RecommendationEngine.stableTrackKey(OnlineTrack("", "", url, 0L, "", OnlineService.YOUTUBE_MUSIC)).takeIf { it.isNotBlank() }
+                },
+                dislikedArtistCounts = pState.dislikedArtistCounts,
+                skippedTrackUrls = pState.skippedUrls
             )
             val combinedCandidates = primaryTracks + discoveryRaw + pState.likedTracks.take(8)
             latestCachedPool = RecommendationEngine.deduplicateTracks(combinedCandidates)
@@ -1472,6 +1530,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             PerformanceTracker.recordFeedLoad(SystemClock.elapsedRealtime() - feedStartMs)
+            warmPreloadTopTracks(forYouTracks)
             refreshDiscoveryDrawer(forceRefresh = forceRefresh)
             rebuildLibraryRelatedFromCache(pState.recentTracks, pState.topGenres(4))
             prepareQuickPlayPaging(
@@ -1524,13 +1583,21 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
                 val prefs = _uiState.value.tastePrefs
                 val explicitGenres = _uiState.value.selectedPreferenceGenres.toSet()
-                val signals = tasteHistoryRepo?.buildSignalsSnapshot(prefs.copy(selectedGenres = explicitGenres))
+                val pNow = personalizationStore.state.value
+                val basePageSignals = tasteHistoryRepo?.buildSignalsSnapshot(prefs.copy(selectedGenres = explicitGenres))
                     ?: com.example.engine.taste.RecommendationSignals(
                         selectedGenres = explicitGenres,
                         excludedGenres = prefs.excludedGenres,
                         personalizationEnabled = prefs.personalizationEnabled,
                         weights = com.example.engine.taste.RecommendationWeights.fromPrefs(prefs)
                     )
+                val signals = basePageSignals.copy(
+                    excludedTrackKeys = basePageSignals.excludedTrackKeys + pNow.dislikedUrls.mapNotNull { url ->
+                        RecommendationEngine.stableTrackKey(OnlineTrack("", "", url, 0L, "", OnlineService.YOUTUBE_MUSIC)).takeIf { it.isNotBlank() }
+                    },
+                    dislikedArtistCounts = pNow.dislikedArtistCounts,
+                    skippedTrackUrls = pNow.skippedUrls
+                )
 
                 val rankedFresh = RecommendationEngine.scoreAndRankBalanced(
                     candidates = fetched,
@@ -2045,8 +2112,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         onReady: (ResolvedAudioStream) -> Unit
     ) {
         if (!_uiState.value.onlineEnabled || offlineModeActive.get()) return
-        // Instant playback if this track is one of the preloaded next 5 songs!
-        val cachedStream = getValidPreloadedStream(track.pageUrl)
+        // Instant playback if this track is preloaded in the currently selected mode (Audio vs Video)!
+        val cachedStream = getValidPreloadedStream(track.pageUrl)?.takeIf { it.hasVideo == preferVideoMode }
         if (cachedStream != null) {
             val isYtMusicTrack = NewPipeService.isYouTubeUrl(track.pageUrl)
             val enrichedGenre = track.genre.ifBlank { cachedStream.genre }.ifBlank { _uiState.value.selectedGenre.label }
@@ -2094,8 +2161,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } else {
                 _upNextState.update {
+                    val inCurrentQueue = it.tracks.any { t -> t.pageUrl == track.pageUrl }
                     it.copy(
-                        activePageUrl = track.pageUrl,
+                        activePageUrl = if (keepExistingQueue || inCurrentQueue) track.pageUrl else null,
                         resolvingPageUrl = null,
                         errorMessage = null,
                         fallbackMessage = when {
@@ -2144,6 +2212,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 val result = NewPipeService.resolveWithSoundCloudFallback(
                     track = track,
                     context = getApplication(),
+                    forceAudioFallback = !preferVideoMode,
                     videoQuality = activeVideoQuality,
                     audioQuality = activeAudioQuality
                 )
@@ -2200,8 +2269,9 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     } else {
                         _upNextState.update {
+                            val inCurrentQueue = it.tracks.any { t -> t.pageUrl == track.pageUrl }
                             it.copy(
-                                activePageUrl = track.pageUrl,
+                                activePageUrl = if (keepExistingQueue || inCurrentQueue) track.pageUrl else null,
                                 resolvingPageUrl = null,
                                 fallbackMessage = when {
                                     stream.isFallback && isYtMusicTrack -> "Audio mode · YT Music"
@@ -2265,6 +2335,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             handleResolveFailure("Online features are disabled.")
             return
         }
+        // Switching to Audio (by user or player fallback) stays sticky until user explicitly picks Video.
+        preferVideoMode = false
         val cachedAudio = getValidPreloadedAudioFallback(stream.sourcePageUrl)
         if (cachedAudio != null) {
             _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null, errorMessage = null) }
@@ -2303,7 +2375,10 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             if (!isYtBacked) {
                 NewPipeService.resetSoundCloudClientId()
             }
-            val shouldForceAudio = forceAudio || stream.hasVideo || stream.isYouTubeIframe
+            val shouldForceAudio = forceAudio || stream.hasVideo || stream.isYouTubeIframe || !preferVideoMode
+            if (shouldForceAudio) {
+                preferVideoMode = false
+            }
             if (stream.sourcePageUrl.isNotBlank()) {
                 preloadedStreams.remove(stream.sourcePageUrl)
                 if (!forceAudio) preloadedAudioFallbacks.remove(stream.sourcePageUrl)
@@ -2381,6 +2456,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             SnapWcMp4Extractor.extractYouTubeVideoId(stream.sourcePageUrl).orEmpty()
         }
         if (ytId.isBlank()) return
+        preferVideoMode = true
         resolveJob?.cancel()
         resolveJob = viewModelScope.launch {
             _uiState.update { it.copy(isResolvingStream = true, errorMessage = null) }
@@ -2409,13 +2485,35 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                         _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null) }
                         return@launch
                     }
+                    val resolved = result.data
+                    if (!resolved.hasVideo) {
+                        // No YouTube video found — stay sticky in YT Music audio mode until user explicitly taps Video again
+                        preferVideoMode = false
+                        _upNextState.update {
+                            it.copy(fallbackMessage = "No YT video found · playing YT Music audio")
+                        }
+                    } else if (track.pageUrl.isNotBlank() && !resolved.isYouTubeIframe) {
+                        preloadedStreams[track.pageUrl] = PreloadedStreamEntry(resolved, System.currentTimeMillis())
+                    }
                     _uiState.update { it.copy(isResolvingStream = false, resolvingPageUrl = null, errorMessage = null) }
-                    onReady(result.data, positionMs.coerceAtLeast(0L))
+                    onReady(resolved, positionMs.coerceAtLeast(0L))
                 }
-                is OnlineResult.Disabled -> handleResolveFailure(result.message)
-                is OnlineResult.Unavailable -> handleResolveFailure(result.message)
-                is OnlineResult.RateLimited -> handleResolveFailure(result.message)
-                is OnlineResult.Error -> handleResolveFailure(result.message)
+                is OnlineResult.Disabled -> {
+                    preferVideoMode = false
+                    handleResolveFailure(result.message)
+                }
+                is OnlineResult.Unavailable -> {
+                    preferVideoMode = false
+                    handleResolveFailure(result.message)
+                }
+                is OnlineResult.RateLimited -> {
+                    preferVideoMode = false
+                    handleResolveFailure(result.message)
+                }
+                is OnlineResult.Error -> {
+                    preferVideoMode = false
+                    handleResolveFailure(result.message)
+                }
             }
         }
     }
@@ -2458,7 +2556,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
 
         val current = _upNextState.value
 
-        // Keep queue list identical when navigating between tracks already in the queue
+        // Keep queue list identical ONLY when navigating between tracks actually inside the current queue
         if (!forceRefresh && current.tracks.isNotEmpty() && current.activeFilter == filter) {
             val matchInQueue = if (sourcePageUrl.isNotBlank()) {
                 current.tracks.firstOrNull { it.pageUrl == sourcePageUrl }
@@ -2471,12 +2569,10 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 return
             }
-            if (sourcePageUrl.isNotBlank() && current.activePageUrl == sourcePageUrl) {
-                return
-            }
         }
 
-        val key = "${cleanTitle.lowercase()}|${cleanArtist.lowercase()}|${sourcePageUrl.lowercase()}"
+        val cleanedSeedTitle = cleanTitle.substringBefore("|").trim().ifBlank { cleanTitle }
+        val key = "${cleanedSeedTitle.lowercase()}|${cleanArtist.lowercase()}|${sourcePageUrl.lowercase()}"
         if (!forceRefresh && current.seedKey == key && current.activeFilter == filter &&
             (current.tracks.isNotEmpty() || current.isLoadingInitial)
         ) {
@@ -2487,8 +2583,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         val matchedGenre = genreHint.ifBlank {
             _uiState.value.recentTracks.firstOrNull { it.pageUrl == sourcePageUrl && sourcePageUrl.isNotBlank() }?.genre.orEmpty()
         }
-        val style = detectStyleProfile(cleanTitle, cleanArtist, matchedGenre)
-        val query = buildFilterQuery(cleanTitle, cleanArtist, filter, matchedGenre)
+        val style = detectStyleProfile(cleanedSeedTitle, cleanArtist, matchedGenre)
+        val query = buildFilterQuery(cleanedSeedTitle, cleanArtist, filter, matchedGenre)
         activeStyleProfile = style
         lastQueryUsed = query
         loadMoreVariantIndex = 0
@@ -2528,10 +2624,10 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             // Primary recommendation engine: pull YouTube Music's real Radio/Up Next queue directly by videoId
             val ytmDeferred = async {
                 NewPipeService.fetchYouTubeMusicRadioQueue(
-                    title = cleanTitle,
+                    title = cleanedSeedTitle,
                     artist = cleanArtist,
                     seedVideoId = seedVideoId,
-                    excludeSeedTitle = cleanTitle,
+                    excludeSeedTitle = cleanedSeedTitle,
                     limit = 80
                 )
             }
@@ -2953,7 +3049,28 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
         val state = _upNextState.value
         val activeUrl = state.activePageUrl
         if (forward && userInitiatedSkip && !activeUrl.isNullOrBlank()) {
-            viewModelScope.launch { personalizationStore.recordSkip(activeUrl) }
+            val activeTrack = state.tracks.firstOrNull { it.pageUrl == activeUrl }
+            val skipArtist = activeTrack?.artist.orEmpty().ifBlank { currentArtist.orEmpty() }
+            val skipTitle = activeTrack?.title.orEmpty().ifBlank { currentTitle.orEmpty() }
+            val skipGenre = activeTrack?.let { personalizationStore.inferGenre(it) }.orEmpty()
+            viewModelScope.launch {
+                personalizationStore.recordSkip(activeUrl, artist = skipArtist, genreHint = skipGenre)
+                val trackForDb = activeTrack ?: OnlineTrack(
+                    title = skipTitle,
+                    artist = skipArtist,
+                    pageUrl = activeUrl,
+                    durationSeconds = 0L,
+                    thumbnailUrl = "",
+                    service = OnlineService.YOUTUBE_MUSIC,
+                    genre = skipGenre
+                )
+                tasteHistoryRepo?.recordTrackEvent(
+                    track = trackForDb,
+                    eventType = com.example.data.repository.TasteHistoryRepository.EVENT_SKIPPED,
+                    genreHint = skipGenre,
+                    historyPaused = _uiState.value.tastePrefs.historyPaused
+                )
+            }
         }
         val list = state.tracks
         if (list.isEmpty()) {

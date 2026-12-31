@@ -335,9 +335,9 @@ fun FullQueueOverlay(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF0A0A10).copy(alpha = 0.68f),
-                        Color(0xFF07070C).copy(alpha = 0.80f),
-                        Color(0xFF050508).copy(alpha = 0.90f)
+                        Color(0xFF0A0A10).copy(alpha = 0.82f),
+                        Color(0xFF07070C).copy(alpha = 0.90f),
+                        Color(0xFF050508).copy(alpha = 0.96f)
                     )
                 )
             )

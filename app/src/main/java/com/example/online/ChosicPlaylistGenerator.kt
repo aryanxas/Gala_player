@@ -63,7 +63,7 @@ object ChosicPlaylistGenerator {
     private const val OFFSCREEN_WIDTH_PX = 1080
     private const val OFFSCREEN_HEIGHT_PX = 2400
     private const val MOBILE_CHROME_UA =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
 
     private val BLOCKED_HOST_TOKENS = listOf(
         "doubleclick", "googlesyndication", "googleadservices", "adservice",

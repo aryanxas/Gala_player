@@ -16,6 +16,9 @@ data class OnlinePersonalizationState(
     val recentTracks: List<OnlineTrack> = emptyList(),
     val likedTracks: List<OnlineTrack> = emptyList(),
     val skippedUrls: Set<String> = emptySet(),
+    val dislikedUrls: Set<String> = emptySet(),
+    val skipCounts: Map<String, Int> = emptyMap(),
+    val dislikedArtistCounts: Map<String, Int> = emptyMap(),
     val artistCounts: Map<String, Int> = emptyMap(),
     val genreCounts: Map<String, Int> = emptyMap(),
     val recentQueries: List<String> = emptyList()
@@ -60,6 +63,15 @@ class OnlinePersonalizationStore(context: Context) {
                     if (url.isNotEmpty()) skipped.add(url)
                 }
             }
+            val disliked = HashSet<String>()
+            root.optJSONArray("disliked")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val url = arr.optString(i).trim()
+                    if (url.isNotEmpty()) disliked.add(url)
+                }
+            }
+            val skipCounts = root.optJSONObject("skipCounts").toIntMap()
+            val dislikedArtists = root.optJSONObject("dislikedArtists").toIntMap()
             val artists = root.optJSONObject("artists").toIntMap()
             val genres = root.optJSONObject("genres").toIntMap()
             val queries = ArrayList<String>()
@@ -73,6 +85,9 @@ class OnlinePersonalizationStore(context: Context) {
                 recentTracks = recent,
                 likedTracks = liked,
                 skippedUrls = skipped,
+                dislikedUrls = disliked,
+                skipCounts = skipCounts,
+                dislikedArtistCounts = dislikedArtists,
                 artistCounts = artists,
                 genreCounts = genres,
                 recentQueries = queries.take(15)
@@ -87,6 +102,15 @@ class OnlinePersonalizationStore(context: Context) {
             root.put("liked", snapshot.likedTracks.toJsonArray())
             root.put("skipped", JSONArray().apply {
                 snapshot.skippedUrls.take(120).forEach { put(it) }
+            })
+            root.put("disliked", JSONArray().apply {
+                snapshot.dislikedUrls.take(200).forEach { put(it) }
+            })
+            root.put("skipCounts", JSONObject().apply {
+                snapshot.skipCounts.forEach { (k, v) -> put(k, v) }
+            })
+            root.put("dislikedArtists", JSONObject().apply {
+                snapshot.dislikedArtistCounts.forEach { (k, v) -> put(k, v) }
             })
             root.put("artists", JSONObject().apply {
                 snapshot.artistCounts.forEach { (k, v) -> put(k, v) }
@@ -232,14 +256,98 @@ class OnlinePersonalizationStore(context: Context) {
         }
     }
 
-    suspend fun recordSkip(pageUrl: String) = withContext(Dispatchers.IO) {
+    suspend fun recordSkip(
+        pageUrl: String,
+        artist: String = "",
+        genreHint: String = ""
+    ) = withContext(Dispatchers.IO) {
         val clean = pageUrl.trim()
         if (clean.isEmpty()) return@withContext
         writeMutex.withLock {
             val current = _state.value
-            if (clean in current.skippedUrls) return@withLock
-            val next = (current.skippedUrls + clean).toList().takeLast(120).toSet()
-            val updated = current.copy(skippedUrls = next)
+            val nextSkipped = (current.skippedUrls + clean).toList().takeLast(120).toSet()
+            val nextSkipCounts = current.skipCounts.toMutableMap()
+            val newCount = (nextSkipCounts[clean] ?: 0) + 1
+            nextSkipCounts[clean] = newCount
+
+            // Gradual learning: repeated skips gently reduce artist & genre counts without destroying taste
+            val newArtists = current.artistCounts.toMutableMap()
+            val cleanArtist = artist.trim()
+            if (cleanArtist.isNotBlank() && newCount >= 2) {
+                val updated = ((newArtists[cleanArtist] ?: 0) - 1).coerceAtLeast(0)
+                if (updated == 0) newArtists.remove(cleanArtist) else newArtists[cleanArtist] = updated
+            }
+            val newGenres = current.genreCounts.toMutableMap()
+            val cleanGenre = genreHint.trim()
+            if (cleanGenre.isNotBlank() && newCount >= 2) {
+                val updated = ((newGenres[cleanGenre] ?: 0) - 1).coerceAtLeast(0)
+                if (updated == 0) newGenres.remove(cleanGenre) else newGenres[cleanGenre] = updated
+            }
+
+            val updated = current.copy(
+                skippedUrls = nextSkipped,
+                skipCounts = trimTopEntries(nextSkipCounts, 160),
+                artistCounts = newArtists,
+                genreCounts = newGenres
+            )
+            _state.value = updated
+            writeToDisk(updated)
+        }
+    }
+
+    suspend fun recordDislike(track: OnlineTrack, genreHint: String = "") = withContext(Dispatchers.IO) {
+        val cleanUrl = track.pageUrl.trim()
+        if (cleanUrl.isEmpty()) return@withContext
+        writeMutex.withLock {
+            val current = _state.value
+            val nextDisliked = (current.dislikedUrls + cleanUrl).toList().takeLast(200).toSet()
+            val nextLiked = current.likedTracks.filterNot { it.pageUrl == cleanUrl }
+            val nextRecent = current.recentTracks.filterNot { it.pageUrl == cleanUrl }
+            val nextDislikedArtists = current.dislikedArtistCounts.toMutableMap()
+            val cleanArtist = track.artist.trim().lowercase()
+            if (cleanArtist.isNotBlank() && cleanArtist != "unknown") {
+                nextDislikedArtists[cleanArtist] = (nextDislikedArtists[cleanArtist] ?: 0) + 1
+            }
+            val newArtists = current.artistCounts.toMutableMap()
+            if (track.artist.isNotBlank()) {
+                val prevA = newArtists[track.artist.trim()] ?: 0
+                if (prevA <= 2) newArtists.remove(track.artist.trim()) else newArtists[track.artist.trim()] = prevA - 2
+            }
+            val inferredGenre = inferGenre(track, genreHint)
+            val newGenres = current.genreCounts.toMutableMap()
+            if (inferredGenre.isNotBlank()) {
+                val prevG = newGenres[inferredGenre] ?: 0
+                if (prevG <= 2) newGenres.remove(inferredGenre) else newGenres[inferredGenre] = prevG - 2
+            }
+            val updated = current.copy(
+                recentTracks = nextRecent,
+                likedTracks = nextLiked,
+                dislikedUrls = nextDisliked,
+                dislikedArtistCounts = trimTopEntries(nextDislikedArtists, 60),
+                artistCounts = newArtists,
+                genreCounts = newGenres
+            )
+            _state.value = updated
+            writeToDisk(updated)
+        }
+    }
+
+    suspend fun undoDislike(track: OnlineTrack) = withContext(Dispatchers.IO) {
+        val cleanUrl = track.pageUrl.trim()
+        if (cleanUrl.isEmpty()) return@withContext
+        writeMutex.withLock {
+            val current = _state.value
+            val nextDisliked = current.dislikedUrls - cleanUrl
+            val nextDislikedArtists = current.dislikedArtistCounts.toMutableMap()
+            val cleanArtist = track.artist.trim().lowercase()
+            if (cleanArtist.isNotBlank()) {
+                val prev = (nextDislikedArtists[cleanArtist] ?: 0) - 1
+                if (prev <= 0) nextDislikedArtists.remove(cleanArtist) else nextDislikedArtists[cleanArtist] = prev
+            }
+            val updated = current.copy(
+                dislikedUrls = nextDisliked,
+                dislikedArtistCounts = nextDislikedArtists
+            )
             _state.value = updated
             writeToDisk(updated)
         }

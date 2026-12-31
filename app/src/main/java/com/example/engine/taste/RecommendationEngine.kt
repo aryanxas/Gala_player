@@ -249,6 +249,8 @@ data class RecommendationSignals(
     val learnedGenreScores: Map<String, Float> = emptyMap(),
     val trackSignals: Map<String, TrackSignalSnapshot> = emptyMap(),
     val excludedTrackKeys: Set<String> = emptySet(),
+    val dislikedArtistCounts: Map<String, Int> = emptyMap(),
+    val skippedTrackUrls: Set<String> = emptySet(),
     val weights: RecommendationWeights = RecommendationWeights()
 )
 
@@ -444,10 +446,19 @@ object RecommendationEngine {
             }
 
             // Gradual skip penalty — a single skip reduces score mildly rather than hiding permanently
-            val skips = sig?.skipCount ?: 0
+            val skips = (sig?.skipCount ?: 0) + if (track.pageUrl in signals.skippedTrackUrls) 1 else 0
             if (skips > 0) {
                 val penalty = (skips * w.skipPenaltyPerSkip).coerceAtMost(w.maxSkipPenalty)
                 score -= penalty
+            }
+
+            // Dislike learning: suppress artists disliked >= 3 times, penalize 1–2 dislikes strongly
+            val normArtist = track.artist.trim().lowercase()
+            val artistDislikes = if (normArtist.isNotBlank()) signals.dislikedArtistCounts[normArtist] ?: 0 else 0
+            if (artistDislikes >= 3) {
+                continue
+            } else if (artistDislikes > 0) {
+                score -= artistDislikes * 0.45f
             }
 
             // Mood & language light boost

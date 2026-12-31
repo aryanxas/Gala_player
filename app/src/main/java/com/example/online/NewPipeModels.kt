@@ -61,6 +61,7 @@ data class ResolvedAudioStream(
     val isYouTubeIframe: Boolean = false,
     val youtubeVideoId: String = "",
     val separateAudioUrl: String = "",
+    val separateAudioMime: String = "",
     val audioCodec: String = "",
     val audioSampleRateHz: Int = 0,
     val audioChannels: Int = 0,

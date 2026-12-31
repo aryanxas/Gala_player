@@ -28,6 +28,7 @@ import com.example.online.FeedCacheManager
 import com.example.online.NewPipeService
 import com.example.feedback.UiFeedbackManager
 import com.example.playback.AudioEffectsController
+import com.example.playback.GalaMediaCache
 import com.example.playback.PcmVisualizerProcessor
 import com.example.playback.PlaybackControllerClient
 import kotlinx.coroutines.CoroutineScope
@@ -68,6 +69,8 @@ class GalaApplication : Application(), ImageLoaderFactory {
     lateinit var playbackClient: PlaybackControllerClient
         private set
     lateinit var uiFeedback: UiFeedbackManager
+        private set
+    lateinit var mediaCache: GalaMediaCache
         private set
 
     private val _externalPlaybackActions = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -111,6 +114,7 @@ class GalaApplication : Application(), ImageLoaderFactory {
 
     suspend fun clearAllAppCaches() {
         feedCacheManager.clearAll()
+        if (::mediaCache.isInitialized) mediaCache.clearAll()
         runCatching {
             val loader = coil.Coil.imageLoader(this)
             loader.memoryCache?.clear()
@@ -120,10 +124,11 @@ class GalaApplication : Application(), ImageLoaderFactory {
 
     fun totalCacheSizeBytes(): Long {
         val feedBytes = if (::feedCacheManager.isInitialized) feedCacheManager.diskSizeBytes() else 0L
+        val mediaBytes = if (::mediaCache.isInitialized) mediaCache.cacheSizeBytes() else 0L
         val imgBytes = runCatching {
             File(cacheDir, "image_cache").walkTopDown().filter { it.isFile }.sumOf { it.length() }
         }.getOrDefault(0L)
-        return feedBytes + imgBytes
+        return feedBytes + mediaBytes + imgBytes
     }
 
     override fun onCreate() {
@@ -144,6 +149,7 @@ class GalaApplication : Application(), ImageLoaderFactory {
         }
         visualizerProcessor = PcmVisualizerProcessor()
         effectsController = AudioEffectsController()
+        mediaCache = GalaMediaCache(this, initialMaxMb = 500)
         playbackClient = PlaybackControllerClient(this)
         uiFeedback = UiFeedbackManager(this)
         appScope.launch {
@@ -155,6 +161,7 @@ class GalaApplication : Application(), ImageLoaderFactory {
         appScope.launch {
             preferences.preferences.collect { prefs ->
                 uiFeedback.updatePreferences(prefs)
+                mediaCache.updateMaxSizeMb(prefs.offlineMediaCacheMaxMb)
             }
         }
     }

@@ -8,12 +8,14 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -461,11 +463,26 @@ fun FloatingMiniPlayer(
         maxTiltDegrees = 10f
     )
 
+    val swipeUpExpandModifier = Modifier.pointerInput(onExpand) {
+        var dragY = 0f
+        detectVerticalDragGestures(
+            onDragStart = { dragY = 0f },
+            onDragEnd = {
+                if (dragY < -44f) onExpand()
+                dragY = 0f
+            },
+            onVerticalDrag = { _, dragAmount ->
+                dragY += dragAmount
+            }
+        )
+    }
+
     val miniShape = RoundedCornerShape(24.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .then(swipeTiltModifier)
+            .then(swipeUpExpandModifier)
             .graphicsLayer {
                 scaleX = pulseScale
                 scaleY = pulseScale
@@ -518,32 +535,45 @@ fun FloatingMiniPlayer(
                         }
                 )
                 Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = atm.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                androidx.compose.animation.AnimatedContent(
+                    targetState = track,
+                    transitionSpec = {
+                        (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)) +
+                            androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(160)) { it / 4 }) togetherWith
+                            (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
+                                androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(120)) { -it / 4 })
+                    },
+                    contentKey = { it.fingerprint },
+                    modifier = Modifier.weight(1f),
+                    label = "miniTrackInfo"
+                ) { t ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = track.artist,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = atm.textSecondary,
+                            text = t.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = atm.textPrimary,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            overflow = TextOverflow.Ellipsis
                         )
-                        if (track.bpm != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Text(
-                                text = "· ${track.bpm} BPM",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = atm.primary
+                                text = t.artist,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = atm.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
+                            if (t.bpm != null) {
+                                Text(
+                                    text = "· ${t.bpm} BPM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = atm.primary
+                                )
+                            }
                         }
                     }
                 }
@@ -742,6 +772,8 @@ fun OnlineMiniPlayerBar(
     onSkipNext: () -> Unit = {},
     onClose: () -> Unit,
     isResolvingNext: Boolean = false,
+    swipeToChangeEnabled: Boolean = true,
+    onSkipPrevious: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
@@ -750,11 +782,34 @@ fun OnlineMiniPlayerBar(
     val progress = if (resolvedDurationMs > 0L) {
         (positionMs.toFloat() / resolvedDurationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val swipeTiltModifier = rememberSwipeToChangeModifier(
+        enabled = swipeToChangeEnabled && !isResolvingNext,
+        onSwipeNext = onSkipNext,
+        onSwipePrevious = onSkipPrevious,
+        travelDistanceDp = 260.dp,
+        thresholdDp = 64.dp,
+        maxTiltDegrees = 9f
+    )
+    val swipeUpExpandModifier = Modifier.pointerInput(onExpand) {
+        var dragY = 0f
+        detectVerticalDragGestures(
+            onDragStart = { dragY = 0f },
+            onDragEnd = {
+                if (dragY < -44f) onExpand()
+                dragY = 0f
+            },
+            onVerticalDrag = { _, dragAmount ->
+                dragY += dragAmount
+            }
+        )
+    }
 
     val onlineMiniShape = RoundedCornerShape(24.dp)
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .then(swipeTiltModifier)
+            .then(swipeUpExpandModifier)
             .crystalGlassRim(
                 tokens = glassTokens,
                 shape = onlineMiniShape,
@@ -809,21 +864,34 @@ fun OnlineMiniPlayerBar(
                     }
                 }
                 Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stream.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = atm.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${stream.artist} · ${stream.providerLabel}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = atm.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                androidx.compose.animation.AnimatedContent(
+                    targetState = stream,
+                    transitionSpec = {
+                        (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)) +
+                            androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(160)) { it / 4 }) togetherWith
+                            (androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
+                                androidx.compose.animation.slideOutVertically(androidx.compose.animation.core.tween(120)) { -it / 4 })
+                    },
+                    contentKey = { "${it.sourcePageUrl}|${it.title}" },
+                    modifier = Modifier.weight(1f),
+                    label = "onlineMiniInfo"
+                ) { s ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = s.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = atm.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${s.artist} · ${s.providerLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = atm.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onPlayPause,

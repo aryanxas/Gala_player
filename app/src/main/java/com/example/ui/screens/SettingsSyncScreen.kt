@@ -138,6 +138,8 @@ fun SettingsSyncScreen(
     onClearCaches: () -> Unit = {},
     onSelectVideoQuality: (com.example.playback.VideoQualityPreference) -> Unit = {},
     onSelectAudioQuality: (com.example.playback.AudioQualityPreference) -> Unit = {},
+    offlineCacheUsedBytes: Long = 0L,
+    onSelectOfflineCacheMaxMb: (Int) -> Unit = {},
     onBack: (() -> Unit)? = null,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -1107,6 +1109,74 @@ fun SettingsSyncScreen(
                                             color = if (selected) Color(0xFF061117) else atm.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Offline Media Cache size cap + live usage
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val usedMb = offlineCacheUsedBytes / (1024f * 1024f)
+                        val capLabel = if (preferences.offlineMediaCacheMaxMb >= 1024) {
+                            "${preferences.offlineMediaCacheMaxMb / 1024} GB"
+                        } else {
+                            "${preferences.offlineMediaCacheMaxMb} MB"
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Offline Media Cache",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = atm.textPrimary
+                                )
+                                Text(
+                                    String.format(java.util.Locale.US, "%.1f MB used of %s cap", usedMb, capLabel),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = atm.textSecondary
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    feedback?.buttonTap()
+                                    onClearCaches()
+                                },
+                                modifier = Modifier.testTag("offline_cache_clear_button")
+                            ) {
+                                Text("Clear", color = atm.primary)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.example.data.preferences.AppPreferencesRepository.CACHE_SIZE_OPTIONS_MB.forEach { mb ->
+                                val selected = preferences.offlineMediaCacheMaxMb == mb
+                                val label = if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) atm.primary else Color.White.copy(alpha = 0.08f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            feedback?.tabSwitch()
+                                            onSelectOfflineCacheMaxMb(mb)
+                                        }
+                                        .testTag("offline_cache_cap_$mb")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) Color(0xFF061117) else atm.textPrimary,
+                                            maxLines = 1
                                         )
                                     }
                                 }

@@ -109,7 +109,6 @@ internal val GalaBrowserTextMuted = Color(0xFF9EAAB2)
 
 internal val BROWSER_SEARCH_ENGINES = listOf(
     "Google" to "https://www.google.com/search?q=",
-    "DuckDuckGo" to "https://duckduckgo.com/?q=",
     "Brave Search" to "https://search.brave.com/search?q="
 )
 

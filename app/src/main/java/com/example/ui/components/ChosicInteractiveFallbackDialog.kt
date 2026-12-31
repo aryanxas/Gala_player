@@ -281,7 +281,7 @@ fun ChosicInteractiveFallbackDialog(
                                 mediaPlaybackRequiresUserGesture = true
                                 cacheMode = WebSettings.LOAD_DEFAULT
                                 userAgentString =
-                                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
                             }
                             addJavascriptInterface(bridge, ChosicPlaylistGenerator.JS_BRIDGE_NAME)
                             webChromeClient = object : WebChromeClient() {

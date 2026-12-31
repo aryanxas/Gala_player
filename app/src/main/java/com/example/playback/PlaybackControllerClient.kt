@@ -71,11 +71,25 @@ class PlaybackControllerClient(private val context: Context) {
     val activeQualityInfo: StateFlow<ActivePlaybackQualityInfo> = _activeQualityInfo.asStateFlow()
 
     private val retriedStreamUrls = mutableSetOf<String>()
+    private var userPausedOnline: Boolean = false
+    private var autoAdvancedForStreamKey: String = ""
 
     var onOnlineTrackEnded: (() -> Unit)? = null
     var onOnlineStreamAuthExpired: ((ResolvedAudioStream, Long) -> Unit)? = null
     var onExternalPlayPause: ((Boolean) -> Unit)? = null
     var onExternalSeekTo: ((Long) -> Unit)? = null
+
+    private fun currentOnlineStreamKey(): String {
+        val s = _activeOnlineStream.value ?: return ""
+        return "${s.youtubeVideoId}|${s.sourcePageUrl}|${s.streamUrl}"
+    }
+
+    private fun triggerOnlineTrackEndedOnce() {
+        val key = currentOnlineStreamKey()
+        if (key.isBlank() || autoAdvancedForStreamKey == key) return
+        autoAdvancedForStreamKey = key
+        onOnlineTrackEnded?.invoke()
+    }
 
     private fun isOnlineMediaId(mediaId: String?): Boolean =
         mediaId != null && (mediaId.startsWith("online:") || mediaId.startsWith("yt:"))
@@ -103,6 +117,16 @@ class PlaybackControllerClient(private val context: Context) {
             override fun onEvents(player: Player, events: Player.Events) {
                 val timelineChanged = events.contains(Player.EVENT_TIMELINE_CHANGED)
                 syncState(player as MediaController, forceQueueRebuild = timelineChanged)
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (_activeOnlineStream.value != null && _activeOnlineStream.value?.isYouTubeIframe != true) {
+                    if (!playWhenReady) {
+                        userPausedOnline = true
+                    } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                        userPausedOnline = false
+                    }
+                }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -137,7 +161,7 @@ class PlaybackControllerClient(private val context: Context) {
                     bufferingTimeoutJob = null
                 }
                 if (playbackState == Player.STATE_ENDED && isOnline) {
-                    onOnlineTrackEnded?.invoke()
+                    triggerOnlineTrackEndedOnce()
                 }
             }
 
@@ -194,25 +218,34 @@ class PlaybackControllerClient(private val context: Context) {
 
     private fun startBufferingTimeout(allowIdleRecovery: Boolean = false) {
         bufferingTimeoutJob?.cancel()
+        val isVideoStream = _activeOnlineStream.value?.hasVideo == true
+        val timeoutMs = if (isVideoStream) 12_000L else 20_000L
         bufferingTimeoutJob = scope.launch {
-            delay(15_000L)
+            delay(timeoutMs)
             val c = controller ?: return@launch
             if (_activeOnlineStream.value?.isYouTubeIframe == true) return@launch
+            if (userPausedOnline) return@launch
             val stillStuck = c.playbackState == Player.STATE_BUFFERING ||
                 (allowIdleRecovery && _isBuffering.value)
             if (stillStuck) {
-                val streamTitle = _activeOnlineStream.value?.title.orEmpty()
+                val stream = _activeOnlineStream.value
+                val streamTitle = stream?.title.orEmpty()
                 AppDiagnostics.warn(
                     "Player",
-                    "Stream buffering timed out after 15s${if (streamTitle.isNotBlank()) " for '$streamTitle'" else ""}",
+                    "Stream buffering timed out after ${timeoutMs / 1000}s${if (streamTitle.isNotBlank()) " for '$streamTitle'" else ""}",
                     code = "BUFFER_TIMEOUT"
                 )
+                if (stream != null && retriedStreamUrls.add(stream.streamUrl)) {
+                    val savedPosMs = c.currentPosition.coerceAtLeast(0L)
+                    onOnlineStreamAuthExpired?.invoke(stream, savedPosMs)
+                    return@launch
+                }
                 c.stop()
                 _isBuffering.value = false
                 _snapshot.update {
                     it.copy(
                         isPlaying = false,
-                        playbackError = "Stream buffering timed out after 15 seconds. Please try another track."
+                        playbackError = "Stream buffering timed out. Retrying next track or tap play."
                     )
                 }
             }
@@ -273,11 +306,28 @@ class PlaybackControllerClient(private val context: Context) {
         }
     }
 
+    private fun resolveConnectionTypeLabel(): String = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            ?: return@runCatching "Unknown"
+        val net = cm.activeNetwork ?: return@runCatching "Offline"
+        val caps = cm.getNetworkCapabilities(net) ?: return@runCatching "Offline"
+        when {
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+            else -> "Online"
+        }
+    }.getOrDefault("Unknown")
+
     private fun startTicker() {
         tickerJob?.cancel()
         tickerJob = scope.launch {
+            var tickCount = 0
             while (true) {
-                if (_activeOnlineStream.value?.isYouTubeIframe != true) {
+                val online = _activeOnlineStream.value
+                val shouldSampleStats = (tickCount % 8 == 0)
+                if (online?.isYouTubeIframe != true) {
                     controller?.let { c ->
                         if (c.isPlaying) {
                             val posMs = c.currentPosition.coerceAtLeast(0L)
@@ -289,9 +339,78 @@ class PlaybackControllerClient(private val context: Context) {
                                     durationMs = durMs
                                 )
                             }
+                        } else if (online != null && !userPausedOnline && !_isBuffering.value) {
+                            val durMs = c.duration.coerceAtLeast(online.durationSeconds * 1000L)
+                            val posMs = c.currentPosition.coerceAtLeast(_snapshot.value.positionMs)
+                            if (c.playbackState == Player.STATE_ENDED ||
+                                (durMs > 5_000L && posMs >= durMs - 450L)
+                            ) {
+                                triggerOnlineTrackEndedOnce()
+                            }
+                        }
+                        if (shouldSampleStats) {
+                            val bufPos = c.bufferedPosition.coerceAtLeast(0L)
+                            val bufPct = c.bufferedPercentage.coerceIn(0, 100)
+                            val connLabel = resolveConnectionTypeLabel()
+                            val cacheLabel = if (online != null) {
+                                val app = context.applicationContext as? com.example.GalaApplication
+                                if (app == null) {
+                                    "Streaming"
+                                } else if (online.separateAudioUrl.isNotBlank()) {
+                                    val videoCached = app.mediaCache.isUrlCached(online.streamUrl)
+                                    val audioCached = app.mediaCache.isUrlCached(online.separateAudioUrl)
+                                    when {
+                                        videoCached && audioCached -> "Cached offline"
+                                        videoCached || audioCached -> "Partial cache"
+                                        else -> "Streaming"
+                                    }
+                                } else {
+                                    if (app.mediaCache.isUrlCached(online.streamUrl)) "Cached offline" else "Streaming"
+                                }
+                            } else {
+                                "On-device"
+                            }
+                            _activeQualityInfo.update { old ->
+                                if (old.bufferedPercent == bufPct &&
+                                    old.connectionTypeLabel == connLabel &&
+                                    old.cacheStatusLabel == cacheLabel &&
+                                    old.bufferedPositionMs == bufPos
+                                ) {
+                                    old
+                                } else {
+                                    old.copy(
+                                        bufferedPositionMs = bufPos,
+                                        bufferedPercent = bufPct,
+                                        connectionTypeLabel = connLabel,
+                                        cacheStatusLabel = cacheLabel
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (!userPausedOnline && !_isBuffering.value) {
+                        val snap = _snapshot.value
+                        val durMs = snap.durationMs.coerceAtLeast(online.durationSeconds * 1000L)
+                        if (!snap.isPlaying && durMs > 5_000L && snap.positionMs >= durMs - 450L) {
+                            triggerOnlineTrackEndedOnce()
+                        }
+                    }
+                    if (shouldSampleStats) {
+                        val connLabel = resolveConnectionTypeLabel()
+                        _activeQualityInfo.update { old ->
+                            if (old.connectionTypeLabel == connLabel && old.cacheStatusLabel == "YT Music IFrame") {
+                                old
+                            } else {
+                                old.copy(
+                                    connectionTypeLabel = connLabel,
+                                    cacheStatusLabel = "YT Music IFrame"
+                                )
+                            }
                         }
                     }
                 }
+                tickCount++
                 delay(120L) // Crisp ~8Hz tick for smooth synchronized lyrics & scrub bar
             }
         }
@@ -422,6 +541,8 @@ class PlaybackControllerClient(private val context: Context) {
         _activeOnlineStream.value = stream
         _videoSize.value = VideoSize.UNKNOWN
         _isBuffering.value = true
+        userPausedOnline = false
+        autoAdvancedForStreamKey = ""
         _activeQualityInfo.value = ActivePlaybackQualityInfo(
             isLocalFile = false,
             isYouTubeIframe = stream.isYouTubeIframe,
@@ -481,8 +602,11 @@ class PlaybackControllerClient(private val context: Context) {
         val extras = if (stream.separateAudioUrl.isNotBlank()) {
             Bundle().apply {
                 putString(GalaPlaybackService.EXTRA_SEPARATE_AUDIO_URL, stream.separateAudioUrl)
-                if (stream.audioCodec.isNotBlank()) {
-                    putString(GalaPlaybackService.EXTRA_SEPARATE_AUDIO_MIME, stream.audioCodec)
+                val containerMime = stream.separateAudioMime.trim()
+                if (containerMime.startsWith("audio/", ignoreCase = true) ||
+                    containerMime.equals(MimeTypes.APPLICATION_M3U8, ignoreCase = true)
+                ) {
+                    putString(GalaPlaybackService.EXTRA_SEPARATE_AUDIO_MIME, containerMime)
                 }
             }
         } else null
@@ -638,7 +762,7 @@ class PlaybackControllerClient(private val context: Context) {
         if (_activeOnlineStream.value?.isYouTubeIframe != true) return
         _isBuffering.value = isBuffering
         _snapshot.update { old ->
-            val nextIsPlaying = if (isBuffering && !isPlaying) old.isPlaying else isPlaying
+            val nextIsPlaying = isPlaying && !isBuffering
             old.copy(
                 isPlaying = nextIsPlaying,
                 playbackError = if (nextIsPlaying) null else old.playbackError
@@ -661,6 +785,7 @@ class PlaybackControllerClient(private val context: Context) {
     }
 
     fun pausePlayback() {
+        userPausedOnline = true
         if (_activeOnlineStream.value?.isYouTubeIframe == true) {
             _snapshot.update { it.copy(isPlaying = false) }
             onExternalPlayPause?.invoke(false)
@@ -669,21 +794,50 @@ class PlaybackControllerClient(private val context: Context) {
         controller?.pause()
     }
 
+    fun resumeExternalPlayback() {
+        userPausedOnline = false
+        if (_activeOnlineStream.value?.isYouTubeIframe == true) {
+            _isBuffering.value = true
+            _snapshot.update { it.copy(playbackError = null) }
+            onExternalPlayPause?.invoke(true)
+            return
+        }
+        val c = controller ?: return
+        if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) {
+            c.prepare()
+        } else if (c.playbackState == Player.STATE_ENDED) {
+            autoAdvancedForStreamKey = ""
+            c.seekTo(0L)
+        }
+        c.play()
+    }
+
     fun togglePlayPause() {
         if (_activeOnlineStream.value?.isYouTubeIframe == true) {
-            val shouldPlay = !_snapshot.value.isPlaying
-            _snapshot.update { it.copy(isPlaying = shouldPlay, playbackError = null) }
+            val currentlyActive = _snapshot.value.isPlaying || (_isBuffering.value && !userPausedOnline)
+            val shouldPlay = !currentlyActive
+            userPausedOnline = !shouldPlay
+            if (shouldPlay) {
+                _isBuffering.value = true
+                _snapshot.update { it.copy(playbackError = null) }
+            } else {
+                _isBuffering.value = false
+                _snapshot.update { it.copy(isPlaying = false) }
+            }
             onExternalPlayPause?.invoke(shouldPlay)
             return
         }
         val c = controller ?: return
         if (c.isPlaying) {
+            userPausedOnline = true
             c.pause()
         } else {
+            userPausedOnline = false
             _snapshot.update { it.copy(playbackError = null) }
             if (c.playbackState == Player.STATE_IDLE && c.mediaItemCount > 0) {
                 c.prepare()
             } else if (c.playbackState == Player.STATE_ENDED) {
+                autoAdvancedForStreamKey = ""
                 c.seekTo(0L)
             }
             c.play()

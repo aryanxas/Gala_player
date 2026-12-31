@@ -19,6 +19,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -83,11 +84,14 @@ class GalaPlaybackService : MediaLibraryService() {
         const val ACTION_SYNC_EXTERNAL = "com.example.gala.ACTION_SYNC_EXTERNAL"
         const val ACTION_STOP_EXTERNAL = "com.example.gala.ACTION_STOP_EXTERNAL"
         const val ACTION_EXT_TOGGLE_PLAY = "com.example.gala.ACTION_EXT_TOGGLE_PLAY"
+        const val ACTION_EXT_PAUSE = "com.example.gala.ACTION_EXT_PAUSE"
+        const val ACTION_EXT_PLAY = "com.example.gala.ACTION_EXT_PLAY"
         const val ACTION_EXT_NEXT = "com.example.gala.ACTION_EXT_NEXT"
         const val ACTION_EXT_PREV = "com.example.gala.ACTION_EXT_PREV"
         const val EXTRA_EXT_TITLE = "ext_title"
         const val EXTRA_EXT_ARTIST = "ext_artist"
         const val EXTRA_EXT_PLAYING = "ext_playing"
+        const val EXTRA_EXT_ARTWORK_URL = "ext_artwork_url"
         const val EXTRA_SEPARATE_AUDIO_URL = "gala_separate_audio_url"
         const val EXTRA_SEPARATE_AUDIO_MIME = "gala_separate_audio_mime"
         private const val EXTERNAL_NOTIF_CHANNEL_ID = "gala_playback"
@@ -96,10 +100,126 @@ class GalaPlaybackService : MediaLibraryService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaLibrarySession: MediaLibrarySession? = null
+    private var externalMediaSession: MediaSession? = null
+    private var externalSessionPlayer: ExternalYtSessionPlayer? = null
     private lateinit var player: ExoPlayer
     private var externalPlaybackActive: Boolean = false
+    private var extTitle: String = "Playing online"
+    private var extArtist: String = "YT Music"
+    private var extIsPlaying: Boolean = false
+    private var extArtworkBytes: ByteArray? = null
     private var externalWakeLock: PowerManager.WakeLock? = null
     private var externalWifiLock: WifiManager.WifiLock? = null
+    private var lastExtArtworkUrl: String = ""
+    private var lastExtArtworkBitmap: android.graphics.Bitmap? = null
+
+    private inner class ExternalYtSessionPlayer(
+        looper: android.os.Looper
+    ) : SimpleBasePlayer(looper) {
+        fun notifyExternalStateChanged() {
+            invalidateState()
+        }
+
+        override fun getState(): State {
+            val commands = Player.Commands.Builder()
+                .add(Player.COMMAND_PLAY_PAUSE)
+                .add(Player.COMMAND_STOP)
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                .add(Player.COMMAND_GET_METADATA)
+                .add(Player.COMMAND_GET_TIMELINE)
+                .build()
+            val metaBuilder = MediaMetadata.Builder()
+                .setTitle(extTitle)
+                .setArtist(extArtist)
+                .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                .setIsPlayable(true)
+            val artBytes = extArtworkBytes
+            if (artBytes != null && artBytes.isNotEmpty()) {
+                metaBuilder.setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            } else if (lastExtArtworkUrl.isNotBlank()) {
+                metaBuilder.setArtworkUri(Uri.parse(lastExtArtworkUrl))
+            }
+            val itemData = MediaItemData.Builder("ext_yt_current")
+                .setMediaMetadata(metaBuilder.build())
+                .setIsSeekable(false)
+                .setIsDynamic(true)
+                .build()
+            return State.Builder()
+                .setAvailableCommands(commands)
+                .setPlayWhenReady(extIsPlaying, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                .setPlaybackState(if (externalPlaybackActive) Player.STATE_READY else Player.STATE_IDLE)
+                .setPlaylist(listOf(itemData))
+                .setCurrentMediaItemIndex(0)
+                .build()
+        }
+
+        override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+            extIsPlaying = playWhenReady
+            updateExternalLocks(active = playWhenReady)
+            app.emitExternalPlaybackAction(if (playWhenReady) ACTION_EXT_PLAY else ACTION_EXT_PAUSE)
+            refreshExternalNotification()
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleStop(): ListenableFuture<*> {
+            extIsPlaying = false
+            updateExternalLocks(active = false)
+            app.emitExternalPlaybackAction(ACTION_EXT_PAUSE)
+            refreshExternalNotification()
+            return Futures.immediateVoidFuture()
+        }
+
+        override fun handleSeek(
+            mediaItemIndex: Int,
+            positionMs: Long,
+            seekCommand: Int
+        ): ListenableFuture<*> {
+            when (seekCommand) {
+                Player.COMMAND_SEEK_TO_NEXT,
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> app.emitExternalPlaybackAction(ACTION_EXT_NEXT)
+                Player.COMMAND_SEEK_TO_PREVIOUS,
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> app.emitExternalPlaybackAction(ACTION_EXT_PREV)
+            }
+            return Futures.immediateVoidFuture()
+        }
+    }
+
+    private fun ensureExternalMediaSession(): MediaSession {
+        externalMediaSession?.let { return it }
+        val extPlayer = ExternalYtSessionPlayer(mainLooper)
+        externalSessionPlayer = extPlayer
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            10,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return MediaSession.Builder(this, extPlayer)
+            .setId("gala_external_yt")
+            .setSessionActivity(openAppIntent)
+            .build()
+            .also { externalMediaSession = it }
+    }
+
+    private fun releaseExternalMediaSession() {
+        externalMediaSession?.release()
+        externalMediaSession = null
+        externalSessionPlayer = null
+    }
+
+    private fun refreshExternalNotification() {
+        if (!externalPlaybackActive) return
+        externalSessionPlayer?.notifyExternalStateChanged()
+        val cachedArt = if (lastExtArtworkUrl.isNotBlank()) lastExtArtworkBitmap else null
+        val updatedNotif = buildExternalNotification(extTitle, extArtist, extIsPlaying, cachedArt)
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.notify(EXTERNAL_NOTIF_ID, updatedNotif)
+        }
+    }
 
     private val app: GalaApplication get() = application as GalaApplication
 
@@ -129,10 +249,10 @@ class GalaPlaybackService : MediaLibraryService() {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
+                /* minBufferMs = */ 12_000,
                 /* maxBufferMs = */ 45_000,
-                /* bufferForPlaybackMs = */ 200,
-                /* bufferForPlaybackAfterRebufferMs = */ 500
+                /* bufferForPlaybackMs = */ 500,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_200
             )
             .setBackBuffer(
                 /* backBufferDurationMs = */ 10_000,
@@ -144,12 +264,17 @@ class GalaPlaybackService : MediaLibraryService() {
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(NewPipeConfig.DEFAULT_USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(15_000)
-        val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(12_000)
+        val upstreamDataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+        val dataSourceFactory = app.mediaCache.wrapDataSourceFactory(upstreamDataSourceFactory)
         val extractorsFactory = androidx.media3.extractor.DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
+        val retryPolicy = androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(
+            /* minimumLoadableRetryCount = */ 5
+        )
         val baseMediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+            .setLoadErrorHandlingPolicy(retryPolicy)
         // Wraps DefaultMediaSourceFactory so adaptive dual-stream items (independent 720p video
         // + highest-quality audio) play synchronously via MergingMediaSource with zero transcoding
         // while all local music and single-stream items pass straight through unchanged.
@@ -172,7 +297,7 @@ class GalaPlaybackService : MediaLibraryService() {
                 if (sepAudioUrl.isBlank()) {
                     return baseMediaSourceFactory.createMediaSource(mediaItem)
                 }
-                val sepAudioMime = extras?.getString(EXTRA_SEPARATE_AUDIO_MIME)?.takeIf { it.isNotBlank() }
+                val sepAudioMime = extras?.getString(EXTRA_SEPARATE_AUDIO_MIME)?.trim()?.lowercase().orEmpty()
                 val videoItem = mediaItem.buildUpon()
                     .setMediaMetadata(
                         mediaItem.mediaMetadata.buildUpon()
@@ -183,14 +308,28 @@ class GalaPlaybackService : MediaLibraryService() {
                 val audioItemBuilder = MediaItem.Builder()
                     .setMediaId("${mediaItem.mediaId}:audio")
                     .setUri(Uri.parse(sepAudioUrl))
-                if (sepAudioMime != null && !sepAudioMime.contains("webm", ignoreCase = true) && !sepAudioMime.contains("opus", ignoreCase = true)) {
-                    audioItemBuilder.setMimeType(sepAudioMime)
+                // Only pass genuine container MIME types; never raw codec strings like "mp4a.40.2"
+                val validContainerMime = when {
+                    sepAudioMime == "application/x-mpegurl" || sepAudioUrl.contains(".m3u8", ignoreCase = true) ->
+                        androidx.media3.common.MimeTypes.APPLICATION_M3U8
+                    sepAudioMime in setOf(
+                        "audio/mp4",
+                        "audio/mpeg",
+                        "audio/flac",
+                        "audio/ogg",
+                        "audio/wav",
+                        "audio/x-wav"
+                    ) -> sepAudioMime
+                    else -> null
+                }
+                if (validContainerMime != null) {
+                    audioItemBuilder.setMimeType(validContainerMime)
                 }
                 val videoSource = baseMediaSourceFactory.createMediaSource(videoItem)
                 val audioSource = baseMediaSourceFactory.createMediaSource(audioItemBuilder.build())
                 return MergingMediaSource(
                     /* adjustPeriodTimeOffsets = */ true,
-                    /* clipDurations = */ true,
+                    /* clipDurations = */ false,
                     videoSource,
                     audioSource
                 )
@@ -215,12 +354,12 @@ class GalaPlaybackService : MediaLibraryService() {
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val scheme = mediaItem?.localConfiguration?.uri?.scheme?.lowercase()
-                val desiredWakeMode = if (scheme == "http" || scheme == "https") {
-                    C.WAKE_MODE_NETWORK
-                } else {
-                    C.WAKE_MODE_LOCAL
-                }
+                val isHttp = scheme == "http" || scheme == "https"
+                val desiredWakeMode = if (isHttp) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL
                 player.setWakeMode(desiredWakeMode)
+                if (isHttp && player.playWhenReady) {
+                    updateExternalLocks(active = true)
+                }
                 val fp = mediaItem?.mediaId ?: return
                 if (fp.startsWith("online:") || fp.startsWith("yt:")) return
                 serviceScope.launch(Dispatchers.IO) {
@@ -230,11 +369,17 @@ class GalaPlaybackService : MediaLibraryService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme?.lowercase()
+                val isHttp = scheme == "http" || scheme == "https"
                 if (isPlaying) {
+                    if (isHttp) updateExternalLocks(active = true)
                     if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
                         app.effectsController.attachToSession(player.audioSessionId)
                     }
                 } else {
+                    if (!externalPlaybackActive && !isHttp) {
+                        updateExternalLocks(active = false)
+                    }
                     app.visualizerProcessor.decayToSilence()
                 }
             }
@@ -473,10 +618,21 @@ class GalaPlaybackService : MediaLibraryService() {
             ACTION_SYNC_EXTERNAL -> {
                 val title = intent.getStringExtra(EXTRA_EXT_TITLE).orEmpty().ifBlank { "Playing online" }
                 val artist = intent.getStringExtra(EXTRA_EXT_ARTIST).orEmpty().ifBlank { "YT Music" }
+                val artworkUrl = intent.getStringExtra(EXTRA_EXT_ARTWORK_URL).orEmpty().trim()
                 val isPlaying = intent.getBooleanExtra(EXTRA_EXT_PLAYING, true)
                 externalPlaybackActive = true
+                extTitle = title
+                extArtist = artist
+                extIsPlaying = isPlaying
+                if (artworkUrl != lastExtArtworkUrl) {
+                    extArtworkBytes = null
+                    lastExtArtworkBitmap = null
+                }
+                ensureExternalMediaSession()
+                externalSessionPlayer?.notifyExternalStateChanged()
                 updateExternalLocks(active = isPlaying)
-                val notification = buildExternalNotification(title, artist, isPlaying)
+                val cachedArt = if (artworkUrl.isNotBlank() && artworkUrl == lastExtArtworkUrl) lastExtArtworkBitmap else null
+                val notification = buildExternalNotification(title, artist, isPlaying, cachedArt)
                 runCatching {
                     val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -485,10 +641,39 @@ class GalaPlaybackService : MediaLibraryService() {
                     }
                     ServiceCompat.startForeground(this, EXTERNAL_NOTIF_ID, notification, fgType)
                 }
+                if (artworkUrl.isNotBlank() && artworkUrl != lastExtArtworkUrl) {
+                    lastExtArtworkUrl = artworkUrl
+                    serviceScope.launch(Dispatchers.IO) {
+                        val bmp = runCatching {
+                            val req = coil.request.ImageRequest.Builder(this@GalaPlaybackService)
+                                .data(artworkUrl)
+                                .size(512, 512)
+                                .allowHardware(false)
+                                .build()
+                            val res = coil.Coil.imageLoader(this@GalaPlaybackService).execute(req)
+                            (res.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                        }.getOrNull()
+                        if (bmp != null && artworkUrl == lastExtArtworkUrl && externalPlaybackActive) {
+                            val pngBytes = runCatching {
+                                java.io.ByteArrayOutputStream().use { out ->
+                                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
+                                    out.toByteArray()
+                                }
+                            }.getOrNull()
+                            lastExtArtworkBitmap = bmp
+                            extArtworkBytes = pngBytes
+                            serviceScope.launch(Dispatchers.Main.immediate) {
+                                refreshExternalNotification()
+                            }
+                        }
+                    }
+                }
                 return START_STICKY
             }
             ACTION_STOP_EXTERNAL -> {
                 externalPlaybackActive = false
+                extIsPlaying = false
+                releaseExternalMediaSession()
                 updateExternalLocks(active = false)
                 runCatching {
                     if (!::player.isInitialized || !player.isPlaying) {
@@ -499,7 +684,28 @@ class GalaPlaybackService : MediaLibraryService() {
                 }
                 return START_NOT_STICKY
             }
-            ACTION_EXT_TOGGLE_PLAY,
+            ACTION_EXT_TOGGLE_PLAY -> {
+                val nextPlaying = !extIsPlaying
+                extIsPlaying = nextPlaying
+                updateExternalLocks(active = nextPlaying)
+                refreshExternalNotification()
+                app.emitExternalPlaybackAction(if (nextPlaying) ACTION_EXT_PLAY else ACTION_EXT_PAUSE)
+                return START_STICKY
+            }
+            ACTION_EXT_PAUSE -> {
+                extIsPlaying = false
+                updateExternalLocks(active = false)
+                refreshExternalNotification()
+                app.emitExternalPlaybackAction(ACTION_EXT_PAUSE)
+                return START_STICKY
+            }
+            ACTION_EXT_PLAY -> {
+                extIsPlaying = true
+                updateExternalLocks(active = true)
+                refreshExternalNotification()
+                app.emitExternalPlaybackAction(ACTION_EXT_PLAY)
+                return START_STICKY
+            }
             ACTION_EXT_NEXT,
             ACTION_EXT_PREV -> {
                 intent.action?.let { app.emitExternalPlaybackAction(it) }
@@ -543,7 +749,12 @@ class GalaPlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun buildExternalNotification(title: String, artist: String, isPlaying: Boolean): Notification {
+    private fun buildExternalNotification(
+        title: String,
+        artist: String,
+        isPlaying: Boolean,
+        artwork: android.graphics.Bitmap? = null
+    ): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
             10,
@@ -562,20 +773,32 @@ class GalaPlaybackService : MediaLibraryService() {
             android.R.drawable.ic_media_play
         }
         val toggleLabel = if (isPlaying) "Pause" else "Play"
-        return NotificationCompat.Builder(this, EXTERNAL_NOTIF_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, EXTERNAL_NOTIF_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(title)
             .setContentText(artist)
+            .setSubText("Gala Player")
             .setContentIntent(openAppIntent)
             .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setColorized(artwork != null)
             .addAction(android.R.drawable.ic_media_previous, "Previous", actionPending(11, ACTION_EXT_PREV))
             .addAction(toggleIcon, toggleLabel, actionPending(12, ACTION_EXT_TOGGLE_PLAY))
             .addAction(android.R.drawable.ic_media_next, "Next", actionPending(13, ACTION_EXT_NEXT))
-            .build()
+        if (artwork != null) {
+            builder.setLargeIcon(artwork)
+        }
+        val extSession = ensureExternalMediaSession()
+        runCatching {
+            builder.setStyle(
+                androidx.media3.session.MediaStyleNotificationHelper.MediaStyle(extSession)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
+        }
+        return builder.build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -591,6 +814,7 @@ class GalaPlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         externalPlaybackActive = false
+        releaseExternalMediaSession()
         updateExternalLocks(active = false)
         app.effectsController.release()
         app.visualizerProcessor.decayToSilence()

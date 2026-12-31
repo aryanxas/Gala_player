@@ -100,11 +100,16 @@ class YouTubeIframeController {
     var loadedVideoId: String? = null
         private set
 
+    @Volatile
+    var userRequestedPause: Boolean = false
+        internal set
+
     internal fun attach(youTubePlayer: YouTubePlayer) {
         player = youTubePlayer
     }
 
     internal fun detach() {
+        userRequestedPause = true
         runCatching { player?.pause() }
         player = null
         loadedVideoId = null
@@ -113,15 +118,18 @@ class YouTubeIframeController {
     fun loadVideo(videoId: String, startSeconds: Float = 0f) {
         if (!YOUTUBE_VIDEO_ID_REGEX.matches(videoId)) return
         val active = player ?: return
+        userRequestedPause = false
         loadedVideoId = videoId
         active.loadVideo(videoId, startSeconds.coerceAtLeast(0f))
     }
 
     fun play() {
+        userRequestedPause = false
         player?.play()
     }
 
     fun pause() {
+        userRequestedPause = true
         player?.pause()
     }
 
@@ -186,6 +194,8 @@ fun YouTubeIframePlayerView(
     var isPlayerReady by remember { mutableStateOf(false) }
     var hasStartedPlayingForVideo by remember(safeVideoId) { mutableStateOf(false) }
     var isPlayerPaused by remember(safeVideoId) { mutableStateOf(false) }
+    var hasEndedForVideo by remember(safeVideoId) { mutableStateOf(false) }
+    var unexpectedPauseRecoveries by remember(safeVideoId) { mutableStateOf(0) }
     var lastReportedSecond by remember(safeVideoId) { mutableFloatStateOf(-1f) }
     var playerViewRef by remember { mutableStateOf<YouTubePlayerView?>(null) }
     var lastAppliedBackgroundPlayback by remember { mutableStateOf<Boolean?>(null) }
@@ -206,6 +216,23 @@ fun YouTubeIframePlayerView(
     LaunchedEffect(safeVideoId, isPlayerReady) {
         if (isPlayerReady && controller.loadedVideoId != safeVideoId) {
             controller.loadVideo(safeVideoId, currentStartSeconds)
+        }
+    }
+
+    // Stall watchdog: if YouTube IFrame stays unstarted/buffering for too long without user pause,
+    // retry loading once before triggering audio fallback so the player never sits stuck at 0:00.
+    LaunchedEffect(safeVideoId, isPlayerReady, hasStartedPlayingForVideo, isPlayerPaused) {
+        if (!isPlayerReady || hasStartedPlayingForVideo || isPlayerPaused) return@LaunchedEffect
+        kotlinx.coroutines.delay(8_500L)
+        if (!hasStartedPlayingForVideo && !controller.userRequestedPause && !hasEndedForVideo) {
+            AppDiagnostics.warn("YTIframe", "Stalled at start for $safeVideoId — retrying load", code = "YT_STALL_RETRY")
+            controller.loadVideo(safeVideoId, currentStartSeconds)
+            kotlinx.coroutines.delay(8_500L)
+            if (!hasStartedPlayingForVideo && !controller.userRequestedPause && !hasEndedForVideo) {
+                AppDiagnostics.warn("YTIframe", "Stall retry timed out for $safeVideoId — falling back", code = "YT_STALL_FALLBACK")
+                currentOnStateChanged(false, false)
+                currentOnError(PlayerConstants.PlayerError.UNKNOWN)
+            }
         }
     }
 
@@ -281,19 +308,38 @@ fun YouTubeIframePlayerView(
                                 PlayerConstants.PlayerState.PLAYING -> {
                                     hasStartedPlayingForVideo = true
                                     isPlayerPaused = false
+                                    hasEndedForVideo = false
+                                    unexpectedPauseRecoveries = 0
                                     currentOnStateChanged(true, false)
                                 }
                                 PlayerConstants.PlayerState.PAUSED -> {
-                                    isPlayerPaused = true
-                                    currentOnStateChanged(false, false)
+                                    if (!controller.userRequestedPause &&
+                                        hasStartedPlayingForVideo &&
+                                        !hasEndedForVideo &&
+                                        unexpectedPauseRecoveries < 2
+                                    ) {
+                                        unexpectedPauseRecoveries += 1
+                                        postDelayed({
+                                            if (!controller.userRequestedPause && !hasEndedForVideo) {
+                                                runCatching { youTubePlayer.play() }
+                                            }
+                                        }, 250L)
+                                        currentOnStateChanged(false, true)
+                                    } else {
+                                        isPlayerPaused = true
+                                        currentOnStateChanged(false, false)
+                                    }
                                 }
                                 PlayerConstants.PlayerState.BUFFERING -> {
                                     currentOnStateChanged(false, true)
                                 }
                                 PlayerConstants.PlayerState.ENDED -> {
-                                    isPlayerPaused = true
-                                    currentOnStateChanged(false, false)
-                                    currentOnEnded()
+                                    if (!hasEndedForVideo) {
+                                        hasEndedForVideo = true
+                                        isPlayerPaused = true
+                                        currentOnStateChanged(false, false)
+                                        currentOnEnded()
+                                    }
                                 }
                                 PlayerConstants.PlayerState.UNSTARTED,
                                 PlayerConstants.PlayerState.VIDEO_CUED,

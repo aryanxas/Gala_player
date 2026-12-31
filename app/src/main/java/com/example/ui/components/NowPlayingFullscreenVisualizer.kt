@@ -13,6 +13,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -398,16 +399,46 @@ fun LandscapeFullscreenVisualizerOverlay(
                         rotationZ = discRotation
                     }
             ) { targetFp ->
-                TrackArtwork(
-                    albumId = track.albumId,
-                    title = track.title,
-                    isCircle = true,
-                    ringColor = atm.primary.copy(
-                        alpha = (0.48f + visualizerFrame.beatPulse * 0.44f).coerceAtMost(0.96f)
-                    ),
-                    fingerprint = targetFp,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (fsThumb != null) {
+                    coil.compose.SubcomposeAsyncImage(
+                        model = fsThumb,
+                        contentDescription = "Artwork for ${track.title}",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        error = {
+                            TrackArtwork(
+                                albumId = track.albumId,
+                                title = track.title,
+                                isCircle = true,
+                                ringColor = atm.primary.copy(
+                                    alpha = (0.48f + visualizerFrame.beatPulse * 0.44f).coerceAtMost(0.96f)
+                                ),
+                                fingerprint = targetFp,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .border(
+                                1.8.dp,
+                                atm.primary.copy(
+                                    alpha = (0.48f + visualizerFrame.beatPulse * 0.44f).coerceAtMost(0.96f)
+                                ),
+                                CircleShape
+                            )
+                    )
+                } else {
+                    TrackArtwork(
+                        albumId = track.albumId,
+                        title = track.title,
+                        isCircle = true,
+                        ringColor = atm.primary.copy(
+                            alpha = (0.48f + visualizerFrame.beatPulse * 0.44f).coerceAtMost(0.96f)
+                        ),
+                        fingerprint = targetFp,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             // Fluid energy-flowing outline hugging the centered thumbnail rim
