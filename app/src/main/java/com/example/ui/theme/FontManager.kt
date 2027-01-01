@@ -32,6 +32,42 @@ enum class FontScope(val label: String, val shortLabel: String) {
     WHOLE_APP("Whole App (Titles + Lists + Player)", "Whole App")
 }
 
+enum class TextWeightLevel(
+    val label: String,
+    val stepBoost: Int,
+    val previewSampleWeight: FontWeight
+) {
+    REGULAR("Regular", 0, FontWeight.Normal),
+    MEDIUM("Medium", 1, FontWeight.Medium),
+    SEMIBOLD("SemiBold", 2, FontWeight.SemiBold),
+    BOLD("Bold", 3, FontWeight.Bold);
+
+    companion object {
+        fun fromName(raw: String?): TextWeightLevel =
+            entries.firstOrNull { it.name == raw } ?: REGULAR
+    }
+}
+
+/**
+ * Pure-Kotlin helper that raises a base [FontWeight] by [steps] weight notches (100 per notch),
+ * clamped within valid Android font weight bounds so text stays crisp and legible.
+ */
+fun shiftFontWeight(base: FontWeight?, steps: Int): FontWeight {
+    val startWeight = (base ?: FontWeight.Normal).weight
+    val boosted = (startWeight + steps.coerceIn(0, 4) * 100).coerceIn(100, 900)
+    return when {
+        boosted >= 850 -> FontWeight.Black
+        boosted >= 750 -> FontWeight.ExtraBold
+        boosted >= 650 -> FontWeight.Bold
+        boosted >= 550 -> FontWeight.SemiBold
+        boosted >= 450 -> FontWeight.Medium
+        boosted >= 350 -> FontWeight.Normal
+        boosted >= 250 -> FontWeight.Light
+        boosted >= 150 -> FontWeight.ExtraLight
+        else -> FontWeight.Thin
+    }
+}
+
 enum class BuiltInFontPreset(
     val id: String,
     val displayName: String,
@@ -244,35 +280,43 @@ object GalaFontResolver {
  */
 fun buildGalaTypography(
     option: ResolvedFontOption,
-    scope: FontScope
+    scope: FontScope,
+    textWeightLevel: TextWeightLevel = TextWeightLevel.REGULAR
 ): Typography {
+    val boost = textWeightLevel.stepBoost
     if (option.id == BuiltInFontPreset.SYSTEM_DEFAULT.id) {
+        fun TextStyle.sysWeighted(): TextStyle = copy(
+            fontFamily = FontFamily.Default,
+            fontWeight = if (boost > 0) shiftFontWeight(fontWeight, boost) else fontWeight
+        )
         return Typography(
-            displayLarge = GalaTypography.displayLarge.copy(fontFamily = FontFamily.Default),
-            displayMedium = GalaTypography.displayMedium.copy(fontFamily = FontFamily.Default),
-            displaySmall = GalaTypography.displaySmall.copy(fontFamily = FontFamily.Default),
-            headlineLarge = GalaTypography.headlineLarge.copy(fontFamily = FontFamily.Default),
-            headlineMedium = GalaTypography.headlineMedium.copy(fontFamily = FontFamily.Default),
-            headlineSmall = GalaTypography.headlineSmall.copy(fontFamily = FontFamily.Default),
-            titleLarge = GalaTypography.titleLarge.copy(fontFamily = FontFamily.Default),
-            titleMedium = GalaTypography.titleMedium.copy(fontFamily = FontFamily.Default),
-            titleSmall = GalaTypography.titleSmall.copy(fontFamily = FontFamily.Default),
-            bodyLarge = GalaTypography.bodyLarge.copy(fontFamily = FontFamily.Default),
-            bodyMedium = GalaTypography.bodyMedium.copy(fontFamily = FontFamily.Default),
-            bodySmall = GalaTypography.bodySmall.copy(fontFamily = FontFamily.Default),
-            labelLarge = GalaTypography.labelLarge.copy(fontFamily = FontFamily.Default),
-            labelMedium = GalaTypography.labelMedium.copy(fontFamily = FontFamily.Default),
-            labelSmall = GalaTypography.labelSmall.copy(fontFamily = FontFamily.Default)
+            displayLarge = GalaTypography.displayLarge.sysWeighted(),
+            displayMedium = GalaTypography.displayMedium.sysWeighted(),
+            displaySmall = GalaTypography.displaySmall.sysWeighted(),
+            headlineLarge = GalaTypography.headlineLarge.sysWeighted(),
+            headlineMedium = GalaTypography.headlineMedium.sysWeighted(),
+            headlineSmall = GalaTypography.headlineSmall.sysWeighted(),
+            titleLarge = GalaTypography.titleLarge.sysWeighted(),
+            titleMedium = GalaTypography.titleMedium.sysWeighted(),
+            titleSmall = GalaTypography.titleSmall.sysWeighted(),
+            bodyLarge = GalaTypography.bodyLarge.sysWeighted(),
+            bodyMedium = GalaTypography.bodyMedium.sysWeighted(),
+            bodySmall = GalaTypography.bodySmall.sysWeighted(),
+            labelLarge = GalaTypography.labelLarge.sysWeighted(),
+            labelMedium = GalaTypography.labelMedium.sysWeighted(),
+            labelSmall = GalaTypography.labelSmall.sysWeighted()
         )
     }
 
     fun TextStyle.tuned(applyFont: Boolean): TextStyle {
-        if (!applyFont) return this
+        val weighted = if (boost > 0) shiftFontWeight(fontWeight, boost) else fontWeight
+        if (!applyFont) return copy(fontWeight = weighted)
         val scaledSize = (fontSize.value * option.sizeMultiplier).sp
         val scaledLine = (lineHeight.value * option.sizeMultiplier).sp
         val baseLs = if (letterSpacing.isSp) letterSpacing.value else 0f
         return copy(
             fontFamily = option.fontFamily,
+            fontWeight = weighted,
             fontSize = scaledSize,
             lineHeight = scaledLine,
             letterSpacing = (baseLs + option.letterSpacingOffsetSp).sp

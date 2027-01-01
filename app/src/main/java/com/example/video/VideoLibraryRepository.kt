@@ -88,7 +88,10 @@ class VideoPlayerStore(context: Context) {
                 size = SubtitleSize.fromName(prefs.getString(KEY_SUB_SIZE, null)),
                 color = SubtitleColorPreset.fromName(prefs.getString(KEY_SUB_COLOR, null)),
                 background = SubtitleBgMode.fromName(prefs.getString(KEY_SUB_BG, null)),
-                position = SubtitlePosition.fromName(prefs.getString(KEY_SUB_POS, null))
+                position = SubtitlePosition.fromName(prefs.getString(KEY_SUB_POS, null)),
+                positionMode = SubtitlePositionMode.fromName(prefs.getString(KEY_SUB_POS_MODE, null)),
+                customX = prefs.getFloat(KEY_SUB_POS_X, VideoSubtitleStyle.DEFAULT_CUSTOM_X).coerceIn(0f, 1f),
+                customY = prefs.getFloat(KEY_SUB_POS_Y, VideoSubtitleStyle.DEFAULT_CUSTOM_Y).coerceIn(0f, 1f)
             ),
             vaultAutoLockMode = VaultAutoLockMode.fromName(prefs.getString(KEY_VAULT_AUTOLOCK, null))
         )
@@ -126,6 +129,9 @@ class VideoPlayerStore(context: Context) {
             .putString(KEY_SUB_COLOR, s.subtitleStyle.color.name)
             .putString(KEY_SUB_BG, s.subtitleStyle.background.name)
             .putString(KEY_SUB_POS, s.subtitleStyle.position.name)
+            .putString(KEY_SUB_POS_MODE, s.subtitleStyle.positionMode.name)
+            .putFloat(KEY_SUB_POS_X, s.subtitleStyle.customX.coerceIn(0f, 1f))
+            .putFloat(KEY_SUB_POS_Y, s.subtitleStyle.customY.coerceIn(0f, 1f))
             .putString(KEY_VAULT_AUTOLOCK, s.vaultAutoLockMode.name)
             .apply()
     }
@@ -389,6 +395,9 @@ class VideoPlayerStore(context: Context) {
         private const val KEY_SUB_COLOR = "sub_style_color"
         private const val KEY_SUB_BG = "sub_style_bg"
         private const val KEY_SUB_POS = "sub_style_pos"
+        private const val KEY_SUB_POS_MODE = "subtitle_pos_mode"
+        private const val KEY_SUB_POS_X = "subtitle_pos_x"
+        private const val KEY_SUB_POS_Y = "subtitle_pos_y"
         private const val KEY_VAULT_AUTOLOCK = "vault_autolock_mode"
         private const val KEY_VAULT_FAILED_ATTEMPTS = "vault_failed_attempts"
         private const val KEY_VAULT_LOCKOUT_UNTIL = "vault_lockout_until"

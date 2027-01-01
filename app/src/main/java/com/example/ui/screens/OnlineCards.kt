@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -840,6 +842,10 @@ fun OnlineTrackRow(
     isPlaying: Boolean,
     isLiked: Boolean = false,
     showSongPrefix: Boolean = false,
+    isSavedOffline: Boolean = false,
+    isDownloading: Boolean = false,
+    downloadProgress: Float = 0f,
+    onDownloadClick: (() -> Unit)? = null,
     onToggleLike: (() -> Unit)? = null,
     onAddToQueue: () -> Unit,
     onClick: () -> Unit,
@@ -952,6 +958,34 @@ fun OnlineTrackRow(
                         color = glassTokens.textSecondary,
                         maxLines = 1,
                         softWrap = false
+                    )
+                }
+            }
+        }
+        if (onDownloadClick != null) {
+            IconButton(
+                onClick = onDownloadClick,
+                enabled = !isDownloading,
+                modifier = Modifier.testTag("online_track_download_${track.pageUrl.hashCode()}")
+            ) {
+                when {
+                    isDownloading -> CircularProgressIndicator(
+                        progress = { downloadProgress.coerceIn(0.08f, 1f) },
+                        color = atm.primary,
+                        strokeWidth = 2.2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    isSavedOffline -> Icon(
+                        imageVector = Icons.Rounded.DownloadDone,
+                        contentDescription = "Saved offline",
+                        tint = Color(0xFF4ADE80),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "Save to internal memory",
+                        tint = atm.textSecondary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }

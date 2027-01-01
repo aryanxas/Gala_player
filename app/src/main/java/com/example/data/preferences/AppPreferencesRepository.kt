@@ -33,6 +33,8 @@ data class GalaPreferences(
     val uiScalePreset: UiScalePreset = UiScalePreset.COMPACT,
     val selectedFontId: String = "system_default",
     val fontScope: com.example.ui.theme.FontScope = com.example.ui.theme.FontScope.WHOLE_APP,
+    val textWeightLevel: com.example.ui.theme.TextWeightLevel = com.example.ui.theme.TextWeightLevel.REGULAR,
+    val playlistPreloadFullCount: Int = 0,
     val glassConfig: com.example.ui.theme.GlassConfig = com.example.ui.theme.GlassConfig(),
     val atmosphereMode: AtmosphereMode = AtmosphereMode.VELVET,
     val dynamicArtEnabled: Boolean = true,
@@ -110,6 +112,8 @@ class AppPreferencesRepository(private val context: Context) {
         val UI_SCALE_PRESET = stringPreferencesKey("ui_scale_preset")
         val SELECTED_FONT_ID = stringPreferencesKey("selected_font_id")
         val FONT_SCOPE = stringPreferencesKey("font_scope")
+        val TEXT_WEIGHT_LEVEL = stringPreferencesKey("text_weight_level")
+        val PLAYLIST_PRELOAD_FULL_COUNT = intPreferencesKey("playlist_preload_full_count")
         val GLASS_PRESET = stringPreferencesKey("glass_preset")
         val GLASS_SURFACE_ALPHA = floatPreferencesKey("glass_surface_alpha")
         val GLASS_BLUR_DP = floatPreferencesKey("glass_blur_dp")
@@ -207,6 +211,8 @@ class AppPreferencesRepository(private val context: Context) {
             fontScope = prefs[Keys.FONT_SCOPE]?.let { name ->
                 com.example.ui.theme.FontScope.entries.firstOrNull { it.name == name }
             } ?: com.example.ui.theme.FontScope.WHOLE_APP,
+            textWeightLevel = com.example.ui.theme.TextWeightLevel.fromName(prefs[Keys.TEXT_WEIGHT_LEVEL]),
+            playlistPreloadFullCount = (prefs[Keys.PLAYLIST_PRELOAD_FULL_COUNT] ?: 0).coerceIn(0, 10),
             glassConfig = com.example.ui.theme.GlassConfig(
                 preset = prefs[Keys.GLASS_PRESET]?.let { name ->
                     com.example.ui.theme.GlassPreset.entries.firstOrNull { it.name == name }
@@ -351,6 +357,14 @@ class AppPreferencesRepository(private val context: Context) {
         context.galaDataStore.edit { it[Keys.FONT_SCOPE] = scope.name }
     }
 
+    suspend fun setTextWeightLevel(level: com.example.ui.theme.TextWeightLevel) {
+        context.galaDataStore.edit { it[Keys.TEXT_WEIGHT_LEVEL] = level.name }
+    }
+
+    suspend fun setPlaylistPreloadFullCount(count: Int) {
+        context.galaDataStore.edit { it[Keys.PLAYLIST_PRELOAD_FULL_COUNT] = count.coerceIn(0, 10) }
+    }
+
     suspend fun setGlassPreset(preset: com.example.ui.theme.GlassPreset) {
         context.galaDataStore.edit {
             it[Keys.GLASS_PRESET] = preset.name
@@ -469,6 +483,7 @@ class AppPreferencesRepository(private val context: Context) {
             it[Keys.UI_SCALE_PRESET] = UiScalePreset.COMPACT.name
             it[Keys.SELECTED_FONT_ID] = "system_default"
             it[Keys.FONT_SCOPE] = com.example.ui.theme.FontScope.WHOLE_APP.name
+            it[Keys.TEXT_WEIGHT_LEVEL] = com.example.ui.theme.TextWeightLevel.REGULAR.name
             it[Keys.GLASS_PRESET] = com.example.ui.theme.GlassPreset.BALANCED.name
             it[Keys.GLASS_SURFACE_ALPHA] = com.example.ui.theme.DEFAULT_GLASS_TINT_ALPHA
             it[Keys.GLASS_BLUR_DP] = com.example.ui.theme.LOCKED_BOTTOM_BAR_BLUR_DP

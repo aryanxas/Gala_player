@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,12 +26,25 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
+import com.example.browser.BrowserTabSnapshotCache
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -75,9 +91,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -427,8 +445,10 @@ private fun OverflowMenuRow(
 internal fun BrowserTabSwitcherOverlay(
     tabs: List<BrowserTabState>,
     activeTabId: String,
+    snapshotVersion: Int = 0,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
+    onReorderTabs: (fromTabId: String, toTabId: String) -> Unit = { _, _ -> },
     onNewTab: () -> Unit,
     onNewSecretTab: () -> Unit,
     onCloseAllTabs: (secretOnly: Boolean?) -> Unit,
@@ -437,6 +457,17 @@ internal fun BrowserTabSwitcherOverlay(
     var searchQuery by remember { mutableStateOf("") }
     var showSecretFilter by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val edgeThresholdPx = with(density) { 88.dp.toPx() }
+    val maxScrollStepPx = with(density) { 14.dp.toPx() }
+
+    var draggingTabId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var dragPointerPos by remember { mutableStateOf(Offset.Zero) }
+    var gridHeightPx by remember { mutableStateOf(0) }
+    val latestOnReorderTabs by rememberUpdatedState(onReorderTabs)
 
     val normalCount = remember(tabs) { tabs.count { !it.isSecret } }
     val filteredTabs = remember(tabs, searchQuery, showSecretFilter) {
@@ -445,6 +476,30 @@ internal fun BrowserTabSwitcherOverlay(
         if (q.isEmpty()) scoped
         else scoped.filter {
             it.title.contains(q, ignoreCase = true) || it.url.contains(q, ignoreCase = true)
+        }
+    }
+    val canReorder = searchQuery.isBlank()
+
+    // Edge auto-scroll while dragging near top or bottom of tab grid
+    LaunchedEffect(draggingTabId, gridHeightPx) {
+        if (draggingTabId == null || gridHeightPx <= 0) return@LaunchedEffect
+        while (draggingTabId != null) {
+            val y = dragPointerPos.y
+            val delta = when {
+                y < edgeThresholdPx -> {
+                    val ratio = ((edgeThresholdPx - y) / edgeThresholdPx).coerceIn(0.15f, 1f)
+                    -maxScrollStepPx * ratio
+                }
+                y > gridHeightPx - edgeThresholdPx -> {
+                    val ratio = ((y - (gridHeightPx - edgeThresholdPx)) / edgeThresholdPx).coerceIn(0.15f, 1f)
+                    maxScrollStepPx * ratio
+                }
+                else -> 0f
+            }
+            if (delta != 0f) {
+                gridState.scrollBy(delta)
+            }
+            delay(16L)
         }
     }
 
@@ -656,27 +711,88 @@ internal fun BrowserTabSwitcherOverlay(
                 }
             } else {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(2),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .onSizeChanged { gridHeightPx = it.height }
+                        .pointerInput(canReorder, showSecretFilter) {
+                            if (!canReorder) return@pointerInput
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        startOffset.x.toInt() in info.offset.x..(info.offset.x + info.size.width) &&
+                                            startOffset.y.toInt() in info.offset.y..(info.offset.y + info.size.height)
+                                    }
+                                    val hitKey = hit?.key as? String ?: return@detectDragGesturesAfterLongPress
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    draggingTabId = hitKey
+                                    dragOffset = Offset.Zero
+                                    dragPointerPos = startOffset
+                                },
+                                onDragEnd = {
+                                    draggingTabId = null
+                                    dragOffset = Offset.Zero
+                                },
+                                onDragCancel = {
+                                    draggingTabId = null
+                                    dragOffset = Offset.Zero
+                                },
+                                onDrag = { change, amount ->
+                                    val activeId = draggingTabId ?: return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    dragOffset += amount
+                                    dragPointerPos = change.position
+                                    val overItem = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        change.position.x.toInt() in info.offset.x..(info.offset.x + info.size.width) &&
+                                            change.position.y.toInt() in info.offset.y..(info.offset.y + info.size.height)
+                                    }
+                                    val targetId = overItem?.key as? String
+                                    if (targetId != null && targetId != activeId) {
+                                        latestOnReorderTabs(activeId, targetId)
+                                        dragOffset = Offset.Zero
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            )
+                        }
                 ) {
                     items(filteredTabs, key = { it.id }) { tab ->
                         val isActive = tab.id == activeTabId
+                        val isDragging = tab.id == draggingTabId
                         val accent = if (tab.isSecret) GalaBrowserSecretPurple else GalaBrowserCyan
+                        val snapshotBitmap = remember(tab.id, tab.url, snapshotVersion) {
+                            if (tab.url.isNotBlank()) BrowserTabSnapshotCache.get(tab.id) else null
+                        }
+                        val dragModifier = if (isDragging) {
+                            Modifier
+                                .zIndex(10f)
+                                .graphicsLayer {
+                                    translationX = dragOffset.x
+                                    translationY = dragOffset.y
+                                    scaleX = 1.05f
+                                    scaleY = 1.05f
+                                    shadowElevation = 18.dp.toPx()
+                                }
+                        } else {
+                            Modifier.animateItem()
+                        }
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = Color(0xFF132D38),
                             border = BorderStroke(
-                                width = if (isActive) 1.5.dp else 0.9.dp,
-                                color = if (isActive) accent else GalaBrowserBorder
+                                width = if (isDragging) 2.dp else if (isActive) 1.5.dp else 0.9.dp,
+                                color = if (isDragging || isActive) accent else GalaBrowserBorder
                             ),
                             modifier = Modifier
+                                .then(dragModifier)
                                 .fillMaxWidth()
                                 .height(228.dp)
                                 .clip(RoundedCornerShape(18.dp))
-                                .clickable {
+                                .clickable(enabled = draggingTabId == null) {
                                     onSelectTab(tab.id)
                                     onDismiss()
                                 }
@@ -705,7 +821,7 @@ internal fun BrowserTabSwitcherOverlay(
                                     )
                                     IconButton(
                                         onClick = { onCloseTab(tab.id) },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
@@ -721,42 +837,71 @@ internal fun BrowserTabSwitcherOverlay(
                                         .padding(start = 5.dp, end = 5.dp, bottom = 5.dp)
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(Color.Black)
-                                        .padding(horizontal = 14.dp, vertical = 18.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.align(Alignment.CenterStart),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        if (tab.url.isNotBlank()) {
+                                    if (snapshotBitmap != null && tab.url.isNotBlank()) {
+                                        Image(
+                                            bitmap = snapshotBitmap.asImageBitmap(),
+                                            contentDescription = tab.title.ifBlank { extractHost(tab.url) },
+                                            contentScale = ContentScale.Crop,
+                                            alignment = Alignment.TopCenter,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        // Subtle bottom domain pill on loaded snapshot cards
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(8.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color.Black.copy(alpha = 0.68f))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
                                             Text(
                                                 text = extractHost(tab.url),
-                                                style = MaterialTheme.typography.labelMedium,
+                                                style = MaterialTheme.typography.labelSmall,
                                                 color = accent,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Box(
+                                    } else {
+                                        // Generic placeholder card strictly for unloaded New Tabs (or tabs awaiting first paint)
+                                        Column(
                                             modifier = Modifier
-                                                .fillMaxWidth(0.92f)
-                                                .height(10.dp)
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(Color(0xFF1A2E38))
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(0.92f)
-                                                .height(10.dp)
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(Color(0xFF1A2E38))
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(0.56f)
-                                                .height(10.dp)
-                                                .clip(RoundedCornerShape(5.dp))
-                                                .background(Color(0xFF1A2E38))
-                                        )
+                                                .align(Alignment.CenterStart)
+                                                .padding(horizontal = 14.dp, vertical = 18.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            if (tab.url.isNotBlank()) {
+                                                Text(
+                                                    text = extractHost(tab.url),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = accent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.92f)
+                                                    .height(10.dp)
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(Color(0xFF1A2E38))
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.92f)
+                                                    .height(10.dp)
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(Color(0xFF1A2E38))
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.56f)
+                                                    .height(10.dp)
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(Color(0xFF1A2E38))
+                                            )
+                                        }
                                     }
                                 }
                             }

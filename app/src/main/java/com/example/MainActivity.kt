@@ -18,6 +18,7 @@ import com.example.ui.viewmodel.GalaViewModel
 class MainActivity : ComponentActivity() {
     private val viewModel: GalaViewModel by viewModels()
     private val incomingAudioUri = mutableStateOf<Uri?>(null)
+    private val incomingSharedUrl = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -30,7 +31,9 @@ class MainActivity : ComponentActivity() {
             GalaApp(
                 viewModel = viewModel,
                 incomingAudioUri = incomingAudioUri.value,
-                onConsumeIncomingUri = { incomingAudioUri.value = null }
+                onConsumeIncomingUri = { incomingAudioUri.value = null },
+                incomingSharedUrl = incomingSharedUrl.value,
+                onConsumeIncomingSharedUrl = { incomingSharedUrl.value = null }
             )
         }
         (findViewById<ViewGroup>(android.R.id.content))?.let {
@@ -54,14 +57,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIntent(intent)
     }
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
-        if (intent.action == Intent.ACTION_VIEW) {
-            incomingAudioUri.value = intent.data
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                incomingAudioUri.value = intent.data
+            }
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") == true || intent.hasExtra(Intent.EXTRA_TEXT)) {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                        ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+                        ?: intent.clipData?.getItemAt(0)?.coerceToText(this)?.toString()
+                    val url = com.example.share.ShareMediaLinkParser.extractFirstUrl(sharedText)
+                    if (!url.isNullOrBlank()) {
+                        incomingSharedUrl.value = url
+                    }
+                }
+            }
         }
     }
 }

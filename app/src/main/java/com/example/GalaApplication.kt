@@ -26,6 +26,7 @@ import com.example.data.scanner.MediaStoreScanner
 import com.example.diagnostics.PerformanceTracker
 import com.example.online.FeedCacheManager
 import com.example.online.NewPipeService
+import com.example.online.SavedSongsStore
 import com.example.feedback.UiFeedbackManager
 import com.example.playback.AudioEffectsController
 import com.example.playback.GalaMediaCache
@@ -71,6 +72,8 @@ class GalaApplication : Application(), ImageLoaderFactory {
     lateinit var uiFeedback: UiFeedbackManager
         private set
     lateinit var mediaCache: GalaMediaCache
+        private set
+    lateinit var savedSongsStore: SavedSongsStore
         private set
 
     private val _externalPlaybackActions = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -151,6 +154,7 @@ class GalaApplication : Application(), ImageLoaderFactory {
         visualizerProcessor = PcmVisualizerProcessor()
         effectsController = AudioEffectsController()
         mediaCache = GalaMediaCache(this, initialMaxMb = 500)
+        savedSongsStore = SavedSongsStore(this)
         playbackClient = PlaybackControllerClient(this)
         uiFeedback = UiFeedbackManager(this)
         appScope.launch {

@@ -44,6 +44,10 @@ object NewPipeService {
         .readTimeout(6, TimeUnit.SECONDS)
         .build()
 
+    // Maps YT Music Art Track / song video IDs to their resolved official YouTube Music Video IDs
+    // (or to themselves when no distinct official MV was found) so Audio <-> Video toggles are instant.
+    private val officialVideoIdCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private val VARIANT_NOISE_REGEX = Regex(
         """\b(ultra|super|mega|hyper|extra|slowed|slow|sped|speed|up|fast|reverb|reverbed|8d|16d|bass|boosted|boost|remix|rmx|edit|vip|flip|bootleg|extended|ext|loop|looped|instrumental|karaoke|acapella|nightcore|daycore|live|acoustic|cover|demo|version|ver|mix|mashup|radio|official|audio|video|music|lyrics|lyric|visualizer|hd|4k|hq|feat|ft|prod|tekk|pt|part|vol)\b"""
     )
@@ -1997,15 +2001,311 @@ object NewPipeService {
         return if (YT_RAW_ID_REGEX.matches(fromUrl)) fromUrl else ""
     }
 
+    private data class DirectVideoExtraction(
+        val stream: ResolvedAudioStream,
+        val likelyStaticArtTrack: Boolean
+    )
+
+    private suspend fun resolveOfficialYouTubeVideoId(
+        title: String,
+        artist: String,
+        expectedDurationSec: Long,
+        currentVideoId: String,
+        bypassCache: Boolean = false
+    ): String {
+        if (currentVideoId.isBlank() || title.isBlank()) return currentVideoId
+        if (!bypassCache) {
+            officialVideoIdCache[currentVideoId]?.let { return it }
+        }
+        val cleanQuery = ChosicSeedCleaner.buildSeedQuery(title, artist)
+        if (cleanQuery.isBlank()) return currentVideoId
+
+        val candidates = ArrayList<OnlineTrack>()
+        var hadSuccessfulSearch = false
+
+        try {
+            withContext(Dispatchers.IO) {
+                withTimeout(8_000L) {
+                    // 1) InnerTube WEB_REMIX search filtered strictly to Videos
+                    runCatching {
+                        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+                        val clientContext = JSONObject().put(
+                            "client",
+                            JSONObject()
+                                .put("clientName", "WEB_REMIX")
+                                .put("clientVersion", "1.20250101.01.00")
+                                .put("hl", "en")
+                                .put("gl", "US")
+                        )
+                        val payload = JSONObject()
+                            .put("context", clientContext)
+                            .put("query", cleanQuery)
+                            .put("params", "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D")
+                        val req = Request.Builder()
+                            .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+                            .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
+                            .header("Origin", "https://music.youtube.com")
+                            .header("Referer", "https://music.youtube.com/")
+                            .header("Accept-Language", NewPipeConfig.DEFAULT_ACCEPT_LANGUAGE)
+                            .post(payload.toString().toRequestBody(jsonMedia))
+                            .build()
+                        val body = probeClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use ""
+                            resp.body?.string().orEmpty()
+                        }
+                        if (body.isNotBlank()) {
+                            hadSuccessfulSearch = true
+                            collectYtMusicListItems(JSONObject(body), candidates, maxItems = 12)
+                        }
+                    }.onFailure {
+                        Log.w(TAG, "YT Music Videos search failed for '$cleanQuery': ${it.message}")
+                    }
+
+                    // 2) Standard YouTube search for "<title> <artist> official video"
+                    runCatching {
+                        ensureInitialized()
+                        val extractor = ServiceList.YouTube.getSearchExtractor("$cleanQuery official video")
+                        extractor.fetchPage()
+                        hadSuccessfulSearch = true
+                        extractor.initialPage.items
+                            .filterIsInstance<StreamInfoItem>()
+                            .take(12)
+                            .forEach { item ->
+                                val url = item.url ?: return@forEach
+                                val vidId = extractYouTubeVideoId(url)
+                                if (!YT_RAW_ID_REGEX.matches(vidId)) return@forEach
+                                val itemTitle = item.name.orEmpty().trim()
+                                val itemArtist = item.uploaderName.orEmpty().trim()
+                                if (itemTitle.isBlank()) return@forEach
+                                candidates.add(
+                                    OnlineTrack(
+                                        title = itemTitle,
+                                        artist = itemArtist.ifBlank { "YouTube" },
+                                        pageUrl = "https://www.youtube.com/watch?v=$vidId",
+                                        durationSeconds = item.duration.coerceAtLeast(0L),
+                                        thumbnailUrl = item.thumbnails.lastOrNull()?.url.orEmpty(),
+                                        service = OnlineService.YOUTUBE_MUSIC,
+                                        viewCount = item.viewCount.coerceAtLeast(0L),
+                                        resolvedVideoId = vidId
+                                    )
+                                )
+                            }
+                    }.onFailure {
+                        Log.w(TAG, "YouTube official video search failed for '$cleanQuery': ${it.message}")
+                    }
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "Official video lookup timed out or failed for '$cleanQuery': ${t.message}")
+        }
+
+        if (candidates.isEmpty()) {
+            // Avoid poisoning the cache when both searches failed due to a transient error/timeout.
+            if (hadSuccessfulSearch) {
+                officialVideoIdCache[currentVideoId] = currentVideoId
+            }
+            return currentVideoId
+        }
+
+        var bestCandidate: OnlineTrack? = null
+        var bestVideoId = ""
+        var bestScore = Int.MIN_VALUE
+        for (cand in candidates) {
+            val candId = resolveYouTubeVideoIdFromTrack(cand)
+            if (!YT_RAW_ID_REGEX.matches(candId)) continue
+            val score = YouTubeOfficialVideoMatcher.scoreOfficialVideoCandidate(
+                targetTitle = title,
+                targetArtist = artist,
+                candidate = cand,
+                expectedDurationSec = expectedDurationSec,
+                excludeVideoId = currentVideoId
+            )
+            if (score > bestScore) {
+                bestScore = score
+                bestCandidate = cand
+                bestVideoId = candId
+            }
+        }
+
+        val accepted = bestCandidate != null &&
+            bestVideoId.isNotBlank() &&
+            YouTubeOfficialVideoMatcher.isAcceptableOfficialVideoMatch(
+                score = bestScore,
+                targetTitle = title,
+                candidateTitle = bestCandidate.title,
+                candidateArtist = bestCandidate.artist
+            )
+
+        val resolved = if (accepted) {
+            Log.i(TAG, "Official MV resolved for '$title' ($currentVideoId -> $bestVideoId, score=$bestScore): ${bestCandidate?.title}")
+            bestVideoId
+        } else {
+            currentVideoId
+        }
+        if (hadSuccessfulSearch) {
+            officialVideoIdCache[currentVideoId] = resolved
+        }
+        return resolved
+    }
+
+    private suspend fun extractDirectYouTubeVideoStream(
+        videoId: String,
+        effectiveTitle: String,
+        effectiveArtist: String,
+        effectiveDuration: Long,
+        effectiveThumb: String,
+        effectiveSourcePageUrl: String,
+        effectiveViewCount: Long,
+        effectiveGenre: String,
+        wasBridgedFromNonYt: Boolean,
+        videoQuality: com.example.playback.VideoQualityPreference,
+        audioQuality: com.example.playback.AudioQualityPreference
+    ): DirectVideoExtraction? {
+        return try {
+            withContext(Dispatchers.IO) {
+                ensureInitialized()
+                val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                extractor.fetchPage()
+                val uploader = extractor.uploaderName.orEmpty()
+                val descriptionText = runCatching { extractor.description?.content.orEmpty() }.getOrDefault("")
+                val extractorTitle = extractor.name.orEmpty()
+
+                // 1) Preferred: independent adaptive video (up to user cap, default 720p HD)
+                //    + highest-quality compatible audio (default Highest Available), merged via Media3.
+                val videoOnlyCandidates = extractor.videoOnlyStreams
+                    .filter { !it.content.isNullOrBlank() }
+                    .map { it.toQualityCandidate() }
+                val audioCandidates = extractor.audioStreams
+                    .filter { !it.content.isNullOrBlank() }
+                    .map { it.toQualityCandidate() }
+
+                val bestVideoOnly = com.example.playback.StreamQualitySelectionPolicy.selectBestVideo(
+                    candidates = videoOnlyCandidates,
+                    preference = videoQuality,
+                    isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+                )
+                val bestAudioOnly = com.example.playback.StreamQualitySelectionPolicy.selectBestAudio(
+                    candidates = audioCandidates,
+                    preference = audioQuality,
+                    isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+                )
+
+                if (bestVideoOnly != null && bestAudioOnly != null) {
+                    val vMime = bestVideoOnly.mimeType.ifBlank { "video/mp4" }
+                    val aMime = bestAudioOnly.mimeType.ifBlank { "audio/webm" }
+                    val aLabel = com.example.playback.StreamQualitySelectionPolicy.friendlyCodecName(aMime, bestAudioOnly.codec)
+                        .ifBlank { bestAudioOnly.formatName.uppercase() }
+                    val vLabel = if (bestVideoOnly.height > 0) "${bestVideoOnly.height}p" else bestVideoOnly.formatName.uppercase()
+                    val isStaticArt = YouTubeOfficialVideoMatcher.isLikelyStaticArtTrack(
+                        uploaderName = uploader,
+                        description = descriptionText,
+                        title = extractorTitle,
+                        bestVideoBitrateBps = bestVideoOnly.bitrateBps,
+                        bestVideoHeight = bestVideoOnly.height
+                    )
+                    DirectVideoExtraction(
+                        stream = ResolvedAudioStream(
+                            title = effectiveTitle.ifBlank { extractorTitle },
+                            artist = effectiveArtist.ifBlank { uploader },
+                            durationSeconds = if (extractor.length > 0L) extractor.length else effectiveDuration,
+                            thumbnailUrl = effectiveThumb.ifBlank { extractor.thumbnails.lastOrNull()?.url.orEmpty() },
+                            streamUrl = bestVideoOnly.url,
+                            separateAudioUrl = bestAudioOnly.url,
+                            separateAudioMime = aMime,
+                            bitrateKbps = bestAudioOnly.effectiveBitrateKbps,
+                            formatName = listOf(vLabel, aLabel).filter { it.isNotBlank() }.joinToString(" + "),
+                            mimeType = vMime,
+                            providerLabel = "YouTube",
+                            isFallback = wasBridgedFromNonYt,
+                            sourcePageUrl = effectiveSourcePageUrl,
+                            viewCount = effectiveViewCount,
+                            genre = effectiveGenre,
+                            hasVideo = true,
+                            isYouTubeIframe = false,
+                            youtubeVideoId = videoId,
+                            audioCodec = bestAudioOnly.codec.ifBlank { aMime },
+                            audioSampleRateHz = bestAudioOnly.sampleRateHz,
+                            audioChannels = bestAudioOnly.channelCount,
+                            audioIsLossless = bestAudioOnly.isLossless,
+                            videoWidth = bestVideoOnly.width,
+                            videoHeight = bestVideoOnly.height,
+                            videoCodec = bestVideoOnly.codec.ifBlank { vMime },
+                            videoFps = bestVideoOnly.fps,
+                            deliveryModeLabel = "YT Video + Max Audio",
+                            videoQualitySelected = videoQuality,
+                            audioQualitySelected = audioQuality
+                        ),
+                        likelyStaticArtTrack = isStaticArt
+                    )
+                } else {
+                    // 2) Fallback: best compatible muxed YouTube video stream up to user cap
+                    val muxedCandidates = extractor.videoStreams
+                        .filter { !it.isVideoOnly && !it.content.isNullOrBlank() }
+                        .map { it.toQualityCandidate() }
+                    val bestMuxed = com.example.playback.StreamQualitySelectionPolicy.selectBestVideo(
+                        candidates = muxedCandidates,
+                        preference = videoQuality,
+                        isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+                    )
+                    bestMuxed?.let { stream ->
+                        val mime = stream.mimeType.ifBlank { "video/mp4" }
+                        val isStaticArt = YouTubeOfficialVideoMatcher.isLikelyStaticArtTrack(
+                            uploaderName = uploader,
+                            description = descriptionText,
+                            title = extractorTitle,
+                            bestVideoBitrateBps = stream.bitrateBps,
+                            bestVideoHeight = stream.height
+                        )
+                        DirectVideoExtraction(
+                            stream = ResolvedAudioStream(
+                                title = effectiveTitle.ifBlank { extractorTitle },
+                                artist = effectiveArtist.ifBlank { uploader },
+                                durationSeconds = if (extractor.length > 0L) extractor.length else effectiveDuration,
+                                thumbnailUrl = effectiveThumb.ifBlank { extractor.thumbnails.lastOrNull()?.url.orEmpty() },
+                                streamUrl = stream.url,
+                                bitrateKbps = 0, // Muxed container audio bitrate is read live from ExoPlayer once decoded
+                                formatName = stream.formatName.uppercase().ifBlank { "MP4" },
+                                mimeType = mime,
+                                providerLabel = "YouTube",
+                                isFallback = wasBridgedFromNonYt,
+                                sourcePageUrl = effectiveSourcePageUrl,
+                                viewCount = effectiveViewCount,
+                                genre = effectiveGenre,
+                                hasVideo = true,
+                                isYouTubeIframe = false,
+                                youtubeVideoId = videoId,
+                                videoWidth = stream.width,
+                                videoHeight = stream.height,
+                                videoCodec = stream.codec.ifBlank { mime },
+                                videoFps = stream.fps,
+                                deliveryModeLabel = "YT Muxed Video",
+                                videoQualitySelected = videoQuality,
+                                audioQualitySelected = audioQuality
+                            ),
+                            likelyStaticArtTrack = isStaticArt
+                        )
+                    }
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /**
      * Resolves a track honoring independent [videoQuality] (default 720p HD cap, max 1280×720)
      * and [audioQuality] (default Highest Available):
      * - Audio mode (`forceAudioFallback = true`): selects the best compatible audio-only stream
      *   via [com.example.playback.StreamQualitySelectionPolicy].
-     * - Video mode (`forceAudioFallback = false`): prefers **separate adaptive streams**
+     * - Video mode (`forceAudioFallback = false`): resolves the matching Official YouTube Music
+     *   Video (avoiding static YT Music Art Tracks) and prefers **separate adaptive streams**
      *   (`videoOnlyStreams` + highest-quality `audioStreams`) merged synchronously by Media3
      *   `MergingMediaSource` so video stays at 720p while audio stays at maximum compatible quality.
-     *   Falls back to best compatible muxed video stream up to cap, then YouTube IFrame Player.
+     *   Falls back to best compatible muxed video stream up to cap, then YouTube Music audio.
      */
     suspend fun resolveWithSoundCloudFallback(
         track: OnlineTrack,
@@ -2052,120 +2352,95 @@ object NewPipeService {
         val effectiveViewCount = if (track.viewCount > 0L) track.viewCount else matchedTrack?.viewCount ?: 0L
         val effectiveGenre = track.genre.ifBlank { matchedTrack?.genre.orEmpty() }
 
-        // Video mode (only when explicitly requested): extract video from YouTube first.
+        // Video mode (only when explicitly requested): resolve the matching Official YouTube Music Video
+        // so YT Music "Songs" Art Tracks don't play back as a static album-cover frame.
         // If no playable video is found, fall through cleanly to YT Music audio mode below.
         var noVideoFoundFallback = false
         if (!forceAudioFallback) {
-            val directVideo = try {
-                withContext(Dispatchers.IO) {
-                    ensureInitialized()
-                    val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
-                    extractor.fetchPage()
+            val targetVideoId = if (
+                effectiveTitle.isNotBlank() &&
+                !YouTubeOfficialVideoMatcher.looksAlreadyOfficialVideo(effectiveTitle, effectiveArtist)
+            ) {
+                resolveOfficialYouTubeVideoId(
+                    title = effectiveTitle,
+                    artist = effectiveArtist,
+                    expectedDurationSec = effectiveDuration,
+                    currentVideoId = videoId
+                )
+            } else {
+                videoId
+            }
 
-                    // 1) Preferred: independent adaptive video (up to user cap, default 720p HD)
-                    //    + highest-quality compatible audio (default Highest Available), merged via Media3.
-                    val videoOnlyCandidates = extractor.videoOnlyStreams
-                        .filter { !it.content.isNullOrBlank() }
-                        .map { it.toQualityCandidate() }
-                    val audioCandidates = extractor.audioStreams
-                        .filter { !it.content.isNullOrBlank() }
-                        .map { it.toQualityCandidate() }
+            val firstExtraction = extractDirectYouTubeVideoStream(
+                videoId = targetVideoId,
+                effectiveTitle = effectiveTitle,
+                effectiveArtist = effectiveArtist,
+                effectiveDuration = effectiveDuration,
+                effectiveThumb = effectiveThumb,
+                effectiveSourcePageUrl = effectiveSourcePageUrl,
+                effectiveViewCount = effectiveViewCount,
+                effectiveGenre = effectiveGenre,
+                wasBridgedFromNonYt = wasBridgedFromNonYt,
+                videoQuality = videoQuality,
+                audioQuality = audioQuality
+            )
 
-                    val bestVideoOnly = com.example.playback.StreamQualitySelectionPolicy.selectBestVideo(
-                        candidates = videoOnlyCandidates,
-                        preference = videoQuality,
-                        isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+            // Secondary safety net: if we extracted the original ID and it turned out to be a static
+            // Art Track / `- Topic` upload / low-bitrate still frame, force one fresh MV lookup.
+            if (firstExtraction != null &&
+                targetVideoId == videoId &&
+                firstExtraction.likelyStaticArtTrack &&
+                effectiveTitle.isNotBlank()
+            ) {
+                val retryVideoId = resolveOfficialYouTubeVideoId(
+                    title = effectiveTitle,
+                    artist = effectiveArtist,
+                    expectedDurationSec = effectiveDuration,
+                    currentVideoId = videoId,
+                    bypassCache = true
+                )
+                if (retryVideoId != videoId) {
+                    val retryExtraction = extractDirectYouTubeVideoStream(
+                        videoId = retryVideoId,
+                        effectiveTitle = effectiveTitle,
+                        effectiveArtist = effectiveArtist,
+                        effectiveDuration = effectiveDuration,
+                        effectiveThumb = effectiveThumb,
+                        effectiveSourcePageUrl = effectiveSourcePageUrl,
+                        effectiveViewCount = effectiveViewCount,
+                        effectiveGenre = effectiveGenre,
+                        wasBridgedFromNonYt = wasBridgedFromNonYt,
+                        videoQuality = videoQuality,
+                        audioQuality = audioQuality
                     )
-                    val bestAudioOnly = com.example.playback.StreamQualitySelectionPolicy.selectBestAudio(
-                        candidates = audioCandidates,
-                        preference = audioQuality,
-                        isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
-                    )
-
-                    if (bestVideoOnly != null && bestAudioOnly != null) {
-                        val vMime = bestVideoOnly.mimeType.ifBlank { "video/mp4" }
-                        val aMime = bestAudioOnly.mimeType.ifBlank { "audio/webm" }
-                        val aLabel = com.example.playback.StreamQualitySelectionPolicy.friendlyCodecName(aMime, bestAudioOnly.codec)
-                            .ifBlank { bestAudioOnly.formatName.uppercase() }
-                        val vLabel = if (bestVideoOnly.height > 0) "${bestVideoOnly.height}p" else bestVideoOnly.formatName.uppercase()
-                        ResolvedAudioStream(
-                            title = effectiveTitle.ifBlank { extractor.name.orEmpty() },
-                            artist = effectiveArtist.ifBlank { extractor.uploaderName.orEmpty() },
-                            durationSeconds = if (extractor.length > 0L) extractor.length else effectiveDuration,
-                            thumbnailUrl = effectiveThumb.ifBlank { extractor.thumbnails.lastOrNull()?.url.orEmpty() },
-                            streamUrl = bestVideoOnly.url,
-                            separateAudioUrl = bestAudioOnly.url,
-                            separateAudioMime = aMime,
-                            bitrateKbps = bestAudioOnly.effectiveBitrateKbps,
-                            formatName = listOf(vLabel, aLabel).filter { it.isNotBlank() }.joinToString(" + "),
-                            mimeType = vMime,
-                            providerLabel = "YouTube",
-                            isFallback = wasBridgedFromNonYt,
-                            sourcePageUrl = effectiveSourcePageUrl,
-                            viewCount = effectiveViewCount,
-                            genre = effectiveGenre,
-                            hasVideo = true,
-                            isYouTubeIframe = false,
-                            youtubeVideoId = videoId,
-                            audioCodec = bestAudioOnly.codec.ifBlank { aMime },
-                            audioSampleRateHz = bestAudioOnly.sampleRateHz,
-                            audioChannels = bestAudioOnly.channelCount,
-                            audioIsLossless = bestAudioOnly.isLossless,
-                            videoWidth = bestVideoOnly.width,
-                            videoHeight = bestVideoOnly.height,
-                            videoCodec = bestVideoOnly.codec.ifBlank { vMime },
-                            videoFps = bestVideoOnly.fps,
-                            deliveryModeLabel = "YT Video + Max Audio",
-                            videoQualitySelected = videoQuality,
-                            audioQualitySelected = audioQuality
-                        )
-                    } else {
-                        // 2) Fallback: best compatible muxed YouTube video stream up to user cap
-                        val muxedCandidates = extractor.videoStreams
-                            .filter { !it.isVideoOnly && !it.content.isNullOrBlank() }
-                            .map { it.toQualityCandidate() }
-                        val bestMuxed = com.example.playback.StreamQualitySelectionPolicy.selectBestVideo(
-                            candidates = muxedCandidates,
-                            preference = videoQuality,
-                            isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
-                        )
-                        bestMuxed?.let { stream ->
-                            val mime = stream.mimeType.ifBlank { "video/mp4" }
-                            ResolvedAudioStream(
-                                title = effectiveTitle.ifBlank { extractor.name.orEmpty() },
-                                artist = effectiveArtist.ifBlank { extractor.uploaderName.orEmpty() },
-                                durationSeconds = if (extractor.length > 0L) extractor.length else effectiveDuration,
-                                thumbnailUrl = effectiveThumb.ifBlank { extractor.thumbnails.lastOrNull()?.url.orEmpty() },
-                                streamUrl = stream.url,
-                                bitrateKbps = 0, // Muxed container audio bitrate is read live from ExoPlayer once decoded
-                                formatName = stream.formatName.uppercase().ifBlank { "MP4" },
-                                mimeType = mime,
-                                providerLabel = "YouTube",
-                                isFallback = wasBridgedFromNonYt,
-                                sourcePageUrl = effectiveSourcePageUrl,
-                                viewCount = effectiveViewCount,
-                                genre = effectiveGenre,
-                                hasVideo = true,
-                                isYouTubeIframe = false,
-                                youtubeVideoId = videoId,
-                                videoWidth = stream.width,
-                                videoHeight = stream.height,
-                                videoCodec = stream.codec.ifBlank { mime },
-                                videoFps = stream.fps,
-                                deliveryModeLabel = "YT Muxed Video",
-                                videoQualitySelected = videoQuality,
-                                audioQualitySelected = audioQuality
-                            )
-                        }
+                    if (retryExtraction != null) {
+                        return OnlineResult.Success(retryExtraction.stream)
                     }
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
             }
-            if (directVideo != null) {
-                return OnlineResult.Success(directVideo)
+
+            if (firstExtraction != null) {
+                return OnlineResult.Success(firstExtraction.stream)
+            }
+
+            // If the swapped official MV ID failed to extract playable video, fall back to the original ID.
+            if (targetVideoId != videoId) {
+                val originalExtraction = extractDirectYouTubeVideoStream(
+                    videoId = videoId,
+                    effectiveTitle = effectiveTitle,
+                    effectiveArtist = effectiveArtist,
+                    effectiveDuration = effectiveDuration,
+                    effectiveThumb = effectiveThumb,
+                    effectiveSourcePageUrl = effectiveSourcePageUrl,
+                    effectiveViewCount = effectiveViewCount,
+                    effectiveGenre = effectiveGenre,
+                    wasBridgedFromNonYt = wasBridgedFromNonYt,
+                    videoQuality = videoQuality,
+                    audioQuality = audioQuality
+                )
+                if (originalExtraction != null) {
+                    return OnlineResult.Success(originalExtraction.stream)
+                }
             }
             noVideoFoundFallback = true
         }

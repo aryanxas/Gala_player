@@ -223,7 +223,9 @@ enum class GalaDestination(
 fun GalaApp(
     viewModel: GalaViewModel,
     incomingAudioUri: Uri? = null,
-    onConsumeIncomingUri: () -> Unit = {}
+    onConsumeIncomingUri: () -> Unit = {},
+    incomingSharedUrl: String? = null,
+    onConsumeIncomingSharedUrl: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val uiFeedback = remember(context) {
@@ -309,6 +311,7 @@ fun GalaApp(
     var isNowPlayingExpanded by rememberSaveable { mutableStateOf(false) }
     var homeFontPreviewId by remember { mutableStateOf<String?>(null) }
     var homeFontPreviewScope by remember { mutableStateOf<com.example.ui.theme.FontScope?>(null) }
+    var homeFontPreviewWeight by remember { mutableStateOf<com.example.ui.theme.TextWeightLevel?>(null) }
     val customFonts by viewModel.customFonts.collectAsStateWithLifecycle()
     var trackForMenu by remember { mutableStateOf<TrackEntity?>(null) }
     var menuOpenedFromLibrary by remember { mutableStateOf(false) }
@@ -745,6 +748,15 @@ fun GalaApp(
         }
     }
 
+    // Handle links shared from YouTube, Instagram, Facebook, browsers via ACTION_SEND
+    var activeSharedUrl by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(incomingSharedUrl) {
+        if (!incomingSharedUrl.isNullOrBlank()) {
+            activeSharedUrl = incomingSharedUrl
+            onConsumeIncomingSharedUrl()
+        }
+    }
+
     val mixCounts by produceState(initialValue = emptyMap<String, Int>(), allTracks, playlists) {
         value = withContext(Dispatchers.Default) {
             viewModel.builtInSmartMixes.associate { it.id to viewModel.tracksForSmartMix(it).size }
@@ -848,6 +860,7 @@ fun GalaApp(
 
     val effectiveFontId = homeFontPreviewId ?: preferences.selectedFontId
     val effectiveFontScope = homeFontPreviewScope ?: preferences.fontScope
+    val effectiveTextWeight = homeFontPreviewWeight ?: preferences.textWeightLevel
     val activeFontOption = remember(context, effectiveFontId, customFonts) {
         com.example.ui.theme.GalaFontResolver.findOption(
             context = context,
@@ -856,8 +869,8 @@ fun GalaApp(
             fontStore = viewModel.customFontStore
         )
     }
-    val activeTypography = remember(activeFontOption, effectiveFontScope) {
-        com.example.ui.theme.buildGalaTypography(activeFontOption, effectiveFontScope)
+    val activeTypography = remember(activeFontOption, effectiveFontScope, effectiveTextWeight) {
+        com.example.ui.theme.buildGalaTypography(activeFontOption, effectiveFontScope, effectiveTextWeight)
     }
     val appliedFontOption = remember(context, preferences.selectedFontId, activeFontOption, effectiveFontId, customFonts) {
         if (effectiveFontId == preferences.selectedFontId) {
@@ -1271,28 +1284,119 @@ fun GalaApp(
                                 )
                             }
 
-                            GalaDestination.PLAYLISTS -> PlaylistsScreen(
-                                allLibraryTracks = allTracks,
-                                userPlaylists = playlists,
-                                getTracksForPlaylist = viewModel::tracksForPlaylist,
-                                currentTrack = currentTrack,
-                                isPlaying = playbackSnapshot.isPlaying,
-                                onPlayTrackList = { t, list ->
-                                    playLocalTrack(t, list)
-                                },
-                                onShufflePlaylist = { list ->
-                                    onlineViewModel.cancelPendingPlaybackResolve()
-                                    onlineViewModel.clearActiveOnlineMarker()
-                                    viewModel.playPlaylistShuffled(list)
-                                },
-                                onCreatePlaylist = viewModel::createPlaylist,
-                                onRenamePlaylist = viewModel::renamePlaylist,
-                                onDeletePlaylist = viewModel::deletePlaylist,
-                                onAddTracksToPlaylist = viewModel::addTracksToPlaylist,
-                                onMoveTrackInPlaylist = viewModel::moveTrackInPlaylist,
-                                onRemoveFromPlaylist = viewModel::removeTrackFromPlaylist,
-                                contentPadding = PaddingValues(bottom = bottomReserved)
-                            )
+                            GalaDestination.PLAYLISTS -> {
+                                val onlinePlaylistsState by onlineViewModel.uiState.collectAsStateWithLifecycle()
+                                val savedSongsStore = galaAppInstance?.savedSongsStore
+                                val savedEntries = savedSongsStore?.savedEntries?.collectAsStateWithLifecycle()?.value.orEmpty()
+                                val downloadingIds = savedSongsStore?.downloadingIds?.collectAsStateWithLifecycle()?.value.orEmpty()
+                                val downloadProgress = savedSongsStore?.downloadProgress?.collectAsStateWithLifecycle()?.value.orEmpty()
+                                val isPreloadingSongs = savedSongsStore?.isPreloading?.collectAsStateWithLifecycle()?.value ?: false
+                                val preloadStatus = savedSongsStore?.preloadStatus?.collectAsStateWithLifecycle()?.value
+
+                                PlaylistsScreen(
+                                    allLibraryTracks = allTracks,
+                                    userPlaylists = playlists,
+                                    getTracksForPlaylist = viewModel::tracksForPlaylist,
+                                    currentTrack = currentTrack,
+                                    isPlaying = playbackSnapshot.isPlaying,
+                                    onPlayTrackList = { t, list ->
+                                        playLocalTrack(t, list)
+                                    },
+                                    onShufflePlaylist = { list ->
+                                        onlineViewModel.cancelPendingPlaybackResolve()
+                                        onlineViewModel.clearActiveOnlineMarker()
+                                        viewModel.playPlaylistShuffled(list)
+                                    },
+                                    onCreatePlaylist = viewModel::createPlaylist,
+                                    onRenamePlaylist = viewModel::renamePlaylist,
+                                    onDeletePlaylist = viewModel::deletePlaylist,
+                                    onAddTracksToPlaylist = viewModel::addTracksToPlaylist,
+                                    onMoveTrackInPlaylist = viewModel::moveTrackInPlaylist,
+                                    onRemoveFromPlaylist = viewModel::removeTrackFromPlaylist,
+                                    onlineRecentTracks = onlinePlaylistsState.recentTracks,
+                                    onlineLikedTracks = onlinePlaylistsState.likedTracks,
+                                    savedSongEntries = savedEntries,
+                                    downloadingSongIds = downloadingIds,
+                                    downloadProgressById = downloadProgress,
+                                    isPreloadingSongs = isPreloadingSongs,
+                                    preloadStatus = preloadStatus,
+                                    preloadFullCount = preferences.playlistPreloadFullCount,
+                                    activeOnlineStreamPageUrl = activeOnlineStream?.sourcePageUrl,
+                                    onPlayOnlineTrack = { track, list ->
+                                        uiFeedback?.buttonTap()
+                                        val offlineStream = savedSongsStore?.buildOfflineStream(track.pageUrl)
+                                        if (offlineStream != null) {
+                                            viewModel.playOnlineStream(offlineStream)
+                                        } else if (!preferences.offlineMode) {
+                                            onlineViewModel.setQueueAndPlay(list, track) { resolved ->
+                                                viewModel.playOnlineStream(resolved)
+                                            }
+                                        } else {
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("Download this song first to play in offline mode")
+                                            }
+                                        }
+                                    },
+                                    onDownloadOnlineTrack = { track ->
+                                        uiFeedback?.buttonTap()
+                                        savedSongsStore?.downloadTrack(
+                                            track = track,
+                                            audioQuality = preferences.audioQualityPreference
+                                        ) { res ->
+                                            coroutineScope.launch {
+                                                val msg = res.fold(
+                                                    onSuccess = { "Saved \"${it.title}\" to internal memory" },
+                                                    onFailure = { it.message ?: "Failed to save song" }
+                                                )
+                                                snackbarHostState.showSnackbar(msg)
+                                            }
+                                        }
+                                    },
+                                    onRemoveSavedSong = { id ->
+                                        uiFeedback?.buttonTap()
+                                        savedSongsStore?.removeSavedSong(id)
+                                        coroutineScope.launch {
+                                            snackbarHostState.showSnackbar("Removed saved offline copy")
+                                        }
+                                    },
+                                    onSaveSongById = { rawInput ->
+                                        uiFeedback?.buttonTap()
+                                        savedSongsStore?.saveByIdOrUrl(
+                                            rawInput = rawInput,
+                                            audioQuality = preferences.audioQualityPreference
+                                        ) { res ->
+                                            coroutineScope.launch {
+                                                val msg = res.fold(
+                                                    onSuccess = { "Saved \"${it.title}\" to internal memory" },
+                                                    onFailure = { it.message ?: "Could not download song ID" }
+                                                )
+                                                snackbarHostState.showSnackbar(msg)
+                                            }
+                                        }
+                                    },
+                                    onSelectPreloadFullCount = { count ->
+                                        uiFeedback?.tabSwitch()
+                                        viewModel.setPlaylistPreloadFullCount(count)
+                                    },
+                                    onPreloadSongsFully = { tracks, count ->
+                                        uiFeedback?.buttonTap()
+                                        savedSongsStore?.preloadSongsFully(
+                                            tracks = tracks,
+                                            maxCount = count,
+                                            audioQuality = preferences.audioQualityPreference
+                                        ) { saved, failed ->
+                                            coroutineScope.launch {
+                                                val msg = buildString {
+                                                    append("Saved $saved full song${if (saved == 1) "" else "s"}")
+                                                    if (failed > 0) append(" ($failed failed)")
+                                                }
+                                                snackbarHostState.showSnackbar(msg)
+                                            }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(bottom = bottomReserved)
+                                )
+                            }
 
                             GalaDestination.BROWSER -> BrowserScreen(
                                 browserViewModel = browserViewModel,
@@ -1520,10 +1624,13 @@ fun GalaApp(
                                             uiFeedback?.buttonTap()
                                             val applyId = homeFontPreviewId ?: preferences.selectedFontId
                                             val applyScope = homeFontPreviewScope ?: preferences.fontScope
+                                            val applyWeight = homeFontPreviewWeight ?: preferences.textWeightLevel
                                             homeFontPreviewId = null
                                             homeFontPreviewScope = null
+                                            homeFontPreviewWeight = null
                                             viewModel.setSelectedFontId(applyId)
                                             viewModel.setFontScope(applyScope)
+                                            viewModel.setTextWeightLevel(applyWeight)
                                         },
                                         modifier = Modifier.testTag("home_font_preview_apply_button")
                                     ) {
@@ -1534,6 +1641,7 @@ fun GalaApp(
                                             uiFeedback?.buttonTap()
                                             homeFontPreviewId = null
                                             homeFontPreviewScope = null
+                                            homeFontPreviewWeight = null
                                         },
                                         modifier = Modifier.testTag("home_font_preview_dismiss_button")
                                     ) {
@@ -2085,22 +2193,27 @@ fun GalaApp(
                     FontSelectorScreen(
                         appliedFontId = preferences.selectedFontId,
                         appliedScope = preferences.fontScope,
+                        appliedTextWeight = preferences.textWeightLevel,
                         customFonts = customFonts,
                         fontStore = viewModel.customFontStore,
-                        onApplyFont = { id, scope ->
+                        onApplyFont = { id, scope, weight ->
                             homeFontPreviewId = null
                             homeFontPreviewScope = null
+                            homeFontPreviewWeight = null
                             viewModel.setSelectedFontId(id)
                             viewModel.setFontScope(scope)
+                            viewModel.setTextWeightLevel(weight)
                         },
                         onResetDefault = {
                             homeFontPreviewId = null
                             homeFontPreviewScope = null
+                            homeFontPreviewWeight = null
                             viewModel.resetFontToDefault()
                         },
-                        onPreviewOnHome = { opt, scope ->
+                        onPreviewOnHome = { opt, scope, weight ->
                             homeFontPreviewId = opt.id
                             homeFontPreviewScope = scope
+                            homeFontPreviewWeight = weight
                             showFontSelectorOverlay = false
                             showStudioOverlay = false
                             destination = GalaDestination.HOME
@@ -2898,6 +3011,29 @@ fun GalaApp(
                 onSkipVersion = appUpdateViewModel::skipVersion,
                 onDismiss = appUpdateViewModel::dismissDialog
             )
+        }
+
+        AnimatedVisibility(
+            visible = !activeSharedUrl.isNullOrBlank(),
+            enter = fadeIn(tween(180)) + slideInVertically(tween(240)) { it / 6 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 6 }
+        ) {
+            activeSharedUrl?.let { sharedLink ->
+                com.example.ui.screens.ShareDownloadOverlay(
+                    sharedUrl = sharedLink,
+                    onDismiss = { activeSharedUrl = null },
+                    onOpenInBrowser = { url ->
+                        activeSharedUrl = null
+                        browserViewModel.newTab(initialUrl = url)
+                        destination = GalaDestination.BROWSER
+                    },
+                    onDownloadFinished = { done ->
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Saved to ${done.displayPath}")
+                        }
+                    }
+                )
+            }
         }
 
     }

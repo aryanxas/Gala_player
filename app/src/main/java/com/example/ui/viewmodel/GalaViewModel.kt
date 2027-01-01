@@ -1451,10 +1451,19 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefsRepo.setFontScope(scope) }
     }
 
+    fun setTextWeightLevel(level: com.example.ui.theme.TextWeightLevel) {
+        viewModelScope.launch { prefsRepo.setTextWeightLevel(level) }
+    }
+
+    fun setPlaylistPreloadFullCount(count: Int) {
+        viewModelScope.launch { prefsRepo.setPlaylistPreloadFullCount(count) }
+    }
+
     fun resetFontToDefault() {
         viewModelScope.launch {
             prefsRepo.setSelectedFontId(com.example.ui.theme.BuiltInFontPreset.SYSTEM_DEFAULT.id)
             prefsRepo.setFontScope(com.example.ui.theme.FontScope.WHOLE_APP)
+            prefsRepo.setTextWeightLevel(com.example.ui.theme.TextWeightLevel.REGULAR)
             _toastMessage.emit("Font reset to System Default")
         }
     }

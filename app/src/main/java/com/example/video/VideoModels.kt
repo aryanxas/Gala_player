@@ -128,12 +128,96 @@ enum class SubtitlePosition(val label: String) {
     }
 }
 
+enum class SubtitlePositionMode {
+    PRESET,
+    CUSTOM_DRAGGED;
+
+    companion object {
+        fun fromName(raw: String?): SubtitlePositionMode =
+            entries.firstOrNull { it.name == raw } ?: PRESET
+    }
+}
+
 data class VideoSubtitleStyle(
     val size: SubtitleSize = SubtitleSize.MEDIUM,
     val color: SubtitleColorPreset = SubtitleColorPreset.WHITE,
     val background: SubtitleBgMode = SubtitleBgMode.SOFT,
-    val position: SubtitlePosition = SubtitlePosition.BOTTOM
-)
+    val position: SubtitlePosition = SubtitlePosition.BOTTOM,
+    val positionMode: SubtitlePositionMode = SubtitlePositionMode.PRESET,
+    val customX: Float = DEFAULT_CUSTOM_X,
+    val customY: Float = DEFAULT_CUSTOM_Y
+) {
+    companion object {
+        const val DEFAULT_CUSTOM_X = 0.5f
+        const val DEFAULT_CUSTOM_Y = 0.86f
+    }
+}
+
+/**
+ * Pure-Kotlin coordinate clamping and normalization helpers for free-form subtitle positioning.
+ */
+object SubtitlePositionPolicy {
+    fun clampTopLeftPx(
+        rawX: Float,
+        rawY: Float,
+        containerW: Float,
+        containerH: Float,
+        subtitleW: Float,
+        subtitleH: Float,
+        padPx: Float,
+        topBarPx: Float,
+        bottomBarPx: Float
+    ): Pair<Float, Float> {
+        val safeContainerW = containerW.coerceAtLeast(1f)
+        val safeContainerH = containerH.coerceAtLeast(1f)
+        val minX = padPx.coerceAtLeast(0f)
+        val maxX = (safeContainerW - subtitleW - padPx).coerceAtLeast(minX)
+        val minY = (topBarPx + padPx).coerceAtLeast(0f)
+        val maxY = (safeContainerH - bottomBarPx - subtitleH - padPx).coerceAtLeast(minY)
+        return rawX.coerceIn(minX, maxX) to rawY.coerceIn(minY, maxY)
+    }
+
+    fun normalizedFromTopLeft(
+        leftPx: Float,
+        topPx: Float,
+        containerW: Float,
+        containerH: Float,
+        subtitleW: Float,
+        subtitleH: Float
+    ): Pair<Float, Float> {
+        val safeW = containerW.coerceAtLeast(1f)
+        val safeH = containerH.coerceAtLeast(1f)
+        val centerX = (leftPx + subtitleW / 2f) / safeW
+        val centerY = (topPx + subtitleH / 2f) / safeH
+        return centerX.coerceIn(0f, 1f) to centerY.coerceIn(0f, 1f)
+    }
+
+    fun topLeftFromNormalized(
+        normX: Float,
+        normY: Float,
+        containerW: Float,
+        containerH: Float,
+        subtitleW: Float,
+        subtitleH: Float,
+        padPx: Float,
+        topBarPx: Float,
+        bottomBarPx: Float
+    ): Pair<Float, Float> {
+        val rawLeft = normX.coerceIn(0f, 1f) * containerW - subtitleW / 2f
+        val rawTop = normY.coerceIn(0f, 1f) * containerH - subtitleH / 2f
+        return clampTopLeftPx(
+            rawX = rawLeft,
+            rawY = rawTop,
+            containerW = containerW,
+            containerH = containerH,
+            subtitleW = subtitleW,
+            subtitleH = subtitleH,
+            padPx = padPx,
+            topBarPx = topBarPx,
+            bottomBarPx = bottomBarPx
+        )
+    }
+}
 
 data class VideoTrackMemory(
     val audioTrackId: String? = null,

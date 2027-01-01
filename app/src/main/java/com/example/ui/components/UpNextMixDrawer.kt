@@ -300,7 +300,6 @@ fun FullQueueOverlay(
     val glassTokens = LocalGlassTokens.current
     val keyboard = LocalSoftwareKeyboardController.current
     var showQuickSearch by remember { mutableStateOf(false) }
-    var showHeaderMenu by remember { mutableStateOf(false) }
     var cumulativeDrag by remember { mutableFloatStateOf(0f) }
     var asViewFilter by remember { mutableStateOf(AsQueueViewFilter.ALL) }
 
@@ -335,9 +334,9 @@ fun FullQueueOverlay(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF0A0A10).copy(alpha = 0.82f),
-                        Color(0xFF07070C).copy(alpha = 0.90f),
-                        Color(0xFF050508).copy(alpha = 0.96f)
+                        Color(0xFF0A0A10).copy(alpha = 0.90f),
+                        Color(0xFF07070C).copy(alpha = 0.94f),
+                        Color(0xFF050508).copy(alpha = 0.97f)
                     )
                 )
             )
@@ -375,7 +374,7 @@ fun FullQueueOverlay(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 6.dp, end = 6.dp),
+                    .padding(start = 6.dp, end = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -408,82 +407,6 @@ fun FullQueueOverlay(
                         modifier = Modifier.testTag("queue_header_subtitle")
                     )
                 }
-                IconButton(
-                    onClick = onToggleShuffle,
-                    modifier = Modifier.testTag("queue_shuffle_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shuffle,
-                        contentDescription = "Toggle shuffle",
-                        tint = if (isShuffleEnabled) atm.primary else Color.White.copy(alpha = 0.78f),
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onCycleRepeat,
-                    modifier = Modifier.testTag("queue_repeat_btn")
-                ) {
-                    Icon(
-                        imageVector = if (repeatMode == RepeatModeState.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        contentDescription = "Cycle repeat",
-                        tint = if (repeatMode != RepeatModeState.OFF) atm.primary else Color.White.copy(alpha = 0.78f),
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                Box {
-                    IconButton(
-                        onClick = { showHeaderMenu = true },
-                        modifier = Modifier.testTag("queue_overflow_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Queue options",
-                            tint = Color.White.copy(alpha = 0.88f),
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showHeaderMenu,
-                        onDismissRequest = { showHeaderMenu = false },
-                        containerColor = glassTokens.modalFill
-                    ) {
-                        if (queueSource == QueueSource.YT) {
-                            DropdownMenuItem(
-                                text = { Text(if (showQuickSearch) "Hide search" else "Add from YouTube Music", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = Color.White) },
-                                onClick = {
-                                    showHeaderMenu = false
-                                    showQuickSearch = !showQuickSearch
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Refresh YT queue", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White) },
-                                onClick = {
-                                    showHeaderMenu = false
-                                    onRetryYt()
-                                }
-                            )
-                        } else {
-                            DropdownMenuItem(
-                                text = { Text("Regenerate AS playlist", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White) },
-                                onClick = {
-                                    showHeaderMenu = false
-                                    onRetryAs()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Open Chosic manual assist", color = Color.White) },
-                                leadingIcon = { Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, tint = Color.White) },
-                                onClick = {
-                                    showHeaderMenu = false
-                                    onOpenAsInteractiveFallback()
-                                }
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -500,13 +423,84 @@ fun FullQueueOverlay(
             )
         }
 
-        // Separate per-source options inside the Queue for YT vs AS
+        // Curved frosted-glass primary actions placed outside (replaces hidden overflow menu)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 2.dp)
+                .testTag("queue_primary_actions_row"),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (queueSource == QueueSource.YT) {
+                QueuePremiumActionPill(
+                    label = if (showQuickSearch) "Hide search" else "Add from YT Music",
+                    icon = if (showQuickSearch) Icons.Rounded.Close else Icons.Rounded.Search,
+                    isPrimary = true,
+                    isActive = showQuickSearch,
+                    isLoading = false,
+                    onClick = { showQuickSearch = !showQuickSearch },
+                    testTag = "yt_option_add",
+                    modifier = Modifier.weight(1.25f)
+                )
+                QueuePremiumActionPill(
+                    label = "Refresh",
+                    icon = Icons.Rounded.Refresh,
+                    isPrimary = false,
+                    isActive = false,
+                    isLoading = ytState.isLoadingInitial,
+                    onClick = onRetryYt,
+                    testTag = "yt_option_refresh",
+                    modifier = Modifier.weight(0.75f)
+                )
+            } else {
+                QueuePremiumActionPill(
+                    label = if (asState.isGenerating) "Generating…" else "Regenerate AS",
+                    icon = Icons.Rounded.Refresh,
+                    isPrimary = true,
+                    isActive = false,
+                    isLoading = asState.isGenerating,
+                    onClick = onRetryAs,
+                    testTag = "as_option_regenerate",
+                    modifier = Modifier.weight(1.1f)
+                )
+                QueuePremiumActionPill(
+                    label = "Chosic Web",
+                    icon = Icons.Rounded.OpenInBrowser,
+                    isPrimary = false,
+                    isActive = false,
+                    isLoading = false,
+                    onClick = onOpenAsInteractiveFallback,
+                    testTag = "as_option_chosic_web",
+                    modifier = Modifier.weight(0.9f)
+                )
+            }
+        }
+
+        // Optional inline Quick Search-to-Queue bar (opened from the "Add from YT Music" pill)
+        AnimatedVisibility(
+            visible = showQuickSearch && queueSource == QueueSource.YT,
+            enter = GalaMotion.sectionExpandEnter(),
+            exit = GalaMotion.sectionShrinkExit()
+        ) {
+            QuickSearchToQueueBar(
+                state = ytState,
+                onQueryChange = onQuickSearchQueryChange,
+                onSubmit = {
+                    keyboard?.hide()
+                    onQuickSearchSubmit()
+                },
+                onAddTrack = onAddFromQuickSearch
+            )
+        }
+
+        // Separate per-source filter chips inside the Queue for YT vs AS
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp)
+                .padding(top = 8.dp, bottom = 6.dp)
                 .testTag(if (queueSource == QueueSource.YT) "yt_queue_options_row" else "as_queue_options_row"),
-            contentPadding = PaddingValues(horizontal = 18.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -530,22 +524,6 @@ fun FullQueueOverlay(
                             testTag = "yt_filter_${filter.name.lowercase()}"
                         )
                     }
-                }
-                item(key = "yt_opt_add") {
-                    QueueSourceOptionChip(
-                        label = if (showQuickSearch) "Hide Search" else "+ Add",
-                        selected = showQuickSearch,
-                        onClick = { showQuickSearch = !showQuickSearch },
-                        testTag = "yt_option_add"
-                    )
-                }
-                item(key = "yt_opt_refresh") {
-                    QueueSourceOptionChip(
-                        label = "Refresh",
-                        selected = false,
-                        onClick = onRetryYt,
-                        testTag = "yt_option_refresh"
-                    )
                 }
             } else {
                 item(key = "as_opt_all") {
@@ -572,41 +550,9 @@ fun FullQueueOverlay(
                         testTag = "as_filter_pending"
                     )
                 }
-                item(key = "as_opt_regen") {
-                    QueueSourceOptionChip(
-                        label = "Regenerate",
-                        selected = false,
-                        onClick = onRetryAs,
-                        testTag = "as_option_regenerate"
-                    )
-                }
-                item(key = "as_opt_chosic") {
-                    QueueSourceOptionChip(
-                        label = "Chosic Web",
-                        selected = false,
-                        onClick = onOpenAsInteractiveFallback,
-                        testTag = "as_option_chosic_web"
-                    )
-                }
             }
         }
 
-        // Optional inline Quick Search-to-Queue bar (opened from 3-dot overflow menu)
-        AnimatedVisibility(
-            visible = showQuickSearch && queueSource == QueueSource.YT,
-            enter = GalaMotion.sectionExpandEnter(),
-            exit = GalaMotion.sectionShrinkExit()
-        ) {
-            QuickSearchToQueueBar(
-                state = ytState,
-                onQueryChange = onQuickSearchQueryChange,
-                onSubmit = {
-                    keyboard?.hide()
-                    onQuickSearchSubmit()
-                },
-                onAddTrack = onAddFromQuickSearch
-            )
-        }
 
         // Main Scrollable Flat Body: NOW PLAYING + UP NEXT • [N] SONGS
         LazyColumn(
@@ -1193,6 +1139,145 @@ private fun QueueSourceOptionChip(
 }
 
 @Composable
+private fun QueuePremiumActionPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    isPrimary: Boolean,
+    isActive: Boolean,
+    isLoading: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val atm = LocalGalaAtmosphere.current
+    val glassTokens = LocalGlassTokens.current
+    val pillShape = CircleShape
+
+    val borderBrush = when {
+        isActive -> Brush.verticalGradient(
+            listOf(
+                atm.primary.copy(alpha = 0.85f),
+                atm.primary.copy(alpha = 0.42f)
+            )
+        )
+        isPrimary -> Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.34f),
+                atm.primary.copy(alpha = 0.28f)
+            )
+        )
+        else -> Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.28f),
+                Color.White.copy(alpha = 0.08f)
+            )
+        )
+    }
+
+    val surfaceBrush = when {
+        isActive -> Brush.linearGradient(
+            listOf(
+                atm.primary.copy(alpha = 0.30f),
+                atm.primary.copy(alpha = 0.14f)
+            )
+        )
+        isPrimary -> Brush.linearGradient(
+            listOf(
+                atm.primary.copy(alpha = 0.20f),
+                Color.White.copy(alpha = 0.08f)
+            )
+        )
+        else -> Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = 0.12f),
+                Color.White.copy(alpha = 0.04f)
+            )
+        )
+    }
+
+    val badgeBg by animateColorAsState(
+        targetValue = when {
+            isActive -> atm.primary
+            isPrimary -> atm.primary.copy(alpha = 0.24f)
+            else -> Color.White.copy(alpha = 0.12f)
+        },
+        animationSpec = tween(180),
+        label = "queueActionBadgeBg"
+    )
+
+    val iconTint by animateColorAsState(
+        targetValue = when {
+            isActive -> Color(0xFF060609)
+            isPrimary -> atm.primary
+            else -> Color.White
+        },
+        animationSpec = tween(180),
+        label = "queueActionIconTint"
+    )
+
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .clip(pillShape)
+            .background(surfaceBrush)
+            .border(1.dp, borderBrush, pillShape)
+            .clickable(enabled = !isLoading, onClick = onClick)
+            .testTag(testTag)
+    ) {
+        FrostedGlassBackdropLayer(
+            tokens = glassTokens,
+            shape = pillShape,
+            tintFill = Color(0xFF0B0E16).copy(alpha = if (glassTokens.effectiveBlurEnabled) 0.18f else 0.42f),
+            useSheen = true,
+            blurMultiplier = 0.9f,
+            modifier = Modifier.matchParentSize()
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 8.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = iconTint,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp,
+                    letterSpacing = 0.15.sp
+                ),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun QuickSearchToQueueBar(
     state: UpNextQueueState,
     onQueryChange: (String) -> Unit,
@@ -1206,12 +1291,12 @@ private fun QuickSearchToQueueBar(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = CircleShape,
             color = Color.White.copy(alpha = 0.10f),
-            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.18f)),
+            border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.22f)),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(48.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -1269,9 +1354,9 @@ private fun QuickSearchToQueueBar(
         }
         if (state.quickSearchResults.isNotEmpty()) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color.Black.copy(alpha = 0.65f),
-                border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.14f)),
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xFF0A0D16).copy(alpha = 0.88f),
+                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {

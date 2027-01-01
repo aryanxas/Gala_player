@@ -66,6 +66,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.example.GalaApplication
 import com.example.feedback.LocalUiFeedback
 import com.example.online.DiscoveryDrawerMode
 import com.example.online.OnlineMixShelf
@@ -84,6 +87,8 @@ import com.example.online.OnlineSearchFilter
 import com.example.online.OnlineTrack
 import com.example.online.OnlineViewModel
 import com.example.online.ResolvedAudioStream
+import com.example.online.SavedSongEntry
+import com.example.online.SavedSongIdPolicy
 import com.example.online.SoundCloudChartKind
 import com.example.online.SoundCloudGenre
 import androidx.compose.animation.AnimatedContent
@@ -1678,6 +1683,27 @@ private fun OnlineSearchContent(
     val atm = LocalGalaAtmosphere.current
     val feedback = LocalUiFeedback.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val context = LocalContext.current
+    val savedSongsStore = remember(context) {
+        (context.applicationContext as? GalaApplication)?.savedSongsStore
+    }
+    val savedEntries = savedSongsStore?.savedEntries?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val savedIds = remember(savedEntries) { savedEntries.map { it.trackId }.toSet() }
+    val downloadingIds = savedSongsStore?.downloadingIds?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val downloadProgress = savedSongsStore?.downloadProgress?.collectAsStateWithLifecycle()?.value.orEmpty()
+    var songToRemove by remember { mutableStateOf<SavedSongEntry?>(null) }
+
+    songToRemove?.let { entry ->
+        RemoveSavedSongDialog(
+            entry = entry,
+            onDismiss = { songToRemove = null },
+            onConfirmRemove = {
+                savedSongsStore?.removeSavedSong(entry.trackId)
+                Toast.makeText(context, "Removed saved offline copy", Toast.LENGTH_SHORT).show()
+                songToRemove = null
+            }
+        )
+    }
 
     if (uiState.query.isBlank()) {
         val recentThumbs = remember(uiState.recentTracks, uiState.trendingTracks) {
@@ -1950,6 +1976,9 @@ private fun OnlineSearchContent(
                     key = { "sr_${it.pageUrl}" }
                 ) { track ->
                     val isCurrent = isActiveOnlineTrack(track, activeStreamPageUrl, activeStreamTitle)
+                    val stableId = SavedSongIdPolicy.stableTrackId(track.pageUrl)
+                    val isSaved = stableId in savedIds
+                    val isDownloading = stableId in downloadingIds
                     Box(modifier = Modifier.padding(horizontal = 18.dp)) {
                         OnlineTrackRow(
                             track = track,
@@ -1958,6 +1987,23 @@ private fun OnlineSearchContent(
                             isPlaying = isStreamPlaying,
                             isLiked = track.pageUrl in uiState.likedUrls,
                             showSongPrefix = true,
+                            isSavedOffline = isSaved,
+                            isDownloading = isDownloading,
+                            downloadProgress = downloadProgress[stableId] ?: 0f,
+                            onDownloadClick = {
+                                feedback?.buttonTap()
+                                if (isSaved) {
+                                    songToRemove = savedEntries.firstOrNull { it.trackId == stableId }
+                                } else {
+                                    savedSongsStore?.downloadTrack(track) { res ->
+                                        val msg = res.fold(
+                                            onSuccess = { "Saved \"${it.title}\" to internal memory" },
+                                            onFailure = { it.message ?: "Failed to save song" }
+                                        )
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
                             onToggleLike = {
                                 feedback?.buttonTap()
                                 onlineViewModel.toggleLike(track)
@@ -2022,6 +2068,28 @@ private fun OnlinePlaylistDetailView(
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
+    val feedback = LocalUiFeedback.current
+    val context = LocalContext.current
+    val savedSongsStore = remember(context) {
+        (context.applicationContext as? GalaApplication)?.savedSongsStore
+    }
+    val savedEntries = savedSongsStore?.savedEntries?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val savedIds = remember(savedEntries) { savedEntries.map { it.trackId }.toSet() }
+    val downloadingIds = savedSongsStore?.downloadingIds?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val downloadProgress = savedSongsStore?.downloadProgress?.collectAsStateWithLifecycle()?.value.orEmpty()
+    var songToRemove by remember { mutableStateOf<SavedSongEntry?>(null) }
+
+    songToRemove?.let { entry ->
+        RemoveSavedSongDialog(
+            entry = entry,
+            onDismiss = { songToRemove = null },
+            onConfirmRemove = {
+                savedSongsStore?.removeSavedSong(entry.trackId)
+                Toast.makeText(context, "Removed saved offline copy", Toast.LENGTH_SHORT).show()
+                songToRemove = null
+            }
+        )
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -2130,12 +2198,32 @@ private fun OnlinePlaylistDetailView(
                     items = tracks,
                     key = { "plitem_${it.pageUrl}" }
                 ) { track ->
+                    val stableId = SavedSongIdPolicy.stableTrackId(track.pageUrl)
+                    val isSaved = stableId in savedIds
+                    val isDownloading = stableId in downloadingIds
                     OnlineTrackRow(
                         track = track,
                         isResolving = resolvingPageUrl == track.pageUrl,
                         isCurrent = isActiveOnlineTrack(track, activeStreamPageUrl, activeStreamTitle),
                         isPlaying = isStreamPlaying,
                         isLiked = track.pageUrl in likedUrls,
+                        isSavedOffline = isSaved,
+                        isDownloading = isDownloading,
+                        downloadProgress = downloadProgress[stableId] ?: 0f,
+                        onDownloadClick = {
+                            feedback?.buttonTap()
+                            if (isSaved) {
+                                songToRemove = savedEntries.firstOrNull { it.trackId == stableId }
+                            } else {
+                                savedSongsStore?.downloadTrack(track) { res ->
+                                    val msg = res.fold(
+                                        onSuccess = { "Saved \"${it.title}\" to internal memory" },
+                                        onFailure = { it.message ?: "Failed to save song" }
+                                    )
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
                         onToggleLike = { onToggleLike(track) },
                         onAddToQueue = { onAddToUpNext(track) },
                         onClick = { onPlayTrack(track) }

@@ -28,12 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddLink
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
@@ -71,6 +73,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.TrackEntity
+import com.example.online.OnlineTrack
+import com.example.online.SavedSongEntry
+import com.example.online.SavedSongIdPolicy
 import com.example.ui.components.GalaMotion
 import com.example.ui.components.NoMediaLoopVideo
 import com.example.ui.components.TrackArtwork
@@ -96,6 +101,21 @@ fun PlaylistsScreen(
     onAddTracksToPlaylist: (String, List<String>) -> Unit,
     onMoveTrackInPlaylist: (String, Int, Int) -> Unit,
     onRemoveFromPlaylist: (String, TrackEntity) -> Unit,
+    onlineRecentTracks: List<OnlineTrack> = emptyList(),
+    onlineLikedTracks: List<OnlineTrack> = emptyList(),
+    savedSongEntries: List<SavedSongEntry> = emptyList(),
+    downloadingSongIds: Set<String> = emptySet(),
+    downloadProgressById: Map<String, Float> = emptyMap(),
+    isPreloadingSongs: Boolean = false,
+    preloadStatus: String? = null,
+    preloadFullCount: Int = 0,
+    activeOnlineStreamPageUrl: String? = null,
+    onPlayOnlineTrack: (OnlineTrack, List<OnlineTrack>) -> Unit = { _, _ -> },
+    onDownloadOnlineTrack: (OnlineTrack) -> Unit = {},
+    onRemoveSavedSong: (String) -> Unit = {},
+    onSaveSongById: (String) -> Unit = {},
+    onSelectPreloadFullCount: (Int) -> Unit = {},
+    onPreloadSongsFully: (List<OnlineTrack>, Int) -> Unit = { _, _ -> },
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
@@ -103,8 +123,24 @@ fun PlaylistsScreen(
     val glassTokens = LocalGlassTokens.current
     val manualPlaylists = remember(userPlaylists) { userPlaylists.filter { !it.isSmart } }
 
+    val playedSongs = remember(onlineRecentTracks, allLibraryTracks) {
+        buildPlayedSongsList(onlineRecent = onlineRecentTracks, localTracks = allLibraryTracks, limit = 10)
+    }
+    val likedSongs = remember(onlineLikedTracks, allLibraryTracks) {
+        buildLikedSongsList(onlineLiked = onlineLikedTracks, localTracks = allLibraryTracks)
+    }
+    val savedSongItems = remember(savedSongEntries) {
+        savedSongEntries.map { PlaylistSongItem.Online(it.toOnlineTrack()) }
+    }
+    val savedById = remember(savedSongEntries) {
+        savedSongEntries.associateBy { it.trackId }
+    }
+
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showAddByIdDialog by remember { mutableStateOf(false) }
+    var entryToRemoveOffline by remember { mutableStateOf<SavedSongEntry?>(null) }
     var openedPlaylistId by remember { mutableStateOf<String?>(null) }
+    var openedPinnedKind by remember { mutableStateOf<PinnedPlaylistKind?>(null) }
     var playlistToRename by remember { mutableStateOf<PlaylistEntity?>(null) }
     var playlistToDelete by remember { mutableStateOf<PlaylistEntity?>(null) }
     var showAddSongsSheet by remember { mutableStateOf(false) }
@@ -117,8 +153,10 @@ fun PlaylistsScreen(
         manualPlaylists.associate { pl -> pl.id to getTracksForPlaylist(pl) }
     }
 
+    val hasDetailOpen = openedPlaylist != null || openedPinnedKind != null
+
     AnimatedContent(
-        targetState = openedPlaylist != null,
+        targetState = hasDetailOpen,
         transitionSpec = {
             GalaMotion.subviewSlideTransition(forward = targetState)
         },
@@ -127,7 +165,259 @@ fun PlaylistsScreen(
             .fillMaxSize()
             .statusBarsPadding()
     ) { isDetailOpen ->
-        if (isDetailOpen && openedPlaylist != null) {
+        if (isDetailOpen && openedPinnedKind != null) {
+            val pinnedKind = openedPinnedKind!!
+            val items = when (pinnedKind) {
+                PinnedPlaylistKind.PLAYED_SONGS -> playedSongs
+                PinnedPlaylistKind.LIKED_SONGS -> likedSongs
+                PinnedPlaylistKind.SAVED_OFFLINE -> savedSongItems
+            }
+            val onlineTracksInList = remember(items) {
+                items.filterIsInstance<PlaylistSongItem.Online>().map { it.track }
+            }
+            val localTracksInList = remember(items) {
+                items.filterIsInstance<PlaylistSongItem.Local>().map { it.track }
+            }
+            val savedBytesInList = remember(onlineTracksInList, savedById) {
+                onlineTracksInList.mapNotNull { savedById[SavedSongIdPolicy.stableTrackId(it.pageUrl)]?.sizeBytes }.sum()
+            }
+            val savedCountInList = remember(onlineTracksInList, savedById) {
+                onlineTracksInList.count { savedById.containsKey(SavedSongIdPolicy.stableTrackId(it.pageUrl)) }
+            }
+
+            BackHandler {
+                openedPinnedKind = null
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = contentPadding.calculateTopPadding() + 8.dp)
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { openedPinnedKind = null },
+                        modifier = Modifier.testTag("pinned_playlist_back_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to playlists",
+                            tint = atm.textPrimary
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pinnedKind.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = atm.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append("${items.size} song${if (items.size == 1) "" else "s"}")
+                                if (pinnedKind == PinnedPlaylistKind.PLAYED_SONGS) append(" · last 10")
+                                if (savedBytesInList > 0L) append(" · ${formatBytesMb(savedBytesInList)} saved")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = atm.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { showAddByIdDialog = true },
+                        modifier = Modifier.testTag("playlist_add_by_id_icon_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.AddLink,
+                            contentDescription = "Add song by ID",
+                            tint = atm.primary
+                        )
+                    }
+                }
+
+                // Action Row: Play all, Shuffle, Add by ID
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val first = items.firstOrNull() ?: return@Button
+                            when (first) {
+                                is PlaylistSongItem.Online -> onPlayOnlineTrack(first.track, onlineTracksInList)
+                                is PlaylistSongItem.Local -> onPlayTrackList(first.track, localTracksInList)
+                            }
+                        },
+                        enabled = items.isNotEmpty(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = atm.primary,
+                            contentColor = Color(0xFF04080C)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("pinned_play_all_button")
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Play all", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (localTracksInList.isNotEmpty() && onlineTracksInList.isEmpty()) {
+                                onShufflePlaylist(localTracksInList)
+                            } else if (onlineTracksInList.isNotEmpty()) {
+                                val shuffled = onlineTracksInList.shuffled()
+                                onPlayOnlineTrack(shuffled.first(), shuffled)
+                            }
+                        },
+                        enabled = items.isNotEmpty(),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, atm.hairline),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("pinned_shuffle_button")
+                    ) {
+                        Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle playlist", tint = atm.textPrimary, modifier = Modifier.size(18.dp))
+                    }
+                    OutlinedButton(
+                        onClick = { showAddByIdDialog = true },
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, atm.primary.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("playlist_add_by_id_button")
+                    ) {
+                        Icon(Icons.Rounded.AddLink, contentDescription = null, tint = atm.primary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text("Add ID", color = atm.primary, maxLines = 1)
+                    }
+                }
+
+                // Preload full songs control right inside the playlist
+                if (pinnedKind != PinnedPlaylistKind.SAVED_OFFLINE) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        PlaylistPreloadPanel(
+                            preloadCount = preloadFullCount,
+                            savedCount = savedCountInList,
+                            totalCount = onlineTracksInList.size,
+                            savedBytes = savedBytesInList,
+                            isPreloading = isPreloadingSongs,
+                            preloadStatus = preloadStatus,
+                            onSelectPreloadCount = onSelectPreloadFullCount,
+                            onPreloadNow = {
+                                onPreloadSongsFully(onlineTracksInList, preloadFullCount)
+                            }
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        bottom = contentPadding.calculateBottomPadding() + 20.dp,
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 6.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (items.isEmpty()) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = atm.surfaceCard,
+                                border = BorderStroke(0.8.dp, atm.hairline),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 18.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.QueueMusic,
+                                        contentDescription = null,
+                                        tint = atm.primary,
+                                        modifier = Modifier.size(38.dp)
+                                    )
+                                    Text(
+                                        text = when (pinnedKind) {
+                                            PinnedPlaylistKind.PLAYED_SONGS -> "No played songs yet"
+                                            PinnedPlaylistKind.LIKED_SONGS -> "No liked songs yet"
+                                            PinnedPlaylistKind.SAVED_OFFLINE -> "No saved songs yet"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = atm.textPrimary
+                                    )
+                                    Text(
+                                        text = "Tap any song to play, or use Add ID to download a song straight into internal memory.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = atm.textSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(
+                            items = items,
+                            key = { it.stableKey }
+                        ) { songItem ->
+                            val onlineTrack = (songItem as? PlaylistSongItem.Online)?.track
+                            val stableId = onlineTrack?.let { SavedSongIdPolicy.stableTrackId(it.pageUrl) }
+                            val savedEntry = stableId?.let { savedById[it] }
+                            val isCurrent = when (songItem) {
+                                is PlaylistSongItem.Online -> activeOnlineStreamPageUrl == songItem.track.pageUrl
+                                is PlaylistSongItem.Local -> currentTrack?.fingerprint == songItem.track.fingerprint
+                            }
+                            PlaylistSongRow(
+                                item = songItem,
+                                isCurrent = isCurrent,
+                                isSavedInMemory = savedEntry != null,
+                                isDownloading = stableId != null && stableId in downloadingSongIds,
+                                downloadProgress = stableId?.let { downloadProgressById[it] } ?: 0f,
+                                onPlay = {
+                                    when (songItem) {
+                                        is PlaylistSongItem.Online -> onPlayOnlineTrack(songItem.track, onlineTracksInList)
+                                        is PlaylistSongItem.Local -> onPlayTrackList(songItem.track, localTracksInList)
+                                    }
+                                },
+                                onDownloadOrRemove = {
+                                    if (onlineTrack != null) {
+                                        if (savedEntry != null) {
+                                            entryToRemoveOffline = savedEntry
+                                        } else {
+                                            onDownloadOnlineTrack(onlineTrack)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (isDetailOpen && openedPlaylist != null) {
             val playlistTracks = playlistTracksById[openedPlaylist.id].orEmpty()
             BackHandler {
                 openedPlaylistId = null
@@ -376,6 +666,17 @@ fun PlaylistsScreen(
                                         )
                                     }
                                     IconButton(
+                                        onClick = {},
+                                        enabled = false
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.OfflinePin,
+                                            contentDescription = "Stored on device",
+                                            tint = Color(0xFF4ADE80).copy(alpha = 0.85f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                    IconButton(
                                         onClick = { onRemoveFromPlaylist(openedPlaylist.id, track) }
                                     ) {
                                         Icon(
@@ -440,36 +741,134 @@ fun PlaylistsScreen(
                     }
                 }
 
+                // Pinned quick-access smart playlists at the very top
+                item(key = "pinned_played_songs_card") {
+                    val savedPlayedCount = remember(playedSongs, savedById) {
+                        playedSongs.filterIsInstance<PlaylistSongItem.Online>()
+                            .count { savedById.containsKey(SavedSongIdPolicy.stableTrackId(it.track.pageUrl)) }
+                    }
+                    PinnedPlaylistCard(
+                        kind = PinnedPlaylistKind.PLAYED_SONGS,
+                        subtitle = if (playedSongs.isEmpty()) {
+                            "Saves your last 10 played songs"
+                        } else {
+                            buildString {
+                                append("Last ${playedSongs.size} of 10 played")
+                                if (savedPlayedCount > 0) append(" · $savedPlayedCount saved")
+                            }
+                        },
+                        badgeText = if (playedSongs.isNotEmpty()) "${playedSongs.size}/10" else null,
+                        onClick = { openedPinnedKind = PinnedPlaylistKind.PLAYED_SONGS }
+                    )
+                }
+
+                item(key = "pinned_liked_songs_card") {
+                    val savedLikedCount = remember(likedSongs, savedById) {
+                        likedSongs.filterIsInstance<PlaylistSongItem.Online>()
+                            .count { savedById.containsKey(SavedSongIdPolicy.stableTrackId(it.track.pageUrl)) }
+                    }
+                    PinnedPlaylistCard(
+                        kind = PinnedPlaylistKind.LIKED_SONGS,
+                        subtitle = if (likedSongs.isEmpty()) {
+                            "Your favorite & liked songs in one place"
+                        } else {
+                            buildString {
+                                append("${likedSongs.size} liked song${if (likedSongs.size == 1) "" else "s"}")
+                                if (savedLikedCount > 0) append(" · $savedLikedCount saved")
+                            }
+                        },
+                        badgeText = if (likedSongs.isNotEmpty()) "${likedSongs.size}" else null,
+                        onClick = { openedPinnedKind = PinnedPlaylistKind.LIKED_SONGS }
+                    )
+                }
+
+                item(key = "pinned_saved_songs_card") {
+                    val totalSavedBytes = remember(savedSongEntries) {
+                        savedSongEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+                    }
+                    PinnedPlaylistCard(
+                        kind = PinnedPlaylistKind.SAVED_OFFLINE,
+                        subtitle = if (savedSongEntries.isEmpty()) {
+                            "Tap download on any song or add by ID"
+                        } else {
+                            "${savedSongEntries.size} offline song${if (savedSongEntries.size == 1) "" else "s"} · ${formatBytesMb(totalSavedBytes)}"
+                        },
+                        badgeText = if (savedSongEntries.isNotEmpty()) "${savedSongEntries.size}" else "ID",
+                        onClick = { openedPinnedKind = PinnedPlaylistKind.SAVED_OFFLINE }
+                    )
+                }
+
+                // Inline quick Add-by-ID + Full Preload controls right on the Playlists screen
+                item(key = "playlists_preload_and_id_card") {
+                    val playedOnline = remember(playedSongs) {
+                        playedSongs.filterIsInstance<PlaylistSongItem.Online>().map { it.track }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { showAddByIdDialog = true },
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, atm.primary.copy(alpha = 0.50f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("playlists_root_add_by_id_button")
+                        ) {
+                            Icon(Icons.Rounded.AddLink, contentDescription = null, tint = atm.primary, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Save song to internal memory by ID", color = atm.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        PlaylistPreloadPanel(
+                            preloadCount = preloadFullCount,
+                            savedCount = savedSongEntries.size,
+                            totalCount = playedOnline.size,
+                            savedBytes = savedSongEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+                            isPreloading = isPreloadingSongs,
+                            preloadStatus = preloadStatus,
+                            onSelectPreloadCount = onSelectPreloadFullCount,
+                            onPreloadNow = {
+                                onPreloadSongsFully(playedOnline, preloadFullCount)
+                            }
+                        )
+                    }
+                }
+
+                item(key = "your_playlists_section_header") {
+                    Text(
+                        text = "YOUR PLAYLISTS",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = atm.textTertiary,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+
                 if (manualPlaylists.isEmpty()) {
                     item {
-                        Spacer(modifier = Modifier.height(16.dp))
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .crystalGlassSheet(glassTokens, RoundedCornerShape(24.dp))
                         ) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 34.dp),
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 26.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 NoMediaLoopVideo(
-                                    height = 190.dp,
-                                    cornerRadius = 24.dp
+                                    height = 140.dp,
+                                    cornerRadius = 20.dp
                                 )
                                 Text(
-                                    text = "No playlists yet",
-                                    style = MaterialTheme.typography.titleLarge,
+                                    text = "No custom playlists yet",
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = atm.textPrimary
                                 )
                                 Text(
-                                    text = "Create playlists, add songs from your library, and reorder them anytime.",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    text = "Create your own playlists to group and reorder songs anytime.",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = atm.textSecondary,
                                     textAlign = TextAlign.Center
                                 )
-                                Spacer(modifier = Modifier.height(6.dp))
                                 Button(
                                     onClick = { showCreateDialog = true },
                                     shape = RoundedCornerShape(16.dp),
@@ -581,6 +980,23 @@ fun PlaylistsScreen(
                 }
             }
         }
+    }
+
+    // Add song by YouTube ID or URL dialog
+    if (showAddByIdDialog) {
+        AddSongByIdDialog(
+            onSaveById = onSaveSongById,
+            onDismiss = { showAddByIdDialog = false }
+        )
+    }
+
+    // Confirm remove saved offline song dialog
+    entryToRemoveOffline?.let { entry ->
+        RemoveSavedSongDialog(
+            entry = entry,
+            onConfirmRemove = { onRemoveSavedSong(entry.trackId) },
+            onDismiss = { entryToRemoveOffline = null }
+        )
     }
 
     // Create Playlist Dialog

@@ -73,17 +73,19 @@ import com.example.ui.theme.FontScope
 import com.example.ui.theme.GalaFontResolver
 import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.ui.theme.ResolvedFontOption
+import com.example.ui.theme.TextWeightLevel
 import com.example.ui.theme.buildGalaTypography
 
 @Composable
 fun FontSelectorScreen(
     appliedFontId: String,
     appliedScope: FontScope,
+    appliedTextWeight: TextWeightLevel = TextWeightLevel.REGULAR,
     customFonts: List<CustomFontEntry>,
     fontStore: CustomFontStore,
-    onApplyFont: (String, FontScope) -> Unit,
+    onApplyFont: (String, FontScope, TextWeightLevel) -> Unit,
     onResetDefault: () -> Unit,
-    onPreviewOnHome: (ResolvedFontOption, FontScope) -> Unit,
+    onPreviewOnHome: (ResolvedFontOption, FontScope, TextWeightLevel) -> Unit,
     onImportFont: (Uri, String, String?, (CustomFontEntry) -> Unit) -> Unit,
     onDeleteCustomFont: (CustomFontEntry) -> Unit,
     onBack: () -> Unit,
@@ -96,6 +98,7 @@ fun FontSelectorScreen(
 
     var previewFontId by remember(appliedFontId) { mutableStateOf(appliedFontId) }
     var previewScope by remember(appliedScope) { mutableStateOf(appliedScope) }
+    var previewTextWeight by remember(appliedTextWeight) { mutableStateOf(appliedTextWeight) }
 
     val options = remember(customFonts) {
         GalaFontResolver.allOptions(context, customFonts, fontStore)
@@ -103,8 +106,8 @@ fun FontSelectorScreen(
     val previewOption = remember(options, previewFontId) {
         options.firstOrNull { it.id == previewFontId } ?: options.first()
     }
-    val previewTypography = remember(previewOption, previewScope) {
-        buildGalaTypography(previewOption, previewScope)
+    val previewTypography = remember(previewOption, previewScope, previewTextWeight) {
+        buildGalaTypography(previewOption, previewScope, previewTextWeight)
     }
 
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
@@ -134,7 +137,10 @@ fun FontSelectorScreen(
         }
     }
 
-    val hasUnappliedChanges = previewFontId != appliedFontId || previewScope != appliedScope
+    val hasUnappliedChanges =
+        previewFontId != appliedFontId ||
+            previewScope != appliedScope ||
+            previewTextWeight != appliedTextWeight
 
     Box(
         modifier = modifier
@@ -181,6 +187,7 @@ fun FontSelectorScreen(
                         feedback?.buttonTap()
                         previewFontId = BuiltInFontPreset.SYSTEM_DEFAULT.id
                         previewScope = FontScope.WHOLE_APP
+                        previewTextWeight = TextWeightLevel.REGULAR
                         onResetDefault()
                     },
                     modifier = Modifier.testTag("font_reset_button")
@@ -221,6 +228,61 @@ fun FontSelectorScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Text Weight selector
+                item(key = "text_weight_toggle") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Text Weight",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = atm.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = previewTextWeight.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = atm.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TextWeightLevel.entries.forEach { level ->
+                                val selected = previewTextWeight == level
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) atm.primary else Color.White.copy(alpha = 0.08f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            feedback?.tabSwitch()
+                                            previewTextWeight = level
+                                        }
+                                        .testTag("font_weight_${level.name.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = level.label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = level.previewSampleWeight
+                                            ),
+                                            color = if (selected) Color(0xFF04080C) else atm.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Target Scope toggle
                 item(key = "scope_toggle") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -269,7 +331,7 @@ fun FontSelectorScreen(
                     OutlinedButton(
                         onClick = {
                             feedback?.buttonTap()
-                            onPreviewOnHome(previewOption, previewScope)
+                            onPreviewOnHome(previewOption, previewScope, previewTextWeight)
                         },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(0.9.dp, Color.White.copy(alpha = 0.22f)),
@@ -394,7 +456,7 @@ fun FontSelectorScreen(
                 Button(
                     onClick = {
                         feedback?.buttonTap()
-                        onApplyFont(previewFontId, previewScope)
+                        onApplyFont(previewFontId, previewScope, previewTextWeight)
                     },
                     shape = RoundedCornerShape(50),
                     colors = ButtonDefaults.buttonColors(

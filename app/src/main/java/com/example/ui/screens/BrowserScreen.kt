@@ -143,6 +143,7 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.browser.BrowserShieldsEngine
+import com.example.browser.BrowserTabSnapshotCache
 import com.example.browser.LiveDownloadState
 import com.example.data.local.BrowserDownloadEntity
 import com.example.data.local.BrowserShortcutEntity
@@ -204,6 +205,7 @@ fun BrowserScreen(
     val liveDownloadStates by browserViewModel.liveDownloadStates.collectAsStateWithLifecycle()
     val tabs by browserViewModel.tabs.collectAsStateWithLifecycle()
     val activeTabId by browserViewModel.activeTabId.collectAsStateWithLifecycle()
+    val tabSnapshotVersion by browserViewModel.tabSnapshotVersion.collectAsStateWithLifecycle()
     val pendingUrl by browserViewModel.pendingUrl.collectAsStateWithLifecycle()
     val autoScrollEnabled by browserViewModel.autoScrollEnabled.collectAsStateWithLifecycle()
     val autoScrollPaused by browserViewModel.autoScrollPaused.collectAsStateWithLifecycle()
@@ -753,6 +755,14 @@ fun BrowserScreen(
                         IconButton(
                             onClick = {
                                 feedback?.buttonTap()
+                                val currentEntry = webViewPool[activeTab.id]
+                                BrowserTabSnapshotCache.capture(
+                                    context = context,
+                                    tabId = activeTab.id,
+                                    webView = currentEntry?.webView ?: webViewRef,
+                                    isSecret = activeTab.isSecret,
+                                    force = true
+                                )
                                 showTabSwitcher = true
                             },
                             modifier = Modifier
@@ -1404,8 +1414,25 @@ fun BrowserScreen(
             BrowserTabSwitcherOverlay(
                 tabs = tabs,
                 activeTabId = activeTabId,
-                onSelectTab = browserViewModel::selectTab,
+                snapshotVersion = tabSnapshotVersion,
+                onSelectTab = { targetId ->
+                    if (targetId != activeTabId) {
+                        val currentEntry = webViewPool[activeTabId]
+                        val curTab = tabs.firstOrNull { it.id == activeTabId }
+                        if (curTab != null) {
+                            BrowserTabSnapshotCache.capture(
+                                context = context,
+                                tabId = curTab.id,
+                                webView = currentEntry?.webView,
+                                isSecret = curTab.isSecret,
+                                force = true
+                            )
+                        }
+                    }
+                    browserViewModel.selectTab(targetId)
+                },
                 onCloseTab = browserViewModel::closeTab,
+                onReorderTabs = browserViewModel::reorderTabs,
                 onNewTab = { browserViewModel.newTab(isSecret = false) },
                 onNewSecretTab = { browserViewModel.newTab(isSecret = true) },
                 onCloseAllTabs = browserViewModel::closeAllTabs,
@@ -2180,7 +2207,7 @@ private fun BrowserWebViewPane(
                         view?.canGoForward() == true,
                         false
                     )
-                    if (newProgress >= 35 && currentEntry?.shieldsActive == true) {
+                    if (newProgress >= 15 && currentEntry?.shieldsActive == true) {
                         view?.evaluateJavascript(BrowserShieldsEngine.COSMETIC_FILTER_JS, null)
                     }
                 }
@@ -2220,11 +2247,15 @@ private fun BrowserWebViewPane(
                             val safeUrl = targetUrl.orEmpty()
                             val scheme = runCatching { Uri.parse(safeUrl).scheme?.lowercase() }.getOrNull()
                             if (scheme == "http" || scheme == "https") {
-                                val targetHost = BrowserShieldsEngine.normalizeHost(safeUrl)
-                                if (entry?.shieldsActive == true &&
-                                    (BrowserShieldsEngine.isPopupOrRedirectDomain(targetHost) ||
-                                        BrowserShieldsEngine.isBlockedDomain(targetHost))
-                                ) {
+                                val targetUri = runCatching { Uri.parse(safeUrl) }.getOrNull()
+                                val blockedByShields = entry?.shieldsActive == true && targetUri != null &&
+                                    BrowserShieldsEngine.shouldBlockRedirect(
+                                        targetUri = targetUri,
+                                        currentPageUrl = entry?.lastReportedUrl,
+                                        hasGesture = isUserGesture,
+                                        isRedirect = false
+                                    )
+                                if (blockedByShields) {
                                     currentOnBlockedRequest(entryTabId)
                                 } else {
                                     currentOnOpenNewTab(safeUrl, entryIsSecret)
@@ -2343,10 +2374,16 @@ private fun BrowserWebViewPane(
                     if (request != null && activeEntry?.shieldsActive == true) {
                         val reqUri = request.url
                         val reqUrl = reqUri?.toString().orEmpty()
+                        val effectivePageHost = activeEntry.currentPageHost.ifBlank {
+                            BrowserShieldsEngine.normalizeHost(
+                                request.requestHeaders?.get("Referer")
+                                    ?: request.requestHeaders?.get("referer")
+                            )
+                        }
                         if (BrowserShieldsEngine.shouldBlockRequest(
                                 requestUrl = reqUrl,
                                 requestHost = reqUri?.host,
-                                pageHost = activeEntry.currentPageHost,
+                                pageHost = effectivePageHost,
                                 isMainFrame = request.isForMainFrame
                             )
                         ) {
@@ -2398,6 +2435,11 @@ private fun BrowserWebViewPane(
                             )
                         }
                     }
+                    if (shieldsActive &&
+                        (safeUrl.startsWith("http://") || safeUrl.startsWith("https://"))
+                    ) {
+                        view?.evaluateJavascript(BrowserShieldsEngine.COSMETIC_FILTER_JS, null)
+                    }
                     currentOnResetBlockedCount(entryTabId)
                     currentOnPageStartedClearError(entryTabId)
                     entry?.lastReportedProgress = 12
@@ -2442,6 +2484,19 @@ private fun BrowserWebViewPane(
                     )
                     if (safeUrl.isNotBlank()) {
                         currentOnPageFinished(entryTabId, safeTitle, safeUrl)
+                        if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
+                            view?.postDelayed({
+                                if (entry?.isRendererDead != true && view.url == safeUrl) {
+                                    BrowserTabSnapshotCache.capture(
+                                        context = context,
+                                        tabId = entryTabId,
+                                        webView = view,
+                                        isSecret = entryIsSecret,
+                                        force = false
+                                    )
+                                }
+                            }, 320L)
+                        }
                     }
                 }
 

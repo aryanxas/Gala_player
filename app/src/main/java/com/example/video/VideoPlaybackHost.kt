@@ -23,7 +23,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -108,13 +110,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -364,6 +371,14 @@ fun VideoPlayerViewerOverlay(
     var rememberedSubId by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
     var rememberedSubLang by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
     var appliedTrackMemKey by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
+
+    // Free-form drag-and-drop subtitle positioning state
+    var isDraggingSubtitle by remember { mutableStateOf(false) }
+    var frozenSubtitleLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var containerSizePx by remember { mutableStateOf(IntSize.Zero) }
+    var subtitleSizePx by remember { mutableStateOf(IntSize.Zero) }
+    var subtitleLastTopLeftPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var dragSubtitleTopLeftPx by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
     // Buffered brightness change persisted once on drag end/cancel/dispose instead of 60-120Hz disk writes
     val pendingSavedBrightnessRef = remember { AtomicReference<Float?>(null) }
@@ -938,9 +953,9 @@ fun VideoPlayerViewerOverlay(
         seekPreviewBitmap = seekExtractor.loadFrame(currentVideo, dragPreviewPosMs)
     }
 
-    // Auto-hide controls & transient gesture badge
-    LaunchedEffect(controlsVisible, isPlaying, isDraggingSeek, showSpeedMenu, showAudioSubSheet, playbackError) {
-        if (controlsVisible && isPlaying && !isDraggingSeek && !showSpeedMenu && !showAudioSubSheet && playbackError == null) {
+    // Auto-hide controls & transient gesture badge (paused while dragging subtitles)
+    LaunchedEffect(controlsVisible, isPlaying, isDraggingSeek, isDraggingSubtitle, showSpeedMenu, showAudioSubSheet, playbackError) {
+        if (controlsVisible && isPlaying && !isDraggingSeek && !isDraggingSubtitle && !showSpeedMenu && !showAudioSubSheet && playbackError == null) {
             delay(3_800L)
             controlsVisible = false
         }
@@ -967,6 +982,7 @@ fun VideoPlayerViewerOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged { containerSizePx = it }
     ) {
         // Video Surface (TextureView so Compose transforms/overlays layer cleanly)
         AndroidView(
@@ -1119,8 +1135,8 @@ fun VideoPlayerViewerOverlay(
                 }
         )
 
-        // Styled Subtitle Overlay (supports external SRT/VTT with instant offset + embedded tracks)
-        val displayedSubtitleLines = remember(
+        // Styled Subtitle Overlay with free-form touch/mouse drag-and-drop positioning
+        val liveSubtitleLines = remember(
             subtitlesEnabled,
             externalSubtitleCues,
             positionMs,
@@ -1137,34 +1153,162 @@ fun VideoPlayerViewerOverlay(
                 else -> subtitleLines
             }
         }
+        val displayedSubtitleLines = if (isDraggingSubtitle && frozenSubtitleLines.isNotEmpty()) {
+            frozenSubtitleLines
+        } else {
+            liveSubtitleLines
+        }
         val subStyle = settings.subtitleStyle
+        val density = LocalDensity.current
+        val subPadPx = with(density) { 12.dp.toPx() }
+        val topBarClampPx = with(density) { if (controlsVisible) 58.dp.toPx() else 8.dp.toPx() }
+        val bottomBarClampPx = with(density) { if (controlsVisible) 88.dp.toPx() else 8.dp.toPx() }
+
         if (displayedSubtitleLines.isNotEmpty() && playbackError == null) {
-            val subAlignment = when (subStyle.position) {
-                SubtitlePosition.TOP -> Alignment.TopCenter
-                SubtitlePosition.MID_LOWER, SubtitlePosition.BOTTOM -> Alignment.BottomCenter
-            }
-            val subModifier = when (subStyle.position) {
-                SubtitlePosition.TOP -> Modifier
-                    .align(subAlignment)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 24.dp, vertical = if (controlsVisible) 74.dp else 28.dp)
-                SubtitlePosition.MID_LOWER -> Modifier
-                    .align(subAlignment)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = if (controlsVisible) 160.dp else 96.dp)
-                SubtitlePosition.BOTTOM -> Modifier
-                    .align(subAlignment)
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = if (controlsVisible) 108.dp else 30.dp)
+            val isCustomDragged = isDraggingSubtitle || subStyle.positionMode == SubtitlePositionMode.CUSTOM_DRAGGED
+            val customTopLeft = if (isCustomDragged && containerSizePx.width > 0 && containerSizePx.height > 0) {
+                val activeDrag = dragSubtitleTopLeftPx
+                if (activeDrag != null) {
+                    SubtitlePositionPolicy.clampTopLeftPx(
+                        rawX = activeDrag.first,
+                        rawY = activeDrag.second,
+                        containerW = containerSizePx.width.toFloat(),
+                        containerH = containerSizePx.height.toFloat(),
+                        subtitleW = subtitleSizePx.width.toFloat(),
+                        subtitleH = subtitleSizePx.height.toFloat(),
+                        padPx = subPadPx,
+                        topBarPx = topBarClampPx,
+                        bottomBarPx = bottomBarClampPx
+                    )
+                } else {
+                    SubtitlePositionPolicy.topLeftFromNormalized(
+                        normX = subStyle.customX,
+                        normY = subStyle.customY,
+                        containerW = containerSizePx.width.toFloat(),
+                        containerH = containerSizePx.height.toFloat(),
+                        subtitleW = subtitleSizePx.width.toFloat(),
+                        subtitleH = subtitleSizePx.height.toFloat(),
+                        padPx = subPadPx,
+                        topBarPx = topBarClampPx,
+                        bottomBarPx = bottomBarClampPx
+                    )
+                }
+            } else null
+
+            val subModifier = if (customTopLeft != null) {
+                Modifier
+                    .align(Alignment.TopStart)
+                    .offset { IntOffset(customTopLeft.first.roundToInt(), customTopLeft.second.roundToInt()) }
+            } else {
+                when (subStyle.position) {
+                    SubtitlePosition.TOP -> Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 24.dp, vertical = if (controlsVisible) 74.dp else 28.dp)
+                    SubtitlePosition.MID_LOWER -> Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = if (controlsVisible) 160.dp else 96.dp)
+                    SubtitlePosition.BOTTOM -> Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = if (controlsVisible) 108.dp else 30.dp)
+                }
             }
             val needsShadow = subStyle.background == SubtitleBgMode.NONE || subStyle.background == SubtitleBgMode.SOFT
+            val latestCustomTopLeft by rememberUpdatedState(customTopLeft)
+            val latestDisplayedLines by rememberUpdatedState(displayedSubtitleLines)
+
             Box(
                 modifier = subModifier
+                    .onSizeChanged { subtitleSizePx = it }
+                    .onGloballyPositioned { coords ->
+                        val pos = coords.positionInParent()
+                        subtitleLastTopLeftPx = pos.x to pos.y
+                    }
+                    .pointerInput(isLocked, playbackError, containerSizePx) {
+                        if (isLocked || playbackError != null) return@pointerInput
+                        detectDragGestures(
+                            onDragStart = {
+                                haptic.performHapticFeedback(
+                                    androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove
+                                )
+                                frozenSubtitleLines = latestDisplayedLines
+                                isDraggingSubtitle = true
+                                controlsVisible = false
+                                val startPos = latestCustomTopLeft ?: subtitleLastTopLeftPx ?: (subPadPx to subPadPx)
+                                dragSubtitleTopLeftPx = startPos
+                            },
+                            onDragEnd = {
+                                val finalPos = dragSubtitleTopLeftPx
+                                if (finalPos != null && containerSizePx.width > 0 && containerSizePx.height > 0) {
+                                    val clamped = SubtitlePositionPolicy.clampTopLeftPx(
+                                        rawX = finalPos.first,
+                                        rawY = finalPos.second,
+                                        containerW = containerSizePx.width.toFloat(),
+                                        containerH = containerSizePx.height.toFloat(),
+                                        subtitleW = subtitleSizePx.width.toFloat(),
+                                        subtitleH = subtitleSizePx.height.toFloat(),
+                                        padPx = subPadPx,
+                                        topBarPx = with(density) { 8.dp.toPx() },
+                                        bottomBarPx = with(density) { 8.dp.toPx() }
+                                    )
+                                    val (normX, normY) = SubtitlePositionPolicy.normalizedFromTopLeft(
+                                        leftPx = clamped.first,
+                                        topPx = clamped.second,
+                                        containerW = containerSizePx.width.toFloat(),
+                                        containerH = containerSizePx.height.toFloat(),
+                                        subtitleW = subtitleSizePx.width.toFloat(),
+                                        subtitleH = subtitleSizePx.height.toFloat()
+                                    )
+                                    latestOnUpdateSettings(
+                                        latestSettings.copy(
+                                            subtitleStyle = latestSettings.subtitleStyle.copy(
+                                                positionMode = SubtitlePositionMode.CUSTOM_DRAGGED,
+                                                customX = normX,
+                                                customY = normY
+                                            )
+                                        )
+                                    )
+                                }
+                                isDraggingSubtitle = false
+                                dragSubtitleTopLeftPx = null
+                                frozenSubtitleLines = emptyList()
+                            },
+                            onDragCancel = {
+                                isDraggingSubtitle = false
+                                dragSubtitleTopLeftPx = null
+                                frozenSubtitleLines = emptyList()
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val current = dragSubtitleTopLeftPx ?: latestCustomTopLeft ?: subtitleLastTopLeftPx ?: return@detectDragGestures
+                                val next = SubtitlePositionPolicy.clampTopLeftPx(
+                                    rawX = current.first + dragAmount.x,
+                                    rawY = current.second + dragAmount.y,
+                                    containerW = containerSizePx.width.toFloat(),
+                                    containerH = containerSizePx.height.toFloat(),
+                                    subtitleW = subtitleSizePx.width.toFloat(),
+                                    subtitleH = subtitleSizePx.height.toFloat(),
+                                    padPx = subPadPx,
+                                    topBarPx = with(density) { 8.dp.toPx() },
+                                    bottomBarPx = with(density) { 8.dp.toPx() }
+                                )
+                                dragSubtitleTopLeftPx = next
+                            }
+                        )
+                    }
                     .clip(RoundedCornerShape(10.dp))
+                    .then(
+                        if (isDraggingSubtitle) {
+                            Modifier.border(1.2.dp, Color(0xFF3B82F6).copy(alpha = 0.85f), RoundedCornerShape(10.dp))
+                        } else Modifier
+                    )
                     .background(Color.Black.copy(alpha = subStyle.background.alpha))
                     .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("vp_subtitle_overlay")
             ) {
                 Text(
                     text = displayedSubtitleLines.joinToString("\n"),
@@ -1812,101 +1956,100 @@ fun VideoPlayerViewerOverlay(
             )
         }
 
-        // Audio Boost, Track Selector, External Subtitles & Live Style Sheet
-        if (showAudioSubSheet) {
-            VideoAudioSubtitlesSheet(
-                audioTracks = audioTrackOptions,
-                subtitleTracks = subtitleTrackOptions,
-                audioBoostPct = audioBoostPct,
-                boostSupported = boostSupported,
-                subtitlesEnabled = subtitlesEnabled,
-                externalSubtitleName = externalSubtitleName,
-                subtitleOffsetMs = subtitleOffsetMs,
-                subtitleStyle = settings.subtitleStyle,
-                onSelectAudioTrack = { option ->
-                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                    if (option == null) {
-                        builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                        rememberedAudioId = null
-                        rememberedAudioLang = null
-                    } else {
-                        val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex)?.mediaTrackGroup
-                        if (group != null) {
-                            builder.setOverrideForType(TrackSelectionOverride(group, option.trackIndex))
-                            rememberedAudioId = option.id
-                            rememberedAudioLang = option.language
-                        }
+        // Audio Boost, Track Selector, External Subtitles & Live Style right-side panel
+        VideoAudioSubtitlesSheet(
+            visible = showAudioSubSheet,
+            audioTracks = audioTrackOptions,
+            subtitleTracks = subtitleTrackOptions,
+            audioBoostPct = audioBoostPct,
+            boostSupported = boostSupported,
+            subtitlesEnabled = subtitlesEnabled,
+            externalSubtitleName = externalSubtitleName,
+            subtitleOffsetMs = subtitleOffsetMs,
+            subtitleStyle = settings.subtitleStyle,
+            onSelectAudioTrack = { option ->
+                val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                if (option == null) {
+                    builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    rememberedAudioId = null
+                    rememberedAudioLang = null
+                } else {
+                    val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex)?.mediaTrackGroup
+                    if (group != null) {
+                        builder.setOverrideForType(TrackSelectionOverride(group, option.trackIndex))
+                        rememberedAudioId = option.id
+                        rememberedAudioLang = option.language
                     }
-                    exoPlayer.trackSelectionParameters = builder.build()
-                    persistCurrentTrackMemory(
-                        audioId = option?.id,
-                        audioLang = option?.language
-                    )
-                },
-                onAudioBoostChange = { nextPct ->
-                    audioBoostPct = nextPct.coerceIn(100, 200)
-                },
-                onToggleSubtitles = { enabled ->
-                    subtitlesEnabled = enabled
-                    onUpdateSettings(settings.copy(showSubtitles = enabled))
-                    persistCurrentTrackMemory(subEnabled = enabled)
-                },
-                onSelectSubtitleTrack = { option ->
-                    externalSubtitleUri = null
-                    externalSubtitleName = null
-                    externalSubtitleCues = emptyList()
-                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                    if (option == null) {
-                        builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        subtitlesEnabled = false
-                        rememberedSubId = null
-                        rememberedSubLang = null
-                    } else {
-                        val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex)?.mediaTrackGroup
-                        if (group != null) {
-                            subtitlesEnabled = true
-                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                            builder.setOverrideForType(TrackSelectionOverride(group, option.trackIndex))
-                            rememberedSubId = option.id
-                            rememberedSubLang = option.language
-                        }
+                }
+                exoPlayer.trackSelectionParameters = builder.build()
+                persistCurrentTrackMemory(
+                    audioId = option?.id,
+                    audioLang = option?.language
+                )
+            },
+            onAudioBoostChange = { nextPct ->
+                audioBoostPct = nextPct.coerceIn(100, 200)
+            },
+            onToggleSubtitles = { enabled ->
+                subtitlesEnabled = enabled
+                onUpdateSettings(settings.copy(showSubtitles = enabled))
+                persistCurrentTrackMemory(subEnabled = enabled)
+            },
+            onSelectSubtitleTrack = { option ->
+                externalSubtitleUri = null
+                externalSubtitleName = null
+                externalSubtitleCues = emptyList()
+                val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                if (option == null) {
+                    builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    subtitlesEnabled = false
+                    rememberedSubId = null
+                    rememberedSubLang = null
+                } else {
+                    val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex)?.mediaTrackGroup
+                    if (group != null) {
+                        subtitlesEnabled = true
+                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        builder.setOverrideForType(TrackSelectionOverride(group, option.trackIndex))
+                        rememberedSubId = option.id
+                        rememberedSubLang = option.language
                     }
-                    exoPlayer.trackSelectionParameters = builder.build()
-                    persistCurrentTrackMemory(
-                        subId = option?.id,
-                        subLang = option?.language,
-                        subEnabled = option != null,
-                        extUri = null,
-                        extName = null
-                    )
-                },
-                onPickExternalSubtitle = {
-                    externalSubPicker.launch(
-                        arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")
-                    )
-                },
-                onClearExternalSubtitle = {
-                    externalSubtitleUri = null
-                    externalSubtitleName = null
-                    externalSubtitleCues = emptyList()
-                    persistCurrentTrackMemory(extUri = null, extName = null)
-                    onShowMessage("External subtitle removed")
-                },
-                onAdjustSubtitleOffset = { deltaMs ->
-                    val next = (subtitleOffsetMs + deltaMs).coerceIn(-10_000L, 10_000L)
-                    subtitleOffsetMs = next
-                    persistCurrentTrackMemory(offsetMs = next)
-                },
-                onResetSubtitleOffset = {
-                    subtitleOffsetMs = 0L
-                    persistCurrentTrackMemory(offsetMs = 0L)
-                },
-                onUpdateSubtitleStyle = { nextStyle ->
-                    onUpdateSettings(settings.copy(subtitleStyle = nextStyle))
-                },
-                onDismiss = { showAudioSubSheet = false }
-            )
-        }
+                }
+                exoPlayer.trackSelectionParameters = builder.build()
+                persistCurrentTrackMemory(
+                    subId = option?.id,
+                    subLang = option?.language,
+                    subEnabled = option != null,
+                    extUri = null,
+                    extName = null
+                )
+            },
+            onPickExternalSubtitle = {
+                externalSubPicker.launch(
+                    arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")
+                )
+            },
+            onClearExternalSubtitle = {
+                externalSubtitleUri = null
+                externalSubtitleName = null
+                externalSubtitleCues = emptyList()
+                persistCurrentTrackMemory(extUri = null, extName = null)
+                onShowMessage("External subtitle removed")
+            },
+            onAdjustSubtitleOffset = { deltaMs ->
+                val next = (subtitleOffsetMs + deltaMs).coerceIn(-10_000L, 10_000L)
+                subtitleOffsetMs = next
+                persistCurrentTrackMemory(offsetMs = next)
+            },
+            onResetSubtitleOffset = {
+                subtitleOffsetMs = 0L
+                persistCurrentTrackMemory(offsetMs = 0L)
+            },
+            onUpdateSubtitleStyle = { nextStyle ->
+                onUpdateSettings(settings.copy(subtitleStyle = nextStyle))
+            },
+            onDismiss = { showAudioSubSheet = false }
+        )
     }
 }
 

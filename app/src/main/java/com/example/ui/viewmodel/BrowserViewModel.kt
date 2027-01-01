@@ -22,6 +22,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.content.Context
+import com.example.browser.BrowserTabSnapshotCache
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -64,11 +68,76 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val liveDownloadStates: StateFlow<Map<Long, LiveDownloadState>> = downloadEngine.liveStates
 
-    private val _tabs = MutableStateFlow(listOf(BrowserTabState()))
+    private val tabPrefs = application.getSharedPreferences("gala_browser_tabs_prefs", Context.MODE_PRIVATE)
+
+    private val initialTabsAndActive: Pair<List<BrowserTabState>, String> = loadPersistedTabs()
+
+    private val _tabs = MutableStateFlow(initialTabsAndActive.first)
     val tabs: StateFlow<List<BrowserTabState>> = _tabs.asStateFlow()
 
-    private val _activeTabId = MutableStateFlow(_tabs.value.first().id)
+    private val _activeTabId = MutableStateFlow(initialTabsAndActive.second)
     val activeTabId: StateFlow<String> = _activeTabId.asStateFlow()
+
+    val tabSnapshotVersion: StateFlow<Int> = BrowserTabSnapshotCache.version
+
+    init {
+        BrowserTabSnapshotCache.preloadFromDisk(
+            application,
+            initialTabsAndActive.first.filterNot { it.isSecret }.map { it.id }
+        )
+    }
+
+    private fun loadPersistedTabs(): Pair<List<BrowserTabState>, String> {
+        val raw = tabPrefs.getString("tabs_json", null)
+        val savedActiveId = tabPrefs.getString("active_tab_id", null)
+        if (!raw.isNullOrBlank()) {
+            val parsed = runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                        val url = obj.optString("url").orEmpty()
+                        val title = obj.optString("title").ifBlank { "New Tab" }
+                        add(
+                            BrowserTabState(
+                                id = id,
+                                title = title,
+                                url = url,
+                                progress = 0,
+                                isLoading = false,
+                                isSecret = false
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) {
+                val active = parsed.firstOrNull { it.id == savedActiveId }?.id ?: parsed.first().id
+                return parsed to active
+            }
+        }
+        val fresh = BrowserTabState()
+        return listOf(fresh) to fresh.id
+    }
+
+    private fun persistNormalTabsAsync() {
+        val normalTabs = _tabs.value.filterNot { it.isSecret }
+        val activeId = _activeTabId.value
+        val arr = JSONArray()
+        for (tab in normalTabs) {
+            arr.put(
+                JSONObject()
+                    .put("id", tab.id)
+                    .put("title", tab.title)
+                    .put("url", tab.url)
+            )
+        }
+        tabPrefs.edit()
+            .putString("tabs_json", arr.toString())
+            .putString("active_tab_id", activeId)
+            .apply()
+    }
 
     private val _pendingUrl = MutableStateFlow<Pair<String, Long>?>(null)
     val pendingUrl: StateFlow<Pair<String, Long>?> = _pendingUrl.asStateFlow()
@@ -145,6 +214,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun goHome() {
         val tabId = _activeTabId.value
+        BrowserTabSnapshotCache.remove(app, tabId)
         updateTab(tabId) {
             it.copy(
                 title = if (it.isSecret) "Secret Tab" else "New Tab",
@@ -155,6 +225,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 canGoForward = false
             )
         }
+        persistNormalTabsAsync()
     }
 
     fun newTab(initialUrl: String = "", isSecret: Boolean = false) {
@@ -167,11 +238,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
         _tabs.update { it + tab }
         _activeTabId.value = tab.id
+        if (!isSecret) persistNormalTabsAsync()
     }
 
     fun selectTab(tabId: String) {
         if (_tabs.value.any { it.id == tabId }) {
             _activeTabId.value = tabId
+            if (_tabs.value.firstOrNull { it.id == tabId }?.isSecret == false) {
+                persistNormalTabsAsync()
+            }
+        }
+    }
+
+    fun reorderTabs(fromTabId: String, toTabId: String) {
+        if (fromTabId == toTabId) return
+        var moved = false
+        _tabs.update { list ->
+            val fromIndex = list.indexOfFirst { it.id == fromTabId }
+            val toIndex = list.indexOfFirst { it.id == toTabId }
+            if (fromIndex == -1 || toIndex == -1 || fromIndex == toIndex) return@update list
+            if (list[fromIndex].isSecret != list[toIndex].isSecret) return@update list
+            val mutable = list.toMutableList()
+            val item = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, item)
+            moved = true
+            mutable
+        }
+        if (moved) {
+            persistNormalTabsAsync()
         }
     }
 
@@ -180,6 +274,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val current = _tabs.value
         blockedCounters.remove(tabId)
         _blockedCountByTab.update { it - tabId }
+        BrowserTabSnapshotCache.remove(app, tabId)
         if (current.size <= 1) {
             if (closing?.isSecret == true) {
                 val fresh = BrowserTabState(isSecret = false)
@@ -188,6 +283,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 goHome()
             }
+            persistNormalTabsAsync()
             return
         }
         val nextList = current.filterNot { it.id == tabId }
@@ -195,9 +291,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (_activeTabId.value == tabId) {
             _activeTabId.value = nextList.last().id
         }
+        persistNormalTabsAsync()
     }
 
     fun closeAllTabs(secretOnly: Boolean? = null) {
+        val removedIds = when (secretOnly) {
+            true -> _tabs.value.filter { it.isSecret }.map { it.id }
+            false -> _tabs.value.filterNot { it.isSecret }.map { it.id }
+            null -> _tabs.value.map { it.id }
+        }
+        BrowserTabSnapshotCache.clearAll(app, removedIds)
         val remaining = when (secretOnly) {
             true -> _tabs.value.filterNot { it.isSecret }
             false -> _tabs.value.filter { it.isSecret }
@@ -213,6 +316,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _activeTabId.value = remaining.last().id
             }
         }
+        persistNormalTabsAsync()
     }
 
     fun updateTabState(
@@ -225,6 +329,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         canGoForward: Boolean? = null,
         allowBlankTitle: Boolean = false
     ) {
+        var shouldPersist = false
         updateTab(tabId) { tab ->
             val nextTitle = when {
                 title == null -> tab.title
@@ -235,14 +340,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     ?: if (tab.isSecret) "Secret Tab" else "New Tab"
                 else -> tab.title
             }
+            val nextUrl = url ?: tab.url
+            if (!tab.isSecret && (nextUrl != tab.url || nextTitle != tab.title)) {
+                shouldPersist = true
+            }
             tab.copy(
                 title = nextTitle,
-                url = url ?: tab.url,
+                url = nextUrl,
                 progress = progress ?: tab.progress,
                 isLoading = isLoading ?: tab.isLoading,
                 canGoBack = canGoBack ?: tab.canGoBack,
                 canGoForward = canGoForward ?: tab.canGoForward
             )
+        }
+        if (shouldPersist) {
+            persistNormalTabsAsync()
         }
     }
 
