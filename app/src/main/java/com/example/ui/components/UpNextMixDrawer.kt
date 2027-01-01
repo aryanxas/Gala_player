@@ -294,6 +294,9 @@ fun FullQueueOverlay(
     onOpenAsInteractiveFallback: () -> Unit,
     onMoveAsTrack: (Int, Int) -> Unit,
     onRemoveAsTrack: (String) -> Unit,
+    preloadCount: Int = 0,
+    onSetPreloadCount: (Int) -> Unit = {},
+    preloadedProgressByUrl: Map<String, Float> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
@@ -716,6 +719,77 @@ fun FullQueueOverlay(
                 }
             }
 
+            // Compact 50% audio preload slider (Off, 1..15) for upcoming songs below NOW PLAYING
+            if (!isOfflineMode) {
+                item(key = "queue_preload_slider_panel") {
+                    val activeList = if (queueSource == QueueSource.YT) ytState.tracks else asState.tracks
+                    val curIdx = if (queueSource == QueueSource.YT) {
+                        activeList.indexOfFirst { it.pageUrl == ytState.activePageUrl }
+                    } else {
+                        activeList.indexOfFirst { it.pageUrl == asState.activeTrackKey }
+                    }
+                    val startIdx = (curIdx + 1).coerceAtLeast(0)
+                    val targetTracks = if (preloadCount > 0 && startIdx < activeList.size) {
+                        activeList.subList(startIdx, minOf(startIdx + preloadCount, activeList.size))
+                    } else emptyList()
+                    val readyCount = targetTracks.count { (preloadedProgressByUrl[it.pageUrl] ?: 0f) >= 1f }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White.copy(alpha = 0.055f),
+                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.10f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("queue_preload_slider_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (preloadCount > 0) {
+                                        "Preload next $preloadCount · 50% audio"
+                                    } else {
+                                        "Preload upcoming songs: Off"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp
+                                    ),
+                                    color = if (preloadCount > 0) atm.primary else Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (preloadCount > 0 && targetTracks.isNotEmpty()) {
+                                    Text(
+                                        text = "$readyCount/${targetTracks.size} ready",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 10.5.sp
+                                        ),
+                                        color = if (readyCount == targetTracks.size) {
+                                            Color(0xFF4ADE80)
+                                        } else {
+                                            Color.White.copy(alpha = 0.62f)
+                                        }
+                                    )
+                                }
+                            }
+                            PreloadStopSlider(
+                                preloadCount = preloadCount,
+                                onSelectPreloadCount = onSetPreloadCount,
+                                accentColor = atm.primary,
+                                testTag = "queue_preload_15stop_slider"
+                            )
+                        }
+                    }
+                }
+            }
+
             // Banners & body for selected queue source
             when (queueSource) {
                 QueueSource.YT -> {
@@ -780,6 +854,7 @@ fun FullQueueOverlay(
                                     isResolving = isResolving,
                                     isPreResolving = false,
                                     isYtResolved = false,
+                                    preloadProgress = preloadedProgressByUrl[track.pageUrl] ?: 0f,
                                     resolveErrorText = null,
                                     onPlay = { onPlayYtTrack(track) },
                                     onMoveUp = { onMoveYtTrack(index, index - 1) },
@@ -939,6 +1014,7 @@ fun FullQueueOverlay(
                                         isResolving = isResolving,
                                         isPreResolving = isPreResolving,
                                         isYtResolved = isYtReady,
+                                        preloadProgress = preloadedProgressByUrl[track.pageUrl] ?: 0f,
                                         resolveErrorText = rowErr,
                                         onPlay = { onPlayAsTrack(track) },
                                         onMoveUp = {
@@ -1535,6 +1611,7 @@ private fun UpNextTrackRow(
     isResolving: Boolean,
     isPreResolving: Boolean,
     isYtResolved: Boolean,
+    preloadProgress: Float = 0f,
     resolveErrorText: String?,
     onPlay: () -> Unit,
     onMoveUp: () -> Unit,
@@ -1625,6 +1702,35 @@ private fun UpNextTrackRow(
         }
 
         when {
+            preloadProgress in 0.01f..0.99f -> {
+                CircularProgressIndicator(
+                    progress = { preloadProgress.coerceIn(0.08f, 0.99f) },
+                    color = atm.primary,
+                    trackColor = Color.White.copy(alpha = 0.14f),
+                    strokeWidth = 1.8.dp,
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(13.dp)
+                )
+            }
+            preloadProgress >= 1f -> {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF4ADE80).copy(alpha = 0.16f),
+                    border = BorderStroke(0.5.dp, Color(0xFF4ADE80).copy(alpha = 0.45f)),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Text(
+                        text = "50%",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = Color(0xFF4ADE80),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                    )
+                }
+            }
             isPreResolving -> {
                 CircularProgressIndicator(
                     color = atm.primary.copy(alpha = 0.72f),

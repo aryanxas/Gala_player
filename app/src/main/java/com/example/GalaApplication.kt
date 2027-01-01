@@ -75,6 +75,8 @@ class GalaApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var savedSongsStore: SavedSongsStore
         private set
+    lateinit var shareMediaDownloadManager: com.example.share.ShareMediaDownloadManager
+        private set
 
     private val _externalPlaybackActions = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val externalPlaybackActions: SharedFlow<String> = _externalPlaybackActions.asSharedFlow()
@@ -155,6 +157,7 @@ class GalaApplication : Application(), ImageLoaderFactory {
         effectsController = AudioEffectsController()
         mediaCache = GalaMediaCache(this, initialMaxMb = 500)
         savedSongsStore = SavedSongsStore(this)
+        shareMediaDownloadManager = com.example.share.ShareMediaDownloadManager(this)
         playbackClient = PlaybackControllerClient(this)
         uiFeedback = UiFeedbackManager(this)
         appScope.launch {

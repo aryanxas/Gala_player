@@ -64,6 +64,11 @@ data class GalaPreferences(
     val browserDownloadThreads: Int = 8,
     val browserShieldsEnabled: Boolean = true,
     val browserShieldsDisabledHosts: Set<String> = emptySet(),
+    val browserShieldsLevel: com.example.browser.ShieldsLevel = com.example.browser.ShieldsLevel.MAX,
+    val browserShieldsSiteOverrides: String = "",
+    val browserShieldsHostAllowlist: Set<String> = emptySet(),
+    val browserBottomToolbar: Boolean = false,
+    val browserForceDarkWeb: Boolean = false,
     val updateRepoSlug: String = AppPreferencesRepository.DEFAULT_UPDATE_REPO_SLUG,
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
@@ -151,6 +156,11 @@ class AppPreferencesRepository(private val context: Context) {
         val BROWSER_DOWNLOAD_THREADS = intPreferencesKey("browser_download_threads")
         val BROWSER_SHIELDS_ENABLED = booleanPreferencesKey("browser_shields_enabled")
         val BROWSER_SHIELDS_DISABLED_HOSTS = stringSetPreferencesKey("browser_shields_disabled_hosts")
+        val BROWSER_SHIELDS_LEVEL = stringPreferencesKey("browser_shields_level")
+        val BROWSER_SHIELDS_SITE_OVERRIDES = stringPreferencesKey("browser_shields_site_overrides")
+        val BROWSER_SHIELDS_HOST_ALLOWLIST = stringSetPreferencesKey("browser_shields_host_allowlist")
+        val BROWSER_BOTTOM_TOOLBAR = booleanPreferencesKey("browser_bottom_toolbar")
+        val BROWSER_FORCE_DARK_WEB = booleanPreferencesKey("browser_force_dark_web")
         val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check_ms")
@@ -212,7 +222,7 @@ class AppPreferencesRepository(private val context: Context) {
                 com.example.ui.theme.FontScope.entries.firstOrNull { it.name == name }
             } ?: com.example.ui.theme.FontScope.WHOLE_APP,
             textWeightLevel = com.example.ui.theme.TextWeightLevel.fromName(prefs[Keys.TEXT_WEIGHT_LEVEL]),
-            playlistPreloadFullCount = (prefs[Keys.PLAYLIST_PRELOAD_FULL_COUNT] ?: 0).coerceIn(0, 10),
+            playlistPreloadFullCount = (prefs[Keys.PLAYLIST_PRELOAD_FULL_COUNT] ?: 0).coerceIn(0, 15),
             glassConfig = com.example.ui.theme.GlassConfig(
                 preset = prefs[Keys.GLASS_PRESET]?.let { name ->
                     com.example.ui.theme.GlassPreset.entries.firstOrNull { it.name == name }
@@ -272,6 +282,11 @@ class AppPreferencesRepository(private val context: Context) {
             browserDownloadThreads = (prefs[Keys.BROWSER_DOWNLOAD_THREADS] ?: 8).coerceIn(1, 16),
             browserShieldsEnabled = prefs[Keys.BROWSER_SHIELDS_ENABLED] ?: true,
             browserShieldsDisabledHosts = prefs[Keys.BROWSER_SHIELDS_DISABLED_HOSTS] ?: emptySet(),
+            browserShieldsLevel = com.example.browser.ShieldsLevel.fromName(prefs[Keys.BROWSER_SHIELDS_LEVEL]),
+            browserShieldsSiteOverrides = prefs[Keys.BROWSER_SHIELDS_SITE_OVERRIDES] ?: "",
+            browserShieldsHostAllowlist = prefs[Keys.BROWSER_SHIELDS_HOST_ALLOWLIST] ?: emptySet(),
+            browserBottomToolbar = prefs[Keys.BROWSER_BOTTOM_TOOLBAR] ?: false,
+            browserForceDarkWeb = prefs[Keys.BROWSER_FORCE_DARK_WEB] ?: false,
             updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.takeIf { it.isNotBlank() } ?: DEFAULT_UPDATE_REPO_SLUG,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK] ?: 0L,
@@ -362,7 +377,7 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun setPlaylistPreloadFullCount(count: Int) {
-        context.galaDataStore.edit { it[Keys.PLAYLIST_PRELOAD_FULL_COUNT] = count.coerceIn(0, 10) }
+        context.galaDataStore.edit { it[Keys.PLAYLIST_PRELOAD_FULL_COUNT] = count.coerceIn(0, 15) }
     }
 
     suspend fun setGlassPreset(preset: com.example.ui.theme.GlassPreset) {
@@ -602,6 +617,45 @@ class AppPreferencesRepository(private val context: Context) {
             }
             prefs[Keys.BROWSER_SHIELDS_DISABLED_HOSTS] = current
         }
+    }
+
+    suspend fun setBrowserShieldsLevel(level: com.example.browser.ShieldsLevel) {
+        context.galaDataStore.edit { it[Keys.BROWSER_SHIELDS_LEVEL] = level.name }
+    }
+
+    suspend fun setBrowserSiteShieldsOverride(host: String, level: com.example.browser.ShieldsLevel?) {
+        val clean = com.example.browser.BrowserShieldsEngine.normalizeHost(host)
+        if (clean.isEmpty()) return
+        context.galaDataStore.edit { prefs ->
+            val current = com.example.browser.BrowserShieldsPolicy
+                .parseSiteOverrides(prefs[Keys.BROWSER_SHIELDS_SITE_OVERRIDES])
+                .toMutableMap()
+            if (level == null) {
+                current.remove(clean)
+            } else {
+                current[clean] = level
+            }
+            prefs[Keys.BROWSER_SHIELDS_SITE_OVERRIDES] =
+                com.example.browser.BrowserShieldsPolicy.encodeSiteOverrides(current)
+        }
+    }
+
+    suspend fun toggleBrowserShieldsHostAllowlist(host: String) {
+        val clean = com.example.browser.BrowserShieldsEngine.normalizeHost(host)
+        if (clean.isEmpty()) return
+        context.galaDataStore.edit { prefs ->
+            val current = (prefs[Keys.BROWSER_SHIELDS_HOST_ALLOWLIST] ?: emptySet()).toMutableSet()
+            if (!current.add(clean)) current.remove(clean)
+            prefs[Keys.BROWSER_SHIELDS_HOST_ALLOWLIST] = current
+        }
+    }
+
+    suspend fun setBrowserBottomToolbar(enabled: Boolean) {
+        context.galaDataStore.edit { it[Keys.BROWSER_BOTTOM_TOOLBAR] = enabled }
+    }
+
+    suspend fun setBrowserForceDarkWeb(enabled: Boolean) {
+        context.galaDataStore.edit { it[Keys.BROWSER_FORCE_DARK_WEB] = enabled }
     }
 
     suspend fun setUpdateRepoSlug(slug: String) {

@@ -19,6 +19,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: GalaViewModel by viewModels()
     private val incomingAudioUri = mutableStateOf<Uri?>(null)
     private val incomingSharedUrl = mutableStateOf<String?>(null)
+    private val incomingNavDestination = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -33,7 +34,9 @@ class MainActivity : ComponentActivity() {
                 incomingAudioUri = incomingAudioUri.value,
                 onConsumeIncomingUri = { incomingAudioUri.value = null },
                 incomingSharedUrl = incomingSharedUrl.value,
-                onConsumeIncomingSharedUrl = { incomingSharedUrl.value = null }
+                onConsumeIncomingSharedUrl = { incomingSharedUrl.value = null },
+                incomingNavDestination = incomingNavDestination.value,
+                onConsumeIncomingNavDestination = { incomingNavDestination.value = null }
             )
         }
         (findViewById<ViewGroup>(android.R.id.content))?.let {
@@ -64,6 +67,12 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        val navTarget = com.example.share.GalaNotificationRoutes.normalize(
+            intent.getStringExtra(com.example.share.GalaNotificationRoutes.EXTRA_NAVIGATE_DESTINATION)
+        )
+        if (navTarget != null) {
+            incomingNavDestination.value = navTarget
+        }
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 incomingAudioUri.value = intent.data

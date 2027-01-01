@@ -544,13 +544,38 @@ object BrowserShieldsEngine {
         requestUrl: String,
         requestHost: String?,
         pageHost: String?,
-        isMainFrame: Boolean
-    ): Boolean {
-        if (isMainFrame) return false
-        if (requestUrl.isBlank()) return false
+        isMainFrame: Boolean,
+        level: ShieldsLevel = ShieldsLevel.MAX,
+        hostAllowlist: Set<String> = emptySet(),
+        isSubFrame: Boolean = false
+    ): Boolean = classifyBlockedRequest(
+        requestUrl = requestUrl,
+        requestHost = requestHost,
+        pageHost = pageHost,
+        isMainFrame = isMainFrame,
+        level = level,
+        hostAllowlist = hostAllowlist,
+        isSubFrame = isSubFrame
+    ) != null
+
+    /**
+     * Classifies a subresource request under the active [ShieldsLevel] and returns
+     * its [BlockedReason] if blocked, or `null` if allowed.
+     */
+    fun classifyBlockedRequest(
+        requestUrl: String,
+        requestHost: String?,
+        pageHost: String?,
+        isMainFrame: Boolean,
+        level: ShieldsLevel = ShieldsLevel.MAX,
+        hostAllowlist: Set<String> = emptySet(),
+        isSubFrame: Boolean = false
+    ): BlockedReason? {
+        if (isMainFrame) return null
+        if (requestUrl.isBlank()) return null
         val lowerUrl = requestUrl.lowercase(Locale.ROOT)
         if (lowerUrl.startsWith("data:") || lowerUrl.startsWith("blob:") || lowerUrl.startsWith("about:")) {
-            return false
+            return null
         }
 
         val host = if (!requestHost.isNullOrBlank()) {
@@ -558,23 +583,51 @@ object BrowserShieldsEngine {
         } else {
             normalizeHost(requestUrl)
         }
-        if (host.isEmpty()) return false
+        if (host.isEmpty()) return null
+        if (hostAllowlist.isNotEmpty() && host in hostAllowlist) return null
 
-        // 1. O(1) domain hash lookup (catches ~90% of ads, trackers, and analytics SDKs).
-        if (isBlockedDomain(host)) return true
+        // 1. O(1) domain hash lookup (catches ~90% of ads, trackers, and analytics SDKs across all modes).
+        if (isBlockedDomain(host)) return BlockedReason.AD_TRACKER
+        if (isPopupOrRedirectDomain(host)) return BlockedReason.POPUP
 
         val normalizedPage = normalizeHost(pageHost)
         val isThirdParty = normalizedPage.isNotEmpty() && !isSameSite(host, normalizedPage)
 
+        // ULTRA: block unknown third-party sub-frames unless explicitly allowlisted
+        if (level == ShieldsLevel.ULTRA && isSubFrame && isThirdParty) {
+            return BlockedReason.THIRD_PARTY_FRAME
+        }
+
+        // LOW stops after the core blocklist so finicky sites stay intact
+        if (level == ShieldsLevel.LOW) return null
+
         // 2. Strict ad-serving subdomain prefix check (never blocks when host == pageHost).
-        if (host != normalizedPage && isAdSubdomainPrefix(host, isThirdParty)) return true
+        if (host != normalizedPage && isAdSubdomainPrefix(host, isThirdParty)) {
+            return BlockedReason.AD_TRACKER
+        }
 
         val pathStart = lowerUrl.indexOf('/', lowerUrl.indexOf("://").let { if (it >= 0) it + 3 else 0 })
-        if (pathStart < 0) return false
+        if (pathStart < 0) return null
         val pathAndQuery = lowerUrl.substring(pathStart)
 
-        if (matchesBlockedPath(pathAndQuery, isThirdParty)) return true
-        return false
+        if (level == ShieldsLevel.MEDIUM) {
+            // Medium checks core ad paths without aggressive third-party overlay path heuristics
+            if (pathAndQuery.contains("/pagead/") || pathAndQuery.contains("/adservice") || pathAndQuery.contains("/adsbygoogle")) {
+                return BlockedReason.AD_TRACKER
+            }
+            return null
+        }
+
+        if (matchesBlockedPath(pathAndQuery, isThirdParty)) {
+            return if (pathAndQuery.contains("popunder") || pathAndQuery.contains("popup")) {
+                BlockedReason.POPUP
+            } else if (pathAndQuery.contains("overlay") || pathAndQuery.contains("inimage")) {
+                BlockedReason.OVERLAY
+            } else {
+                BlockedReason.AD_TRACKER
+            }
+        }
+        return null
     }
 
     private val ALWAYS_BLOCKED_SUBDOMAIN_PREFIXES = arrayOf(
@@ -618,16 +671,19 @@ object BrowserShieldsEngine {
 
     /**
      * Determines whether an outgoing main-frame redirect should be blocked as an unwanted
-     * automatic third-party ad redirect or pop-under trap.
+     * automatic third-party ad redirect or pop-under trap under the active [ShieldsLevel].
      */
     fun shouldBlockRedirect(
         targetUri: Uri,
         currentPageUrl: String?,
         hasGesture: Boolean,
-        isRedirect: Boolean
+        isRedirect: Boolean,
+        level: ShieldsLevel = ShieldsLevel.MAX,
+        hostAllowlist: Set<String> = emptySet()
     ): Boolean {
         val targetHost = normalizeHost(targetUri.host)
         if (targetHost.isEmpty()) return false
+        if (hostAllowlist.isNotEmpty() && targetHost in hostAllowlist) return false
         val targetUrl = targetUri.toString()
 
         // Always block known pop-under / aggressive ad-redirect domains without explicit safe intent.
@@ -636,17 +692,53 @@ object BrowserShieldsEngine {
         val currentHost = normalizeHost(currentPageUrl)
         val isCrossSite = currentHost.isNotEmpty() && !isSameSite(targetHost, currentHost)
 
+        // LOW allows most navigation except known pop-under networks & obvious auto ad redirects
+        if (level == ShieldsLevel.LOW) {
+            return !hasGesture && isRedirect && isCrossSite && isBlockedDomain(targetHost)
+        }
+
         // Block suspicious pop-under/redirect traps across sites even when triggered by a click-jacked tap.
         if (isCrossSite && hasSuspiciousRedirectUrl(targetUrl)) return true
 
         // Block automatic (non-user-tap) redirects to blocked ad/tracker domains or ad subdomains.
         if (!hasGesture && (isBlockedDomain(targetHost) || isAdSubdomainPrefix(targetHost, isCrossSite))) return true
 
+        // ULTRA locks down automatic unprompted cross-site redirects entirely unless host is allowlisted
+        if (level == ShieldsLevel.ULTRA && !hasGesture && isRedirect && isCrossSite) {
+            return true
+        }
+
         // Block automatic cross-site HTTP/JS redirects to blocked or suspicious hosts.
         if (!hasGesture && isRedirect && isCrossSite) {
             if (isBlockedDomain(targetHost) || isAdSubdomainPrefix(targetHost, true)) return true
         }
         return false
+    }
+
+    /**
+     * Returns the appropriate cosmetic/overlay JS injector for the active [ShieldsLevel].
+     */
+    fun cosmeticFilterJsForLevel(level: ShieldsLevel): String = when (level) {
+        ShieldsLevel.LOW -> ""
+        ShieldsLevel.MEDIUM -> """
+            (function(){
+              if(window.__galaCosmeticMed)return; window.__galaCosmeticMed=true;
+              var st=document.createElement('style');
+              st.textContent='ins.adsbygoogle,[id^="google_ads_"],[id^="div-gpt-ad"],.adsbygoogle,.ad-banner,.ad-slot{display:none!important;height:0!important;visibility:hidden!important;}';
+              (document.head||document.documentElement).appendChild(st);
+            })();
+        """.trimIndent()
+        ShieldsLevel.MAX -> COSMETIC_FILTER_JS
+        ShieldsLevel.ULTRA -> COSMETIC_FILTER_JS + "\n" + """
+            (function(){
+              try{
+                window.open=function(){return null;};
+                document.querySelectorAll('iframe[src*="ads"],iframe[sandbox],div[style*="z-index: 2147483647"],div[style*="z-index:2147483647"]').forEach(function(el){
+                  if(!el.querySelector('video')){el.remove();}
+                });
+              }catch(e){}
+            })();
+        """.trimIndent()
     }
 
     /**

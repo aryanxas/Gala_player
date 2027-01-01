@@ -4,8 +4,10 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -16,8 +18,11 @@ import android.webkit.MimeTypeMap
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.example.MainActivity
 import com.example.data.local.BrowserDao
 import com.example.data.local.BrowserDownloadEntity
+import com.example.share.DownloadTelemetryPolicy
+import com.example.share.GalaNotificationRoutes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -525,7 +530,14 @@ class FastDownloadEngine(
                                         localUri = ""
                                     )
                                 }
-                                postProgressNotification(dbId, updatedSnap.fileName, curBytes, updatedSnap.totalBytes)
+                                postProgressNotification(
+                                    dbId = dbId,
+                                    fileName = updatedSnap.fileName,
+                                    downloaded = curBytes,
+                                    total = updatedSnap.totalBytes,
+                                    speedBytesPerSec = emaSpeed,
+                                    etaSeconds = nextEta
+                                )
                             }
                         } catch (ce: CancellationException) {
                             throw ce
@@ -1073,18 +1085,44 @@ class FastDownloadEngine(
 
     private fun notificationId(dbId: Long): Int = NOTIFICATION_ID_BASE + (dbId and 0x7FFFL).toInt()
 
+    private fun browserDownloadsPendingIntent(dbId: Long): PendingIntent {
+        val intent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(GalaNotificationRoutes.EXTRA_NAVIGATE_DESTINATION, GalaNotificationRoutes.DEST_BROWSER_DOWNLOADS)
+        }
+        return PendingIntent.getActivity(
+            appContext,
+            notificationId(dbId),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     @SuppressLint("MissingPermission")
-    private fun postProgressNotification(dbId: Long, fileName: String, downloaded: Long, total: Long) {
+    private fun postProgressNotification(
+        dbId: Long,
+        fileName: String,
+        downloaded: Long,
+        total: Long,
+        speedBytesPerSec: Long = 0L,
+        etaSeconds: Long = -1L
+    ) {
         if (!canPostNotifications()) return
         runCatching {
             val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+            val telemetry = DownloadTelemetryPolicy.formatSpeedAndEta(speedBytesPerSec, etaSeconds)
+            val contentText = buildString {
+                if (total > 0L) append("$pct%") else append("Downloading...")
+                if (telemetry.isNotBlank()) append(" · $telemetry")
+            }
             val notif = NotificationCompat.Builder(appContext, NOTIFICATION_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle(fileName)
-                .setContentText(if (total > 0L) "$pct% downloaded" else "Downloading...")
+                .setContentText(contentText)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setProgress(100, pct, total <= 0L)
+                .setContentIntent(browserDownloadsPendingIntent(dbId))
                 .build()
             NotificationManagerCompat.from(appContext).notify(notificationId(dbId), notif)
         }
@@ -1100,6 +1138,7 @@ class FastDownloadEngine(
                 .setContentTitle("Download complete")
                 .setContentText("$fileName — $detail")
                 .setAutoCancel(true)
+                .setContentIntent(browserDownloadsPendingIntent(dbId))
                 .build()
             NotificationManagerCompat.from(appContext).notify(notificationId(dbId), notif)
         }
@@ -1114,6 +1153,7 @@ class FastDownloadEngine(
                 .setContentTitle("Download failed: $fileName")
                 .setContentText(message)
                 .setAutoCancel(true)
+                .setContentIntent(browserDownloadsPendingIntent(dbId))
                 .build()
             NotificationManagerCompat.from(appContext).notify(notificationId(dbId), notif)
         }

@@ -96,6 +96,8 @@ fun ShareDownloadOverlay(
     sharedUrl: String,
     onDismiss: () -> Unit,
     onOpenInBrowser: (String) -> Unit,
+    onStartFormatDownload: (ResolvedShareMedia, ShareFormatOption) -> Unit = { _, _ -> },
+    onStartSubtitleDownload: (ResolvedShareMedia, ShareSubtitleOption) -> Unit = { _, _ -> },
     onDownloadFinished: (ShareDownloadProgress.Success) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -244,21 +246,8 @@ fun ShareDownloadOverlay(
                                     selectedSubtitle = sub
                                     showSubtitlePicker = false
                                     activeDownloadJob?.cancel()
-                                    activeDownloadJob = scope.launch {
-                                        progressState = ShareDownloadProgress.Running("Downloading subtitles…", 0.1f)
-                                        val res = repository.downloadSubtitle(state.media, sub) { prog ->
-                                            progressState = prog
-                                        }
-                                        progressState = res.fold(
-                                            onSuccess = { done ->
-                                                onDownloadFinished(done)
-                                                done
-                                            },
-                                            onFailure = { err ->
-                                                ShareDownloadProgress.Failure(err.message ?: "Subtitle download failed")
-                                            }
-                                        )
-                                    }
+                                    onStartSubtitleDownload(state.media, sub)
+                                    onDismiss()
                                 }
                             )
                         } else {
@@ -495,21 +484,8 @@ fun ShareDownloadOverlay(
                         val media = readyMedia ?: return@Button
                         val opt = selectedOption ?: return@Button
                         activeDownloadJob?.cancel()
-                        activeDownloadJob = scope.launch {
-                            progressState = ShareDownloadProgress.Running("Starting download…", 0.02f)
-                            val res = repository.downloadFormat(media, opt) { prog ->
-                                progressState = prog
-                            }
-                            progressState = res.fold(
-                                onSuccess = { done ->
-                                    onDownloadFinished(done)
-                                    done
-                                },
-                                onFailure = { err ->
-                                    ShareDownloadProgress.Failure(err.message ?: "Download failed.")
-                                }
-                            )
-                        }
+                        onStartFormatDownload(media, opt)
+                        onDismiss()
                     },
                     enabled = canStart,
                     shape = RoundedCornerShape(50),

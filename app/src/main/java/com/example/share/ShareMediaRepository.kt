@@ -811,12 +811,32 @@ class ShareMediaRepository(private val context: Context) {
                 tempFiles.addAll(listOf(vTemp, aTemp, outTemp))
 
                 onProgress(ShareDownloadProgress.Running("Downloading video…", 0.04f))
-                downloadToFile(option.url, vTemp, media.sourceUrl) { frac ->
-                    onProgress(ShareDownloadProgress.Running("Downloading video…", 0.04f + frac * 0.56f))
+                downloadToFile(option.url, vTemp, media.sourceUrl) { done, total, speed, eta ->
+                    val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
+                    onProgress(
+                        ShareDownloadProgress.Running(
+                            label = "Downloading video…",
+                            progress = 0.04f + frac * 0.56f,
+                            bytesDownloaded = done,
+                            totalBytes = total,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta
+                        )
+                    )
                 }
                 onProgress(ShareDownloadProgress.Running("Downloading audio…", 0.62f))
-                downloadToFile(option.separateAudioUrl, aTemp, media.sourceUrl) { frac ->
-                    onProgress(ShareDownloadProgress.Running("Downloading audio…", 0.62f + frac * 0.22f))
+                downloadToFile(option.separateAudioUrl, aTemp, media.sourceUrl) { done, total, speed, eta ->
+                    val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
+                    onProgress(
+                        ShareDownloadProgress.Running(
+                            label = "Downloading audio…",
+                            progress = 0.62f + frac * 0.22f,
+                            bytesDownloaded = done,
+                            totalBytes = total,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta
+                        )
+                    )
                 }
                 onProgress(ShareDownloadProgress.Running("Merging highest quality A+V…", 0.88f))
                 val outputFormat = if (option.extension.equals("webm", true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -833,8 +853,18 @@ class ShareMediaRepository(private val context: Context) {
                 tempFiles.addAll(listOf(vTemp, aOut))
 
                 onProgress(ShareDownloadProgress.Running("Downloading source video…", 0.05f))
-                downloadToFile(option.url, vTemp, media.sourceUrl) { frac ->
-                    onProgress(ShareDownloadProgress.Running("Downloading source video…", 0.05f + frac * 0.75f))
+                downloadToFile(option.url, vTemp, media.sourceUrl) { done, total, speed, eta ->
+                    val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
+                    onProgress(
+                        ShareDownloadProgress.Running(
+                            label = "Downloading source video…",
+                            progress = 0.05f + frac * 0.75f,
+                            bytesDownloaded = done,
+                            totalBytes = total,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta
+                        )
+                    )
                 }
                 onProgress(ShareDownloadProgress.Running("Extracting audio track…", 0.84f))
                 extractAudioTrack(vTemp, aOut)
@@ -849,8 +879,18 @@ class ShareMediaRepository(private val context: Context) {
                     ShareFormatCategory.IMAGE -> "Downloading image…"
                 }
                 onProgress(ShareDownloadProgress.Running(label, 0.05f))
-                downloadToFile(option.url, singleTemp, media.sourceUrl) { frac ->
-                    onProgress(ShareDownloadProgress.Running(label, 0.05f + frac * 0.85f))
+                downloadToFile(option.url, singleTemp, media.sourceUrl) { done, total, speed, eta ->
+                    val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
+                    onProgress(
+                        ShareDownloadProgress.Running(
+                            label = label,
+                            progress = 0.05f + frac * 0.85f,
+                            bytesDownloaded = done,
+                            totalBytes = total,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta
+                        )
+                    )
                 }
                 readyFile = singleTemp
                 finalMime = option.mimeType
@@ -910,8 +950,18 @@ class ShareMediaRepository(private val context: Context) {
             val code = subtitle.languageCode.ifBlank { "cc" }.replace(Regex("[^A-Za-z0-9_-]"), "")
             val fileName = "${safeBase}_${code}.${subtitle.formatExtension}"
             onProgress(ShareDownloadProgress.Running("Downloading subtitles…", 0.25f))
-            downloadToFile(subtitle.url, temp, media.sourceUrl) { frac ->
-                onProgress(ShareDownloadProgress.Running("Downloading subtitles…", 0.25f + frac * 0.65f))
+            downloadToFile(subtitle.url, temp, media.sourceUrl) { done, total, speed, eta ->
+                val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
+                onProgress(
+                    ShareDownloadProgress.Running(
+                        label = "Downloading subtitles…",
+                        progress = 0.25f + frac * 0.65f,
+                        bytesDownloaded = done,
+                        totalBytes = total,
+                        speedBytesPerSec = speed,
+                        etaSeconds = eta
+                    )
+                )
             }
             val mime = if (subtitle.formatExtension.equals("srt", true)) "application/x-subrip" else "text/vtt"
             val (contentUri, displayPath) = saveToDownloadsCollection(temp, fileName, mime)
@@ -927,13 +977,15 @@ class ShareMediaRepository(private val context: Context) {
         url: String,
         targetFile: File,
         referer: String,
-        onFraction: (Float) -> Unit
+        onTelemetry: (downloaded: Long, total: Long, speedBps: Long, etaSeconds: Long) -> Unit
     ) {
+        val isGoogleCdn = url.contains("googlevideo.com", ignoreCase = true)
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", DESKTOP_UA)
+            .header("Accept", "*/*")
             .apply {
-                if (referer.startsWith("http")) header("Referer", referer)
+                if (!isGoogleCdn && referer.startsWith("http")) header("Referer", referer)
             }
             .build()
         httpClient.newCall(req).execute().use { resp ->
@@ -942,11 +994,13 @@ class ShareMediaRepository(private val context: Context) {
             }
             val body = resp.body ?: error("Empty response body")
             val total = body.contentLength()
+            var emaSpeed = 0L
             body.byteStream().use { input ->
                 FileOutputStream(targetFile).use { output ->
                     val buf = ByteArray(64 * 1024)
                     var readTotal = 0L
-                    var lastEmit = 0L
+                    var lastSampleMs = System.currentTimeMillis()
+                    var lastSampleBytes = 0L
                     while (true) {
                         coroutineContext.ensureActive()
                         val n = input.read(buf)
@@ -954,17 +1008,22 @@ class ShareMediaRepository(private val context: Context) {
                         output.write(buf, 0, n)
                         readTotal += n
                         val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 120L) {
-                            lastEmit = now
-                            if (total > 0L) onFraction((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        val dt = now - lastSampleMs
+                        if (dt >= 220L) {
+                            val instSpeed = ((readTotal - lastSampleBytes) * 1000L) / dt.coerceAtLeast(1L)
+                            emaSpeed = if (emaSpeed <= 0L) instSpeed else ((emaSpeed * 6L + instSpeed * 4L) / 10L)
+                            lastSampleMs = now
+                            lastSampleBytes = readTotal
+                            val eta = DownloadTelemetryPolicy.estimateEtaSeconds(readTotal, total, emaSpeed)
+                            onTelemetry(readTotal, total, emaSpeed, eta)
                         }
                     }
                     output.flush()
+                    onTelemetry(readTotal, if (total > 0L) total else readTotal, emaSpeed, 0L)
                 }
             }
         }
         if (targetFile.length() == 0L) error("Downloaded file was empty")
-        onFraction(1f)
     }
 
     private fun muxVideoAndAudio(

@@ -35,7 +35,7 @@ import kotlin.math.abs
 
 object NewPipeService {
     private const val TAG = "NewPipeFresh"
-    private const val STREAM_RESOLVE_TIMEOUT_MS = 9_000L
+    private const val STREAM_RESOLVE_TIMEOUT_MS = 15_000L
 
     private val probeClient = OkHttpClient.Builder()
         .followRedirects(true)
@@ -1777,6 +1777,9 @@ object NewPipeService {
         sourcePageUrl: String,
         audioQuality: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT
     ): OnlineResult<ResolvedAudioStream> {
+        if (isYouTubeUrl(pageUrl)) {
+            return extractYouTubeAudioStreamInternal(pageUrl, isFallback, sourcePageUrl, audioQuality)
+        }
         val extractor = ServiceList.SoundCloud.getStreamExtractor(pageUrl)
         extractor.fetchPage()
 
@@ -1876,6 +1879,82 @@ object NewPipeService {
                 audioChannels = channels,
                 audioIsLossless = isLossless,
                 deliveryModeLabel = if (selectedIsHls) "Direct Audio (HLS)" else "Direct Audio",
+                audioQualitySelected = audioQuality
+            )
+        )
+    }
+
+    private fun extractYouTubeAudioStreamInternal(
+        pageUrl: String,
+        isFallback: Boolean,
+        sourcePageUrl: String,
+        audioQuality: com.example.playback.AudioQualityPreference
+    ): OnlineResult<ResolvedAudioStream> {
+        val videoId = SavedSongIdPolicy.extractYouTubeId(pageUrl)
+        val canonicalUrl = if (!videoId.isNullOrBlank()) {
+            "https://www.youtube.com/watch?v=$videoId"
+        } else {
+            pageUrl.trim()
+        }
+        val extractor = ServiceList.YouTube.getStreamExtractor(canonicalUrl)
+        extractor.fetchPage()
+
+        val rawAudioStreams = extractor.audioStreams.orEmpty()
+            .filter { s ->
+                val url = s.content.orEmpty().trim()
+                val isHls = s.deliveryMethod == DeliveryMethod.HLS ||
+                    url.contains(".m3u8", ignoreCase = true) ||
+                    s.manifestUrl?.contains(".m3u8", ignoreCase = true) == true
+                url.startsWith("http", ignoreCase = true) && !isHls
+            }
+        if (rawAudioStreams.isEmpty()) {
+            return OnlineResult.Unavailable("No downloadable YouTube audio stream found for this song.")
+        }
+
+        val candidates = rawAudioStreams.map { it.toQualityCandidate() }
+        val pickedCandidate = com.example.playback.StreamQualitySelectionPolicy.selectBestAudio(
+            candidates = candidates,
+            preference = audioQuality,
+            isMimeSupported = com.example.playback.AudioCodecCapabilities::isMimeSupported
+        ) ?: candidates.maxByOrNull { it.bitrateKbps }
+            ?: return OnlineResult.Unavailable("No compatible YouTube audio stream available.")
+
+        val bestAudio = rawAudioStreams.firstOrNull { it.content == pickedCandidate.url }
+            ?: rawAudioStreams.maxByOrNull { it.averageBitrate }
+            ?: rawAudioStreams.first()
+        val resolvedMime = bestAudio.format?.mimeType.orEmpty().ifBlank { "audio/mp4" }
+        val rawCodec = bestAudio.codec.orEmpty().ifBlank { bestAudio.itagItem?.codec.orEmpty() }
+        val thumb = extractor.thumbnails.orEmpty().lastOrNull()?.url.orEmpty()
+            .ifBlank { if (!videoId.isNullOrBlank()) "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" else "" }
+        val cleanArtist = extractor.uploaderName.orEmpty()
+            .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val formatLabel = bestAudio.format?.name.orEmpty().ifBlank {
+            if (resolvedMime.contains("webm", true)) "WEBM" else "M4A"
+        }
+
+        return OnlineResult.Success(
+            ResolvedAudioStream(
+                title = extractor.name.orEmpty(),
+                artist = cleanArtist.ifBlank { "YT Music" },
+                durationSeconds = extractor.length.coerceAtLeast(0L),
+                thumbnailUrl = thumb,
+                streamUrl = bestAudio.content,
+                refererUrl = "",
+                bitrateKbps = pickedCandidate.effectiveBitrateKbps.coerceAtLeast(bestAudio.averageBitrate.coerceAtLeast(0)),
+                formatName = formatLabel,
+                mimeType = resolvedMime,
+                providerLabel = "YT Music",
+                isFallback = isFallback,
+                sourcePageUrl = sourcePageUrl.ifBlank { canonicalUrl },
+                viewCount = runCatching { extractor.viewCount }.getOrDefault(-1L),
+                genre = runCatching { extractor.category.orEmpty() }.getOrDefault(""),
+                youtubeVideoId = videoId.orEmpty(),
+                audioCodec = rawCodec,
+                audioSampleRateHz = bestAudio.itagItem?.sampleRate?.takeIf { it > 0 } ?: 0,
+                audioChannels = bestAudio.itagItem?.audioChannels?.takeIf { it > 0 } ?: 0,
+                audioIsLossless = false,
+                deliveryModeLabel = "Direct Audio",
                 audioQualitySelected = audioQuality
             )
         )

@@ -66,16 +66,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.GalaApplication
 import com.example.data.local.PlaylistEntity
 import com.example.data.local.TrackEntity
 import com.example.online.OnlineTrack
 import com.example.online.SavedSongEntry
 import com.example.online.SavedSongIdPolicy
+import com.example.share.ActiveDownloadMetric
+import com.example.share.ShareFormatCategory
+import com.example.ui.components.ActiveShareDownloadsStrip
 import com.example.ui.components.GalaMotion
 import com.example.ui.components.NoMediaLoopVideo
 import com.example.ui.components.TrackArtwork
@@ -106,6 +112,7 @@ fun PlaylistsScreen(
     savedSongEntries: List<SavedSongEntry> = emptyList(),
     downloadingSongIds: Set<String> = emptySet(),
     downloadProgressById: Map<String, Float> = emptyMap(),
+    downloadMetricsById: Map<String, ActiveDownloadMetric> = emptyMap(),
     isPreloadingSongs: Boolean = false,
     preloadStatus: String? = null,
     preloadFullCount: Int = 0,
@@ -119,6 +126,14 @@ fun PlaylistsScreen(
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val shareDownloadManager = remember(context) {
+        (context.applicationContext as? GalaApplication)?.shareMediaDownloadManager
+    }
+    val allShareTasks = shareDownloadManager?.tasks?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val musicShareTasks = remember(allShareTasks) {
+        allShareTasks.filter { it.category == ShareFormatCategory.MUSIC }
+    }
     val atm = LocalGalaAtmosphere.current
     val glassTokens = LocalGlassTokens.current
     val manualPlaylists = remember(userPlaylists) { userPlaylists.filter { !it.isSmart } }
@@ -307,18 +322,16 @@ fun PlaylistsScreen(
                     }
                 }
 
-                // Preload full songs control right inside the playlist
+                // Compact 4-stop preload slider right inside the playlist top area
                 if (pinnedKind != PinnedPlaylistKind.SAVED_OFFLINE) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
                     ) {
-                        PlaylistPreloadPanel(
+                        PlaylistTopBarPreloadSlider(
                             preloadCount = preloadFullCount,
                             savedCount = savedCountInList,
-                            totalCount = onlineTracksInList.size,
-                            savedBytes = savedBytesInList,
                             isPreloading = isPreloadingSongs,
                             preloadStatus = preloadStatus,
                             onSelectPreloadCount = onSelectPreloadFullCount,
@@ -397,6 +410,7 @@ fun PlaylistsScreen(
                                 isSavedInMemory = savedEntry != null,
                                 isDownloading = stableId != null && stableId in downloadingSongIds,
                                 downloadProgress = stableId?.let { downloadProgressById[it] } ?: 0f,
+                                downloadMetric = stableId?.let { downloadMetricsById[it] },
                                 onPlay = {
                                     when (songItem) {
                                         is PlaylistSongItem.Online -> onPlayOnlineTrack(songItem.track, onlineTracksInList)
@@ -723,6 +737,18 @@ fun PlaylistsScreen(
                                 color = atm.textSecondary
                             )
                         }
+                        IconButton(
+                            onClick = { showAddByIdDialog = true },
+                            modifier = Modifier.testTag("playlists_root_add_by_id_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.AddLink,
+                                contentDescription = "Save song by ID",
+                                tint = atm.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
                         Button(
                             onClick = { showCreateDialog = true },
                             shape = RoundedCornerShape(16.dp),
@@ -738,6 +764,33 @@ fun PlaylistsScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("New", style = MaterialTheme.typography.labelLarge)
                         }
+                    }
+                }
+
+                // Compact 4-stop preload slider cleanly at the top bar area
+                item(key = "playlists_top_bar_preload_slider") {
+                    val playedOnline = remember(playedSongs) {
+                        playedSongs.filterIsInstance<PlaylistSongItem.Online>().map { it.track }
+                    }
+                    PlaylistTopBarPreloadSlider(
+                        preloadCount = preloadFullCount,
+                        savedCount = savedSongEntries.size,
+                        isPreloading = isPreloadingSongs,
+                        preloadStatus = preloadStatus,
+                        onSelectPreloadCount = onSelectPreloadFullCount,
+                        onPreloadNow = {
+                            onPreloadSongsFully(playedOnline, preloadFullCount)
+                        }
+                    )
+                }
+
+                if (musicShareTasks.isNotEmpty()) {
+                    item(key = "playlists_music_share_downloads") {
+                        ActiveShareDownloadsStrip(
+                            tasks = musicShareTasks,
+                            accentColor = atm.primary,
+                            onDismissTask = { id -> shareDownloadManager?.dismissTask(id) }
+                        )
                     }
                 }
 
@@ -796,40 +849,6 @@ fun PlaylistsScreen(
                         badgeText = if (savedSongEntries.isNotEmpty()) "${savedSongEntries.size}" else "ID",
                         onClick = { openedPinnedKind = PinnedPlaylistKind.SAVED_OFFLINE }
                     )
-                }
-
-                // Inline quick Add-by-ID + Full Preload controls right on the Playlists screen
-                item(key = "playlists_preload_and_id_card") {
-                    val playedOnline = remember(playedSongs) {
-                        playedSongs.filterIsInstance<PlaylistSongItem.Online>().map { it.track }
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { showAddByIdDialog = true },
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, atm.primary.copy(alpha = 0.50f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("playlists_root_add_by_id_button")
-                        ) {
-                            Icon(Icons.Rounded.AddLink, contentDescription = null, tint = atm.primary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Save song to internal memory by ID", color = atm.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        PlaylistPreloadPanel(
-                            preloadCount = preloadFullCount,
-                            savedCount = savedSongEntries.size,
-                            totalCount = playedOnline.size,
-                            savedBytes = savedSongEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) },
-                            isPreloading = isPreloadingSongs,
-                            preloadStatus = preloadStatus,
-                            onSelectPreloadCount = onSelectPreloadFullCount,
-                            onPreloadNow = {
-                                onPreloadSongsFully(playedOnline, preloadFullCount)
-                            }
-                        )
-                    }
                 }
 
                 item(key = "your_playlists_section_header") {

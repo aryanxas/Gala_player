@@ -39,7 +39,9 @@ data class BrowserTabState(
     val isLoading: Boolean = false,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
-    val isSecret: Boolean = false
+    val isSecret: Boolean = false,
+    val parentTabId: String? = null,
+    val isRedirectedTab: Boolean = false
 )
 
 /**
@@ -166,8 +168,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _blockedCountByTab = MutableStateFlow<Map<String, Int>>(emptyMap())
     val blockedCountByTab: StateFlow<Map<String, Int>> = _blockedCountByTab.asStateFlow()
 
+    private val _blockedEventsByTab = MutableStateFlow<Map<String, List<com.example.browser.BlockedEvent>>>(emptyMap())
+    val blockedEventsByTab: StateFlow<Map<String, List<com.example.browser.BlockedEvent>>> = _blockedEventsByTab.asStateFlow()
+
     private val _totalBlockedCount = MutableStateFlow(0)
     val totalBlockedCount: StateFlow<Int> = _totalBlockedCount.asStateFlow()
+
+    private val _recentlyClosedTabs = MutableStateFlow<List<com.example.browser.ClosedTabEntry>>(emptyList())
+    val recentlyClosedTabs: StateFlow<List<com.example.browser.ClosedTabEntry>> = _recentlyClosedTabs.asStateFlow()
+
+    private val _lastClosedTabForUndo = MutableStateFlow<com.example.browser.ClosedTabEntry?>(null)
+    val lastClosedTabForUndo: StateFlow<com.example.browser.ClosedTabEntry?> = _lastClosedTabForUndo.asStateFlow()
+
+    private val _findInPageState = MutableStateFlow(com.example.browser.FindInPageState())
+    val findInPageState: StateFlow<com.example.browser.FindInPageState> = _findInPageState.asStateFlow()
+
+    private val _readerModeState = MutableStateFlow(com.example.browser.ReaderModeState())
+    val readerModeState: StateFlow<com.example.browser.ReaderModeState> = _readerModeState.asStateFlow()
+
+    private val _detectedMediaByTab = MutableStateFlow<Map<String, List<com.example.browser.SniffedMediaItem>>>(emptyMap())
+    val detectedMediaByTab: StateFlow<Map<String, List<com.example.browser.SniffedMediaItem>>> = _detectedMediaByTab.asStateFlow()
 
     val activeTab: BrowserTabState
         get() = _tabs.value.firstOrNull { it.id == _activeTabId.value } ?: _tabs.value.first()
@@ -228,13 +248,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         persistNormalTabsAsync()
     }
 
-    fun newTab(initialUrl: String = "", isSecret: Boolean = false) {
+    fun newTab(
+        initialUrl: String = "",
+        isSecret: Boolean = false,
+        parentTabId: String? = null,
+        isRedirectedTab: Boolean = false
+    ) {
         val tab = BrowserTabState(
             title = if (isSecret) "Secret Tab" else "New Tab",
             url = initialUrl,
             isLoading = initialUrl.isNotBlank(),
             progress = if (initialUrl.isNotBlank()) 10 else 0,
-            isSecret = isSecret
+            isSecret = isSecret,
+            parentTabId = parentTabId,
+            isRedirectedTab = isRedirectedTab
         )
         _tabs.update { it + tab }
         _activeTabId.value = tab.id
@@ -274,7 +301,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val current = _tabs.value
         blockedCounters.remove(tabId)
         _blockedCountByTab.update { it - tabId }
+        _blockedEventsByTab.update { it - tabId }
         BrowserTabSnapshotCache.remove(app, tabId)
+        // Push normal (non-private) tabs with a loaded URL onto the Recently Closed stack
+        if (closing != null && !closing.isSecret && closing.url.isNotBlank()) {
+            val closedEntry = com.example.browser.ClosedTabEntry(
+                id = closing.id,
+                title = closing.title.ifBlank { com.example.browser.BrowserShieldsPolicy.displayDomain(closing.url) },
+                url = closing.url
+            )
+            _recentlyClosedTabs.update { com.example.browser.BrowserShieldsPolicy.pushClosedTab(it, closedEntry) }
+            _lastClosedTabForUndo.value = closedEntry
+        }
+        val wasLastPrivate = closing?.isSecret == true && current.count { it.isSecret } <= 1
         if (current.size <= 1) {
             if (closing?.isSecret == true) {
                 val fresh = BrowserTabState(isSecret = false)
@@ -283,6 +322,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 goHome()
             }
+            if (wasLastPrivate) clearPrivateSessionData()
             persistNormalTabsAsync()
             return
         }
@@ -291,7 +331,76 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (_activeTabId.value == tabId) {
             _activeTabId.value = nextList.last().id
         }
+        if (wasLastPrivate) clearPrivateSessionData()
         persistNormalTabsAsync()
+    }
+
+    /**
+     * Deletes a redirected child tab cleanly (no Recently Closed / Undo clutter),
+     * wipes its URL from browsing history, and returns straight to the original parent tab.
+     */
+    fun dismissRedirectedTabAndReturn(tabId: String, extraUrlsToDelete: List<String> = emptyList()) {
+        val closing = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        val urlsToWipe = (extraUrlsToDelete + closing.url).filter { it.isNotBlank() }.distinct()
+        if (urlsToWipe.isNotEmpty()) {
+            deleteHistoryByUrls(urlsToWipe)
+        }
+        blockedCounters.remove(tabId)
+        _blockedCountByTab.update { it - tabId }
+        _blockedEventsByTab.update { it - tabId }
+        _detectedMediaByTab.update { it - tabId }
+        BrowserTabSnapshotCache.remove(app, tabId)
+
+        val current = _tabs.value
+        val wasLastPrivate = closing.isSecret && current.count { it.isSecret } <= 1
+        val nextList = current.filterNot { it.id == tabId }
+        if (nextList.isEmpty()) {
+            val fresh = BrowserTabState(isSecret = false)
+            _tabs.value = listOf(fresh)
+            _activeTabId.value = fresh.id
+        } else {
+            val returnTarget = closing.parentTabId?.takeIf { pid -> nextList.any { it.id == pid } }
+                ?: nextList.last().id
+            _tabs.value = nextList
+            _activeTabId.value = returnTarget
+        }
+        if (wasLastPrivate) clearPrivateSessionData()
+        persistNormalTabsAsync()
+    }
+
+    fun restoreClosedTab(entryId: String? = null) {
+        val target = if (entryId != null) {
+            _recentlyClosedTabs.value.firstOrNull { it.id == entryId }
+        } else {
+            _lastClosedTabForUndo.value ?: _recentlyClosedTabs.value.firstOrNull()
+        } ?: return
+        _recentlyClosedTabs.update { list -> list.filterNot { it.id == target.id } }
+        if (_lastClosedTabForUndo.value?.id == target.id) {
+            _lastClosedTabForUndo.value = null
+        }
+        newTab(initialUrl = target.url, isSecret = false)
+    }
+
+    fun dismissUndoCloseTab() {
+        _lastClosedTabForUndo.value = null
+    }
+
+    fun clearRecentlyClosedTabs() {
+        _recentlyClosedTabs.value = emptyList()
+        _lastClosedTabForUndo.value = null
+    }
+
+    fun closeAllPrivateTabs() {
+        closeAllTabs(secretOnly = true)
+        clearPrivateSessionData()
+    }
+
+    private fun clearPrivateSessionData() {
+        runCatching { WebStorage.getInstance().deleteAllData() }
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.removeSessionCookies(null)
+        }
     }
 
     fun closeAllTabs(secretOnly: Boolean? = null) {
@@ -301,6 +410,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             null -> _tabs.value.map { it.id }
         }
         BrowserTabSnapshotCache.clearAll(app, removedIds)
+        _blockedEventsByTab.update { map -> map - removedIds.toSet() }
+        _detectedMediaByTab.update { map -> map - removedIds.toSet() }
         val remaining = when (secretOnly) {
             true -> _tabs.value.filterNot { it.isSecret }
             false -> _tabs.value.filter { it.isSecret }
@@ -385,6 +496,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearAllHistory() {
         viewModelScope.launch(Dispatchers.IO) { dao.clearAllHistory() }
+        BrowserTabSnapshotCache.clearAll(app)
+    }
+
+    fun deleteHistoryItems(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        val urlsToDrop = history.value.filter { it.id in ids }.map { it.url }
+        viewModelScope.launch(Dispatchers.IO) {
+            ids.forEach { dao.deleteHistoryItem(it) }
+        }
+        BrowserTabSnapshotCache.removeHistoryUrls(app, urlsToDrop)
+    }
+
+    fun deleteHistoryByUrls(urls: List<String>) {
+        val clean = urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (clean.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            clean.forEach { dao.deleteHistoryByUrl(it) }
+        }
+        BrowserTabSnapshotCache.removeHistoryUrls(app, clean)
     }
 
     fun sanitizeDownloadFileName(raw: String): String {
@@ -582,16 +712,136 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { prefsRepo.setBrowserShieldsHostEnabled(host, enabled) }
     }
 
-    fun recordBlockedRequest(tabId: String) {
+    fun setShieldsLevel(level: com.example.browser.ShieldsLevel) {
+        viewModelScope.launch { prefsRepo.setBrowserShieldsLevel(level) }
+    }
+
+    fun setSiteShieldsOverride(host: String, level: com.example.browser.ShieldsLevel?) {
+        viewModelScope.launch { prefsRepo.setBrowserSiteShieldsOverride(host, level) }
+    }
+
+    fun toggleShieldsHostAllowlist(host: String) {
+        viewModelScope.launch { prefsRepo.toggleBrowserShieldsHostAllowlist(host) }
+    }
+
+    fun setBottomToolbar(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setBrowserBottomToolbar(enabled) }
+    }
+
+    fun setForceDarkWeb(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setBrowserForceDarkWeb(enabled) }
+    }
+
+    // Find in Page controls
+    fun openFindInPage() {
+        _findInPageState.update { it.copy(isOpen = true) }
+    }
+
+    fun updateFindQuery(query: String) {
+        _findInPageState.update { it.copy(query = query, activeMatch = 0, totalMatches = 0) }
+    }
+
+    fun updateFindMatches(activeMatchOrdinal: Int, numberOfMatches: Int) {
+        _findInPageState.update {
+            it.copy(
+                activeMatch = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0,
+                totalMatches = numberOfMatches
+            )
+        }
+    }
+
+    fun closeFindInPage() {
+        _findInPageState.value = com.example.browser.FindInPageState()
+    }
+
+    // Reader Mode controls
+    fun startReaderModeLoading() {
+        _readerModeState.update {
+            it.copy(isOpen = true, isLoading = true, errorMessage = null)
+        }
+    }
+
+    fun setReaderModeArticle(title: String, byline: String, paragraphs: List<String>) {
+        val mins = com.example.browser.BrowserShieldsPolicy.estimateReadingMinutes(paragraphs)
+        _readerModeState.update {
+            it.copy(
+                isOpen = true,
+                isLoading = false,
+                title = title,
+                byline = byline,
+                readingMinutes = mins,
+                paragraphs = paragraphs,
+                errorMessage = if (paragraphs.isEmpty()) "No readable article text found on this page." else null
+            )
+        }
+    }
+
+    fun setReaderModeError(message: String) {
+        _readerModeState.update {
+            it.copy(isOpen = true, isLoading = false, errorMessage = message)
+        }
+    }
+
+    fun setReaderTheme(theme: com.example.browser.ReaderTheme) {
+        _readerModeState.update { it.copy(theme = theme) }
+    }
+
+    fun adjustReaderFontSize(deltaSp: Int) {
+        _readerModeState.update { it.copy(fontSizeSp = (it.fontSizeSp + deltaSp).coerceIn(13, 26)) }
+    }
+
+    fun closeReaderMode() {
+        _readerModeState.update { it.copy(isOpen = false, isLoading = false, errorMessage = null) }
+    }
+
+    fun recordBlockedRequest(
+        tabId: String,
+        host: String = "",
+        reason: com.example.browser.BlockedReason = com.example.browser.BlockedReason.AD_TRACKER,
+        url: String = ""
+    ) {
         val nextTabCount = blockedCounters.computeIfAbsent(tabId) { AtomicInteger(0) }.incrementAndGet()
         val nextTotal = totalBlockedCounter.incrementAndGet()
         _blockedCountByTab.update { it + (tabId to nextTabCount) }
         _totalBlockedCount.value = nextTotal
+        if (host.isNotBlank()) {
+            val evt = com.example.browser.BlockedEvent(host = host, reason = reason, url = url)
+            _blockedEventsByTab.update { map ->
+                map + (tabId to com.example.browser.BrowserShieldsPolicy.appendBlockedEvent(map[tabId].orEmpty(), evt))
+            }
+        }
     }
 
     fun resetBlockedCount(tabId: String) {
         blockedCounters[tabId]?.set(0)
         _blockedCountByTab.update { if (it[tabId] == 0) it else it + (tabId to 0) }
+        _blockedEventsByTab.update { it - tabId }
+    }
+
+    fun recordDetectedMedia(
+        tabId: String,
+        url: String,
+        pageTitle: String,
+        pageUrl: String,
+        mimeTypeHint: String? = null,
+        resolutionHint: String = ""
+    ) {
+        val item = com.example.browser.BrowserMediaSniffer.buildSniffedItem(
+            url = url,
+            pageTitle = pageTitle,
+            pageUrl = pageUrl,
+            mimeTypeHint = mimeTypeHint,
+            resolutionHint = resolutionHint
+        ) ?: return
+        _detectedMediaByTab.update { map ->
+            val current = map[tabId].orEmpty()
+            val merged = com.example.browser.BrowserMediaSniffer.mergeUnique(current, item)
+            if (merged === current) map else map + (tabId to merged)
+        }
+    }
+
+    fun clearDetectedMediaForTab(tabId: String) {
+        _detectedMediaByTab.update { if (it.containsKey(tabId)) it - tabId else it }
     }
 
     fun setSearchEngine(template: String) {

@@ -1,8 +1,23 @@
 package com.example.online
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
 import com.example.playback.AudioQualityPreference
+import com.example.share.ActiveDownloadMetric
+import com.example.share.DownloadTelemetryPolicy
+import com.example.share.GalaNotificationRoutes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,15 +31,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "SavedSongsStore"
+private const val MUSIC_DL_CHANNEL_ID = "gala_music_downloads"
+private const val MUSIC_DL_NOTIF_BASE = 8400
 
 data class SavedSongEntry(
     val trackId: String,
@@ -144,6 +162,16 @@ class SavedSongsStore(private val context: Context) {
 
     private val _downloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
     val downloadProgress: StateFlow<Map<String, Float>> = _downloadProgress.asStateFlow()
+
+    private val _downloadMetrics = MutableStateFlow<Map<String, ActiveDownloadMetric>>(emptyMap())
+    val downloadMetrics: StateFlow<Map<String, ActiveDownloadMetric>> = _downloadMetrics.asStateFlow()
+
+    private val httpClient = OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
 
     private val _isPreloading = MutableStateFlow(false)
     val isPreloading: StateFlow<Boolean> = _isPreloading.asStateFlow()
@@ -397,8 +425,14 @@ class SavedSongsStore(private val context: Context) {
         trackId: String,
         audioQuality: AudioQualityPreference
     ): Result<SavedSongEntry> = withContext(Dispatchers.IO) {
+        ensureNotificationChannel()
+        val displayTitle = track.title.ifBlank { "Song $trackId" }
         _downloadingIds.update { it + trackId }
         _downloadProgress.update { it + (trackId to 0.04f) }
+        _downloadMetrics.update {
+            it + (trackId to ActiveDownloadMetric(id = trackId, title = displayTitle, progress = 0.04f, label = "Resolving stream…"))
+        }
+        postMusicProgressNotification(trackId, displayTitle, 4, "")
         var partFile: File? = null
         try {
             val streamResult = NewPipeService.resolveAudioStream(
@@ -409,10 +443,22 @@ class SavedSongsStore(private val context: Context) {
             )
             val resolved = when (streamResult) {
                 is OnlineResult.Success -> streamResult.data
-                is OnlineResult.Error -> return@withContext Result.failure(IllegalStateException(streamResult.message))
-                is OnlineResult.Unavailable -> return@withContext Result.failure(IllegalStateException(streamResult.message))
-                is OnlineResult.RateLimited -> return@withContext Result.failure(IllegalStateException(streamResult.message))
-                is OnlineResult.Disabled -> return@withContext Result.failure(IllegalStateException(streamResult.message))
+                is OnlineResult.Error -> {
+                    postMusicFailedNotification(trackId, displayTitle, streamResult.message)
+                    return@withContext Result.failure(IllegalStateException(streamResult.message))
+                }
+                is OnlineResult.Unavailable -> {
+                    postMusicFailedNotification(trackId, displayTitle, streamResult.message)
+                    return@withContext Result.failure(IllegalStateException(streamResult.message))
+                }
+                is OnlineResult.RateLimited -> {
+                    postMusicFailedNotification(trackId, displayTitle, streamResult.message)
+                    return@withContext Result.failure(IllegalStateException(streamResult.message))
+                }
+                is OnlineResult.Disabled -> {
+                    postMusicFailedNotification(trackId, displayTitle, streamResult.message)
+                    return@withContext Result.failure(IllegalStateException(streamResult.message))
+                }
             }
             val downloadUrl = resolved.separateAudioUrl.ifBlank { resolved.streamUrl }
             val downloadMime = if (resolved.separateAudioUrl.isNotBlank() && resolved.separateAudioMime.isNotBlank()) {
@@ -421,7 +467,9 @@ class SavedSongsStore(private val context: Context) {
                 resolved.mimeType.ifBlank { "audio/mp4" }
             }
             if (downloadUrl.isBlank() || resolved.isYouTubeIframe) {
-                return@withContext Result.failure(IllegalStateException("No downloadable audio stream found for this song."))
+                val msg = "No downloadable audio stream found for this song."
+                postMusicFailedNotification(trackId, displayTitle, msg)
+                return@withContext Result.failure(IllegalStateException(msg))
             }
 
             if (!songsDir.exists()) songsDir.mkdirs()
@@ -431,12 +479,42 @@ class SavedSongsStore(private val context: Context) {
             val tmpFile = File(songsDir, "$finalName.part")
             partFile = tmpFile
 
-            val bytesWritten = streamToFile(downloadUrl, resolved.refererUrl, tmpFile) { pct ->
-                _downloadProgress.update { it + (trackId to pct.coerceIn(0.05f, 0.99f)) }
+            val resolvedTitle = resolved.title.ifBlank { displayTitle }
+            val isGoogleCdn = downloadUrl.contains("googlevideo.com", ignoreCase = true)
+            val safeReferer = if (isGoogleCdn) "" else resolved.refererUrl
+
+            var lastNotifMs = 0L
+            val bytesWritten = streamToFile(downloadUrl, safeReferer, tmpFile) { done, total, speed, eta ->
+                val pct = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0.05f, 0.99f) else 0.5f
+                _downloadProgress.update { it + (trackId to pct) }
+                _downloadMetrics.update {
+                    it + (trackId to ActiveDownloadMetric(
+                        id = trackId,
+                        title = resolvedTitle,
+                        progress = pct,
+                        bytesDownloaded = done,
+                        totalBytes = total,
+                        speedBytesPerSec = speed,
+                        etaSeconds = eta,
+                        label = DownloadTelemetryPolicy.formatSpeedAndEta(speed, eta).ifBlank { "Downloading…" }
+                    ))
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastNotifMs >= 650L) {
+                    lastNotifMs = now
+                    postMusicProgressNotification(
+                        trackId = trackId,
+                        title = resolvedTitle,
+                        pct = (pct * 100f).toInt(),
+                        detail = DownloadTelemetryPolicy.formatSpeedAndEta(speed, eta)
+                    )
+                }
             }
             if (bytesWritten <= 4_096L) {
                 runCatching { tmpFile.delete() }
-                return@withContext Result.failure(IllegalStateException("Downloaded audio file was empty or blocked."))
+                val msg = "Downloaded audio file was empty or blocked."
+                postMusicFailedNotification(trackId, resolvedTitle, msg)
+                return@withContext Result.failure(IllegalStateException(msg))
             }
             if (!tmpFile.renameTo(finalFile)) {
                 tmpFile.copyTo(finalFile, overwrite = true)
@@ -445,7 +523,7 @@ class SavedSongsStore(private val context: Context) {
 
             val entry = SavedSongEntry(
                 trackId = trackId,
-                title = resolved.title.ifBlank { track.title }.ifBlank { "Song $trackId" },
+                title = resolvedTitle,
                 artist = resolved.artist.ifBlank { track.artist }.ifBlank { "YT Music" },
                 pageUrl = track.pageUrl,
                 durationSeconds = if (resolved.durationSeconds > 0L) resolved.durationSeconds else track.durationSeconds,
@@ -464,77 +542,164 @@ class SavedSongsStore(private val context: Context) {
                 _savedEntries.value = updated
                 writeIndexToDisk(updated)
             }
+            postMusicCompletedNotification(trackId, entry.title, entry.sizeBytes)
             Result.success(entry)
         } catch (ce: CancellationException) {
             runCatching { partFile?.delete() }
+            cancelMusicNotification(trackId)
             throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "Failed saving song $trackId: ${t.message}")
             runCatching { partFile?.delete() }
+            postMusicFailedNotification(trackId, displayTitle, t.message ?: "Download failed")
             Result.failure(t)
         } finally {
             _downloadingIds.update { it - trackId }
             _downloadProgress.update { it - trackId }
+            _downloadMetrics.update { it - trackId }
         }
     }
 
     private fun streamToFile(
-        initialUrl: String,
+        url: String,
         refererUrl: String,
         destFile: File,
-        onProgress: (Float) -> Unit
+        onTelemetry: (downloaded: Long, total: Long, speedBps: Long, etaSeconds: Long) -> Unit
     ): Long {
-        var currentUrl = initialUrl
-        var redirects = 0
-        while (redirects < 6) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 12_000
-                readTimeout = 20_000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
-                setRequestProperty("Accept", "*/*")
-                if (refererUrl.isNotBlank()) {
-                    setRequestProperty("Referer", refererUrl)
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", NewPipeConfig.DEFAULT_USER_AGENT)
+            .header("Accept", "*/*")
+            .apply {
+                if (refererUrl.isNotBlank()) header("Referer", refererUrl)
+            }
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code} while saving song")
+            }
+            val body = resp.body ?: throw IllegalStateException("Empty audio response body")
+            val contentLength = body.contentLength()
+            var total = 0L
+            val buf = ByteArray(64 * 1024)
+            var lastSampleMs = System.currentTimeMillis()
+            var lastSampleBytes = 0L
+            var emaSpeed = 0L
+            body.byteStream().use { input ->
+                FileOutputStream(destFile, false).use { out ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        total += read
+                        val now = System.currentTimeMillis()
+                        val dt = now - lastSampleMs
+                        if (dt >= 220L) {
+                            val instSpeed = ((total - lastSampleBytes) * 1000L) / dt.coerceAtLeast(1L)
+                            emaSpeed = if (emaSpeed <= 0L) instSpeed else ((emaSpeed * 6L + instSpeed * 4L) / 10L)
+                            lastSampleMs = now
+                            lastSampleBytes = total
+                            val eta = DownloadTelemetryPolicy.estimateEtaSeconds(total, contentLength, emaSpeed)
+                            onTelemetry(total, contentLength, emaSpeed, eta)
+                        }
+                    }
+                    out.flush()
                 }
             }
-            try {
-                val code = conn.responseCode
-                if (code in listOf(301, 302, 303, 307, 308)) {
-                    val loc = conn.getHeaderField("Location").orEmpty()
-                    if (loc.isBlank()) throw IllegalStateException("Empty redirect location ($code)")
-                    currentUrl = URL(URL(currentUrl), loc).toString()
-                    redirects++
-                    continue
-                }
-                if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code while saving song")
-                }
-                val contentLength = conn.contentLengthLong
-                var total = 0L
-                val buf = ByteArray(16 * 1024)
-                var lastReport = 0L
-                conn.inputStream.use { input ->
-                    FileOutputStream(destFile, false).use { out ->
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            out.write(buf, 0, read)
-                            total += read
-                            if (contentLength > 0L && total - lastReport >= 32 * 1024) {
-                                lastReport = total
-                                onProgress(total.toFloat() / contentLength.toFloat())
-                            }
-                        }
-                        out.flush()
-                    }
-                }
-                onProgress(1f)
-                return total
-            } finally {
-                conn.disconnect()
+            onTelemetry(total, if (contentLength > 0L) contentLength else total, emaSpeed, 0L)
+            return total
+        }
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (nm.getNotificationChannel(MUSIC_DL_CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        MUSIC_DL_CHANNEL_ID,
+                        "Saved Song Downloads",
+                        NotificationManager.IMPORTANCE_LOW
+                    ).apply { description = "Shows progress for songs saved to internal memory" }
+                )
             }
         }
-        throw IllegalStateException("Too many redirects while saving song")
+    }
+
+    private fun canPostNotifications(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return false
+            }
+        }
+        return runCatching { NotificationManagerCompat.from(appContext).areNotificationsEnabled() }.getOrDefault(false)
+    }
+
+    private fun playlistPendingIntent(trackId: String): PendingIntent {
+        val intent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(GalaNotificationRoutes.EXTRA_NAVIGATE_DESTINATION, GalaNotificationRoutes.DEST_PLAYLISTS)
+        }
+        return PendingIntent.getActivity(
+            appContext,
+            trackId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun notifId(trackId: String): Int = MUSIC_DL_NOTIF_BASE + (trackId.hashCode() and 0x0FFF)
+
+    @SuppressLint("MissingPermission")
+    private fun postMusicProgressNotification(trackId: String, title: String, pct: Int, detail: String) {
+        if (!canPostNotifications()) return
+        runCatching {
+            val text = if (detail.isNotBlank()) "$pct% · $detail" else "$pct% saved"
+            val notif = NotificationCompat.Builder(appContext, MUSIC_DL_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setProgress(100, pct.coerceIn(0, 100), pct <= 0)
+                .setContentIntent(playlistPendingIntent(trackId))
+                .build()
+            NotificationManagerCompat.from(appContext).notify(notifId(trackId), notif)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postMusicCompletedNotification(trackId: String, title: String, sizeBytes: Long) {
+        if (!canPostNotifications()) return
+        runCatching {
+            val sizeStr = String.format(java.util.Locale.US, "%.1f MB", sizeBytes / (1024f * 1024f))
+            val notif = NotificationCompat.Builder(appContext, MUSIC_DL_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Saved to Playlists")
+                .setContentText("$title · $sizeStr")
+                .setAutoCancel(true)
+                .setContentIntent(playlistPendingIntent(trackId))
+                .build()
+            NotificationManagerCompat.from(appContext).notify(notifId(trackId), notif)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun postMusicFailedNotification(trackId: String, title: String, reason: String) {
+        if (!canPostNotifications()) return
+        runCatching {
+            val notif = NotificationCompat.Builder(appContext, MUSIC_DL_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle("Save failed: $title")
+                .setContentText(reason)
+                .setAutoCancel(true)
+                .setContentIntent(playlistPendingIntent(trackId))
+                .build()
+            NotificationManagerCompat.from(appContext).notify(notifId(trackId), notif)
+        }
+    }
+
+    private fun cancelMusicNotification(trackId: String) {
+        runCatching { NotificationManagerCompat.from(appContext).cancel(notifId(trackId)) }
     }
 }

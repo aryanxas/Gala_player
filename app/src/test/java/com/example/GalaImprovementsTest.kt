@@ -15,6 +15,8 @@ import com.example.playback.EarbudTapTracker
 import androidx.compose.ui.text.font.FontWeight
 import com.example.data.local.TrackEntity
 import com.example.online.SavedSongIdPolicy
+import com.example.share.DownloadTelemetryPolicy
+import com.example.share.GalaNotificationRoutes
 import com.example.share.ShareMediaHtmlExtractor
 import com.example.share.ShareMediaLinkParser
 import com.example.share.SharePlatform
@@ -685,5 +687,68 @@ class GalaImprovementsTest {
         val igParsed = ShareMediaHtmlExtractor.parse(igHtml, SharePlatform.INSTAGRAM)
         assertEquals(listOf("https://scontent.cdninstagram.com/reel.mp4?foo=1&bar=2"), igParsed.hdVideoUrls)
         assertEquals(listOf("https://scontent.cdninstagram.com/post.jpg"), igParsed.imageUrls)
+    }
+
+    @Test
+    fun galaNotificationRoutes_normalizesValidDestinationsAndRejectsUnknown() {
+        assertEquals(GalaNotificationRoutes.DEST_VIDEOS, GalaNotificationRoutes.normalize("videos"))
+        assertEquals(GalaNotificationRoutes.DEST_PLAYLISTS, GalaNotificationRoutes.normalize("  PLAYLISTS "))
+        assertEquals(GalaNotificationRoutes.DEST_BROWSER, GalaNotificationRoutes.normalize("Browser"))
+        assertEquals(GalaNotificationRoutes.DEST_BROWSER_DOWNLOADS, GalaNotificationRoutes.normalize("browser_downloads"))
+        assertNull(GalaNotificationRoutes.normalize(null))
+        assertNull(GalaNotificationRoutes.normalize(""))
+        assertNull(GalaNotificationRoutes.normalize("SETTINGS"))
+    }
+
+    @Test
+    fun downloadTelemetryPolicy_mapsFifteenStopSliderHalfPreloadAndFormatsSpeedEta() {
+        assertEquals((0..15).toList(), DownloadTelemetryPolicy.PRELOAD_SLIDER_STOPS)
+        assertEquals(15, DownloadTelemetryPolicy.MAX_PRELOAD_COUNT)
+        assertEquals(0.5f, DownloadTelemetryPolicy.PRELOAD_AUDIO_FRACTION, 0.001f)
+        assertEquals(0, DownloadTelemetryPolicy.preloadStopIndex(0))
+        assertEquals(1, DownloadTelemetryPolicy.preloadStopIndex(1))
+        assertEquals(7, DownloadTelemetryPolicy.preloadStopIndex(7))
+        assertEquals(15, DownloadTelemetryPolicy.preloadStopIndex(15))
+        assertEquals(15, DownloadTelemetryPolicy.preloadStopIndex(99))
+        assertEquals(0, DownloadTelemetryPolicy.preloadStopIndex(-3))
+
+        assertEquals(0, DownloadTelemetryPolicy.preloadCountForStop(0.1f))
+        assertEquals(1, DownloadTelemetryPolicy.preloadCountForStop(0.9f))
+        assertEquals(9, DownloadTelemetryPolicy.preloadCountForStop(9.2f))
+        assertEquals(15, DownloadTelemetryPolicy.preloadCountForStop(20.0f))
+
+        assertEquals("Off", DownloadTelemetryPolicy.preloadStopLabel(0))
+        assertEquals("15", DownloadTelemetryPolicy.preloadStopLabel(15))
+
+        // 50% audio preload byte calculation
+        assertEquals(2_000_000L, DownloadTelemetryPolicy.computeHalfPreloadBytes(4_000_000L))
+        assertEquals(1_800_000L, DownloadTelemetryPolicy.computeHalfPreloadBytes(-1L))
+        assertEquals(1_800_000L, DownloadTelemetryPolicy.computeHalfPreloadBytes(0L))
+        assertEquals(65_536L, DownloadTelemetryPolicy.computeHalfPreloadBytes(100_000L))
+        assertEquals(30_000L, DownloadTelemetryPolicy.computeHalfPreloadBytes(30_000L))
+
+        assertEquals(-1L, DownloadTelemetryPolicy.estimateEtaSeconds(100L, -1L, 50L))
+        assertEquals(-1L, DownloadTelemetryPolicy.estimateEtaSeconds(100L, 1000L, 0L))
+        assertEquals(0L, DownloadTelemetryPolicy.estimateEtaSeconds(1000L, 1000L, 50L))
+        assertEquals(10L, DownloadTelemetryPolicy.estimateEtaSeconds(0L, 1000L, 100L))
+        assertEquals(11L, DownloadTelemetryPolicy.estimateEtaSeconds(0L, 1001L, 100L))
+
+        assertEquals("", DownloadTelemetryPolicy.formatSpeed(0L))
+        assertEquals("512 B/s", DownloadTelemetryPolicy.formatSpeed(512L))
+        assertEquals("100 KB/s", DownloadTelemetryPolicy.formatSpeed(102_400L))
+        assertEquals("2.5 MB/s", DownloadTelemetryPolicy.formatSpeed((2.5 * 1024 * 1024).toLong()))
+
+        assertEquals("", DownloadTelemetryPolicy.formatEta(-1L))
+        assertEquals("Almost done", DownloadTelemetryPolicy.formatEta(0L))
+        assertEquals("12s left", DownloadTelemetryPolicy.formatEta(12L))
+        assertEquals("2m 5s left", DownloadTelemetryPolicy.formatEta(125L))
+        assertEquals("1h 2m left", DownloadTelemetryPolicy.formatEta(3725L))
+
+        assertEquals(
+            "2.5 MB/s · 12s left",
+            DownloadTelemetryPolicy.formatSpeedAndEta((2.5 * 1024 * 1024).toLong(), 12L)
+        )
+        assertEquals("12s left", DownloadTelemetryPolicy.formatSpeedAndEta(0L, 12L))
+        assertEquals("", DownloadTelemetryPolicy.formatSpeedAndEta(0L, -1L))
     }
 }

@@ -98,6 +98,9 @@ import java.util.Locale
 
 private enum class DownloadFilterTab(val label: String) {
     ALL("All"),
+    VIDEO("Video"),
+    AUDIO("Audio"),
+    FILES("Files"),
     ACTIVE("Active"),
     COMPLETED("Completed"),
     FAILED("Failed")
@@ -202,9 +205,26 @@ fun BrowserDownloadsPage(
         resolvedItems.sumOf { if (it.status == "running") it.speedBytesPerSec else 0L }
     }
 
+    val videoCount = remember(resolvedItems) {
+        resolvedItems.count { it.entity.mimeType.startsWith("video/", true) || com.example.browser.BrowserShieldsPolicy.isAudioOrVideoFileName(it.entity.fileName) && !isAudioFile(it.entity) }
+    }
+    val audioCount = remember(resolvedItems) {
+        resolvedItems.count { isAudioFile(it.entity) }
+    }
+    val filesCount = remember(resolvedItems) {
+        resolvedItems.count { !it.entity.mimeType.startsWith("video/", true) && !isAudioFile(it.entity) && !com.example.browser.BrowserShieldsPolicy.isAudioOrVideoFileName(it.entity.fileName) }
+    }
+
     val filteredItems = remember(resolvedItems, activeFilter) {
         when (activeFilter) {
             DownloadFilterTab.ALL -> resolvedItems
+            DownloadFilterTab.VIDEO -> resolvedItems.filter {
+                it.entity.mimeType.startsWith("video/", true) || (com.example.browser.BrowserShieldsPolicy.isAudioOrVideoFileName(it.entity.fileName) && !isAudioFile(it.entity))
+            }
+            DownloadFilterTab.AUDIO -> resolvedItems.filter { isAudioFile(it.entity) }
+            DownloadFilterTab.FILES -> resolvedItems.filter {
+                !it.entity.mimeType.startsWith("video/", true) && !isAudioFile(it.entity) && !com.example.browser.BrowserShieldsPolicy.isAudioOrVideoFileName(it.entity.fileName)
+            }
             DownloadFilterTab.ACTIVE -> resolvedItems.filter {
                 it.status == "queued" || it.status == "running" || it.status == "paused"
             }
@@ -478,6 +498,9 @@ fun BrowserDownloadsPage(
                 ) { tab ->
                     val count = when (tab) {
                         DownloadFilterTab.ALL -> resolvedItems.size
+                        DownloadFilterTab.VIDEO -> videoCount
+                        DownloadFilterTab.AUDIO -> audioCount
+                        DownloadFilterTab.FILES -> filesCount
                         DownloadFilterTab.ACTIVE -> activeCount
                         DownloadFilterTab.COMPLETED -> completedCount
                         DownloadFilterTab.FAILED -> failedCount
@@ -901,16 +924,33 @@ private fun DownloadItemCard(
                         }
                     }
                     isCompleted -> {
-                        IconButton(
-                            onClick = onOpen,
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.OpenInNew,
-                                contentDescription = "Open file",
-                                tint = accent,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        val isMedia = com.example.browser.BrowserShieldsPolicy.isAudioOrVideoFileName(item.entity.fileName) ||
+                            item.entity.mimeType.startsWith("video/", true) ||
+                            item.entity.mimeType.startsWith("audio/", true)
+                        if (isMedia) {
+                            IconButton(
+                                onClick = onOpen,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play in Gala",
+                                    tint = DownloadSuccessGreen,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onOpen,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = "Open file",
+                                    tint = accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                         IconButton(
                             onClick = onShare,
@@ -1007,6 +1047,21 @@ private fun DownloadsEmptyState(
             Icons.Rounded.Download,
             "No downloads yet",
             "Tap any download link in the browser or paste a direct HTTP/HTTPS URL to accelerate it with parallel chunks."
+        )
+        DownloadFilterTab.VIDEO -> Triple(
+            Icons.Rounded.Videocam,
+            "No video downloads",
+            "Detected MP4, WebM, and HLS video downloads will appear here."
+        )
+        DownloadFilterTab.AUDIO -> Triple(
+            Icons.Rounded.MusicNote,
+            "No audio downloads",
+            "Saved MP3, M4A, and audio downloads will appear here."
+        )
+        DownloadFilterTab.FILES -> Triple(
+            Icons.Rounded.InsertDriveFile,
+            "No document or archive files",
+            "APKs, PDFs, ZIPs, and other downloaded files will appear here."
         )
         DownloadFilterTab.ACTIVE -> Triple(
             Icons.Rounded.Speed,
@@ -1173,6 +1228,12 @@ private fun extractDownloadHost(url: String): String {
     return runCatching {
         Uri.parse(url).host.orEmpty().removePrefix("www.")
     }.getOrDefault("")
+}
+
+private fun isAudioFile(entity: BrowserDownloadEntity): Boolean {
+    if (entity.mimeType.startsWith("audio/", ignoreCase = true)) return true
+    val ext = entity.fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return ext in setOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav")
 }
 
 private fun resolveFileTypeBadge(mimeType: String, fileName: String): Pair<ImageVector, Color> {

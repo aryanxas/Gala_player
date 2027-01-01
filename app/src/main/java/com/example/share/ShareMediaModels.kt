@@ -82,7 +82,14 @@ sealed interface ShareDownloadUiState {
 
 sealed interface ShareDownloadProgress {
     data object Idle : ShareDownloadProgress
-    data class Running(val label: String, val progress: Float) : ShareDownloadProgress
+    data class Running(
+        val label: String,
+        val progress: Float,
+        val bytesDownloaded: Long = 0L,
+        val totalBytes: Long = -1L,
+        val speedBytesPerSec: Long = 0L,
+        val etaSeconds: Long = -1L
+    ) : ShareDownloadProgress
     data class Success(val fileName: String, val displayPath: String, val contentUri: String, val mimeType: String) : ShareDownloadProgress
     data class Failure(val message: String) : ShareDownloadProgress
 }

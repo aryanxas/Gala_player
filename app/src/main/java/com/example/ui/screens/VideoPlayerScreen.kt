@@ -166,6 +166,12 @@ import com.example.video.VideoPlayerSettings
 import com.example.video.VideoPlayerStore
 import com.example.video.VideoPlayerViewerOverlay
 import com.example.video.VideoPlaylist
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.GalaApplication
+import com.example.share.ShareFormatCategory
+import com.example.share.ShareTaskStatus
+import com.example.ui.components.ActiveShareDownloadsStrip
+import com.example.ui.components.AnimatedDownloadProgressIconButton
 import com.example.video.VideoResumeMode
 import com.example.video.VideoSortField
 import kotlinx.coroutines.Dispatchers
@@ -223,6 +229,27 @@ fun VideoPlayerScreen(
     val store = remember(context) { VideoPlayerStore(context) }
     val vaultManager = remember(context) { PrivateVaultManager(context) }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val shareDownloadManager = remember(context) {
+        (context.applicationContext as? GalaApplication)?.shareMediaDownloadManager
+    }
+    val allShareTasks = shareDownloadManager?.tasks?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val videoShareTasks = remember(allShareTasks) {
+        allShareTasks.filter { it.category == ShareFormatCategory.VIDEO }
+    }
+    val activeVideoTask = remember(videoShareTasks) { videoShareTasks.firstOrNull { it.isRunning } }
+    val completedVideoCount = remember(videoShareTasks) { videoShareTasks.count { it.status == ShareTaskStatus.COMPLETED } }
+    val completedVideoTick = shareDownloadManager?.completedVideoTick?.collectAsStateWithLifecycle()?.value ?: 0
+    var showVideoDownloadStrip by remember { mutableStateOf(false) }
+    var refreshTrigger by remember { mutableStateOf(0) }
+
+    LaunchedEffect(completedVideoTick) {
+        if (completedVideoTick > 0) {
+            refreshTrigger++
+        }
+    }
+    LaunchedEffect(activeVideoTask?.id) {
+        if (activeVideoTask != null) showVideoDownloadStrip = true
+    }
 
     var settings by remember { mutableStateOf(store.loadSettings()) }
     var hiddenFolders by remember { mutableStateOf(store.loadHiddenFolders()) }
@@ -235,7 +262,6 @@ fun VideoPlayerScreen(
 
     var allScannedVideos by remember { mutableStateOf<List<LocalVideoItem>>(emptyList()) }
     var isScanning by remember { mutableStateOf(false) }
-    var refreshTrigger by remember { mutableStateOf(0) }
 
     var subView by remember { mutableStateOf<VideoBrowserSubView>(VideoBrowserSubView.Root) }
     var filterScope by remember { mutableStateOf(VideoFilterScope.ALL_FOLDERS) }
@@ -745,6 +771,19 @@ fun VideoPlayerScreen(
                                 color = Color.White,
                                 modifier = Modifier.weight(1f)
                             )
+                            AnimatedDownloadProgressIconButton(
+                                isDownloading = activeVideoTask != null,
+                                progress = activeVideoTask?.progress ?: 0f,
+                                completedCount = completedVideoCount,
+                                onClick = {
+                                    if (videoShareTasks.isNotEmpty()) {
+                                        showVideoDownloadStrip = !showVideoDownloadStrip
+                                    } else {
+                                        onShowMessage("No video downloads yet — share any YouTube, Instagram, or Facebook link to Gala Player")
+                                    }
+                                },
+                                testTag = "video_download_progress_btn"
+                            )
                             IconButton(
                                 onClick = { refreshTrigger++ },
                                 modifier = Modifier.testTag("video_refresh_btn")
@@ -765,6 +804,15 @@ fun VideoPlayerScreen(
                                     tint = Color.White
                                 )
                             }
+                        }
+
+                        // Live video download progress bar with speed & ETA
+                        if (videoShareTasks.isNotEmpty() && (showVideoDownloadStrip || activeVideoTask != null)) {
+                            ActiveShareDownloadsStrip(
+                                tasks = videoShareTasks,
+                                onDismissTask = { id -> shareDownloadManager?.dismissTask(id) },
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                            )
                         }
 
                         // Scrollable quick-action pill row matching Screenshot 1

@@ -225,7 +225,9 @@ fun GalaApp(
     incomingAudioUri: Uri? = null,
     onConsumeIncomingUri: () -> Unit = {},
     incomingSharedUrl: String? = null,
-    onConsumeIncomingSharedUrl: () -> Unit = {}
+    onConsumeIncomingSharedUrl: () -> Unit = {},
+    incomingNavDestination: String? = null,
+    onConsumeIncomingNavDestination: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val uiFeedback = remember(context) {
@@ -336,6 +338,10 @@ fun GalaApp(
     val upNextState by onlineViewModel.upNextState.collectAsStateWithLifecycle()
     val queueSource by onlineViewModel.activeQueueSource.collectAsStateWithLifecycle()
     val asQueueState by onlineViewModel.asQueueState.collectAsStateWithLifecycle()
+    val queuePreloadProgress by onlineViewModel.queuePreloadProgress.collectAsStateWithLifecycle()
+    LaunchedEffect(preferences.playlistPreloadFullCount) {
+        onlineViewModel.setQueuePreloadCount(preferences.playlistPreloadFullCount)
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -750,10 +756,26 @@ fun GalaApp(
 
     // Handle links shared from YouTube, Instagram, Facebook, browsers via ACTION_SEND
     var activeSharedUrl by remember { mutableStateOf<String?>(null) }
+    var browserOpenDownloadsTrigger by remember { mutableIntStateOf(0) }
     LaunchedEffect(incomingSharedUrl) {
         if (!incomingSharedUrl.isNullOrBlank()) {
             activeSharedUrl = incomingSharedUrl
             onConsumeIncomingSharedUrl()
+        }
+    }
+    LaunchedEffect(incomingNavDestination) {
+        val route = com.example.share.GalaNotificationRoutes.normalize(incomingNavDestination)
+        if (route != null) {
+            when (route) {
+                com.example.share.GalaNotificationRoutes.DEST_VIDEOS -> destination = GalaDestination.VIDEOS
+                com.example.share.GalaNotificationRoutes.DEST_PLAYLISTS -> destination = GalaDestination.PLAYLISTS
+                com.example.share.GalaNotificationRoutes.DEST_BROWSER -> destination = GalaDestination.BROWSER
+                com.example.share.GalaNotificationRoutes.DEST_BROWSER_DOWNLOADS -> {
+                    browserOpenDownloadsTrigger++
+                    destination = GalaDestination.BROWSER
+                }
+            }
+            onConsumeIncomingNavDestination()
         }
     }
 
@@ -1290,6 +1312,7 @@ fun GalaApp(
                                 val savedEntries = savedSongsStore?.savedEntries?.collectAsStateWithLifecycle()?.value.orEmpty()
                                 val downloadingIds = savedSongsStore?.downloadingIds?.collectAsStateWithLifecycle()?.value.orEmpty()
                                 val downloadProgress = savedSongsStore?.downloadProgress?.collectAsStateWithLifecycle()?.value.orEmpty()
+                                val downloadMetrics = savedSongsStore?.downloadMetrics?.collectAsStateWithLifecycle()?.value.orEmpty()
                                 val isPreloadingSongs = savedSongsStore?.isPreloading?.collectAsStateWithLifecycle()?.value ?: false
                                 val preloadStatus = savedSongsStore?.preloadStatus?.collectAsStateWithLifecycle()?.value
 
@@ -1318,6 +1341,7 @@ fun GalaApp(
                                     savedSongEntries = savedEntries,
                                     downloadingSongIds = downloadingIds,
                                     downloadProgressById = downloadProgress,
+                                    downloadMetricsById = downloadMetrics,
                                     isPreloadingSongs = isPreloadingSongs,
                                     preloadStatus = preloadStatus,
                                     preloadFullCount = preferences.playlistPreloadFullCount,
@@ -1400,6 +1424,8 @@ fun GalaApp(
 
                             GalaDestination.BROWSER -> BrowserScreen(
                                 browserViewModel = browserViewModel,
+                                openDownloadsTrigger = browserOpenDownloadsTrigger,
+                                onSendUrlToMediaDownloader = { url -> activeSharedUrl = url },
                                 isOfflineMode = preferences.offlineMode,
                                 currentTrack = currentTrack,
                                 activeOnlineStream = activeOnlineStream,
@@ -2419,6 +2445,12 @@ fun GalaApp(
                             },
                             isOfflineMode = preferences.offlineMode,
                             upNextState = upNextState,
+                            queuePreloadCount = preferences.playlistPreloadFullCount,
+                            onSetQueuePreloadCount = { count ->
+                                viewModel.setPlaylistPreloadFullCount(count)
+                                onlineViewModel.setQueuePreloadCount(count)
+                            },
+                            queuePreloadProgressByUrl = queuePreloadProgress,
                             onSelectUpNextFilter = { filter ->
                                 uiFeedback?.tabSwitch()
                                 onlineViewModel.selectUpNextFilter(filter)
@@ -3026,6 +3058,47 @@ fun GalaApp(
                         activeSharedUrl = null
                         browserViewModel.newTab(initialUrl = url)
                         destination = GalaDestination.BROWSER
+                    },
+                    onStartFormatDownload = { media, opt ->
+                        val mgr = galaAppInstance?.shareMediaDownloadManager
+                        mgr?.startFormatDownload(media, opt) { res ->
+                            coroutineScope.launch {
+                                val msg = res.fold(
+                                    onSuccess = { "Saved to ${it.displayPath}" },
+                                    onFailure = { it.message ?: "Download failed" }
+                                )
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        }
+                        if (opt.category == com.example.share.ShareFormatCategory.VIDEO) {
+                            destination = GalaDestination.VIDEOS
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Downloading video — tracking in Video Player")
+                            }
+                        } else if (opt.category == com.example.share.ShareFormatCategory.MUSIC) {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Downloading audio in background…")
+                            }
+                        } else {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Downloading image in background…")
+                            }
+                        }
+                    },
+                    onStartSubtitleDownload = { media, sub ->
+                        val mgr = galaAppInstance?.shareMediaDownloadManager
+                        mgr?.startSubtitleDownload(media, sub) { res ->
+                            coroutineScope.launch {
+                                val msg = res.fold(
+                                    onSuccess = { "Saved subtitles to ${it.displayPath}" },
+                                    onFailure = { it.message ?: "Subtitle download failed" }
+                                )
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        }
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Downloading subtitles in background…")
+                        }
                     },
                     onDownloadFinished = { done ->
                         coroutineScope.launch {

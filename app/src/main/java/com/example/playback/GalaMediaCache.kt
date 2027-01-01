@@ -2,16 +2,23 @@ package com.example.playback
 
 import android.content.Context
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import com.example.share.DownloadTelemetryPolicy
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * In-app LRU offline media cache backed by Media3 [SimpleCache] in app-private storage.
@@ -110,6 +117,114 @@ class GalaMediaCache(
             val cached = cache.getCachedBytes(url, 0L, Long.MAX_VALUE)
             cached >= MIN_CACHED_BYTES
         }.getOrDefault(false)
+    }
+
+    /**
+     * Checks whether at least [fraction] (default 50%) of [url] is already cached in SimpleCache.
+     */
+    fun isStreamPrefixCached(
+        url: String,
+        fraction: Float = DownloadTelemetryPolicy.PRELOAD_AUDIO_FRACTION
+    ): Boolean {
+        if (url.isBlank()) return false
+        val cache = synchronized(lock) { simpleCache } ?: return false
+        return runCatching {
+            val cached = cache.getCachedBytes(url, 0L, Long.MAX_VALUE)
+            val contentLen = ContentMetadata.getContentLength(cache.getContentMetadata(url))
+            val target = DownloadTelemetryPolicy.computeHalfPreloadBytes(contentLen, fraction)
+            cached >= target && cached >= MIN_CACHED_BYTES
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Preloads the first [fraction] (default 50%) of an HTTP/HTTPS audio stream directly into
+     * Media3 [SimpleCache] under the exact same URI key used by ExoPlayer during playback.
+     * Supports cooperative coroutine cancellation when the user skips tracks or changes the slider.
+     * Returns `true` when at least the target prefix is cached locally.
+     */
+    suspend fun preloadStreamPrefix(
+        url: String,
+        fraction: Float = DownloadTelemetryPolicy.PRELOAD_AUDIO_FRACTION,
+        userAgent: String,
+        refererUrl: String = "",
+        onProgress: (Float) -> Unit = {}
+    ): Boolean {
+        if (url.isBlank() || url.contains(".m3u8", ignoreCase = true)) return false
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        val cache = getOrCreateCache() ?: return false
+        if (isStreamPrefixCached(url, fraction)) {
+            onProgress(1f)
+            return true
+        }
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(userAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(12_000)
+            .apply {
+                val lowerUrl = url.lowercase()
+                if (refererUrl.isNotBlank() && !lowerUrl.contains("googlevideo.com")) {
+                    setDefaultRequestProperties(mapOf("Referer" to refererUrl))
+                }
+            }
+        val cacheDataSource = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(httpFactory)
+            .setCacheWriteDataSinkFactory(
+                CacheDataSink.Factory()
+                    .setCache(cache)
+                    .setFragmentSize(CACHE_FRAGMENT_BYTES)
+            )
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .createDataSource()
+
+        val buffer = ByteArray(32 * 1024)
+        var totalRead = 0L
+        var targetBytes = DownloadTelemetryPolicy.DEFAULT_HALF_PRELOAD_FALLBACK_BYTES
+        return try {
+            val dataSpec = DataSpec(Uri.parse(url))
+            val contentLength = cacheDataSource.open(dataSpec)
+            val resolvedLength = if (contentLength != C.LENGTH_UNSET.toLong() && contentLength > 0L) {
+                contentLength
+            } else {
+                ContentMetadata.getContentLength(cache.getContentMetadata(url))
+            }
+            targetBytes = DownloadTelemetryPolicy.computeHalfPreloadBytes(resolvedLength, fraction)
+
+            // If we already have enough cached from an earlier pass, short-circuit cleanly
+            val alreadyCached = runCatching { cache.getCachedBytes(url, 0L, Long.MAX_VALUE) }.getOrDefault(0L)
+            if (alreadyCached >= targetBytes && alreadyCached >= MIN_CACHED_BYTES) {
+                onProgress(1f)
+                return true
+            }
+
+            var lastReported = 0f
+            while (totalRead < targetBytes) {
+                currentCoroutineContext().ensureActive()
+                val toRead = minOf(buffer.size.toLong(), targetBytes - totalRead).toInt()
+                val read = cacheDataSource.read(buffer, 0, toRead)
+                if (read == C.RESULT_END_OF_INPUT) break
+                if (read > 0) {
+                    totalRead += read
+                    val pct = (totalRead.toFloat() / targetBytes.toFloat()).coerceIn(0f, 1f)
+                    if (pct - lastReported >= 0.08f || pct >= 1f) {
+                        lastReported = pct
+                        onProgress(pct)
+                    }
+                }
+            }
+            val finalCached = runCatching { cache.getCachedBytes(url, 0L, Long.MAX_VALUE) }.getOrDefault(totalRead)
+            val done = finalCached >= MIN_CACHED_BYTES && (totalRead >= targetBytes * 0.9f || finalCached >= targetBytes * 0.9f)
+            if (done) onProgress(1f)
+            done
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { cacheDataSource.close() }
+        }
     }
 
     fun clearAll() = synchronized(lock) {

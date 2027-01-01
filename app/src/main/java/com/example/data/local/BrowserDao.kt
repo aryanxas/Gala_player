@@ -51,6 +51,9 @@ interface BrowserDao {
     @Query("DELETE FROM browser_history WHERE id = :id")
     suspend fun deleteHistoryItem(id: Long)
 
+    @Query("DELETE FROM browser_history WHERE url = :url")
+    suspend fun deleteHistoryByUrl(url: String)
+
     @Query("DELETE FROM browser_history")
     suspend fun clearAllHistory()
 

@@ -313,6 +313,9 @@ fun NowPlayingOverlay(
     onUpdatePortraitQuickActionsCsv: (String) -> Unit = {},
     onDislikeTrack: () -> Unit = {},
     isBuffering: Boolean = false,
+    queuePreloadCount: Int = 0,
+    onSetQueuePreloadCount: (Int) -> Unit = {},
+    queuePreloadProgressByUrl: Map<String, Float> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     var isLandscapeFullscreen by remember { mutableStateOf(false) }
@@ -2295,7 +2298,10 @@ fun NowPlayingOverlay(
                 onRetryAs = onRetryAsQueue,
                 onOpenAsInteractiveFallback = onOpenAsInteractiveFallback,
                 onMoveAsTrack = onMoveAsTrack,
-                onRemoveAsTrack = onRemoveAsTrack
+                onRemoveAsTrack = onRemoveAsTrack,
+                preloadCount = queuePreloadCount,
+                onSetPreloadCount = onSetQueuePreloadCount,
+                preloadedProgressByUrl = queuePreloadProgressByUrl
             )
         }
         } // end CompositionLocalProvider(LocalGlassBackdropState provides npBackdropState)

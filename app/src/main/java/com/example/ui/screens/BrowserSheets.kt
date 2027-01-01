@@ -71,7 +71,13 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.InvertColors
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -144,7 +150,15 @@ internal fun BrowserOverflowMenu(
     rotationLocked: Boolean,
     shieldsActive: Boolean = true,
     shieldsBlockedCount: Int = 0,
+    shieldsLevelLabel: String = "Max",
+    detectedMediaCount: Int = 0,
+    forceDarkWebEnabled: Boolean = false,
     onOpenShields: () -> Unit = {},
+    onOpenVideoSniffer: () -> Unit = {},
+    onSendToMediaDownloader: () -> Unit = {},
+    onOpenFindInPage: () -> Unit = {},
+    onOpenReaderMode: () -> Unit = {},
+    onToggleForceDarkWeb: () -> Unit = {},
     onNewTab: () -> Unit,
     onNewSecretTab: () -> Unit,
     onDownloads: () -> Unit,
@@ -234,15 +248,41 @@ internal fun BrowserOverflowMenu(
                     iconTint = if (shieldsActive) GalaBrowserCyan else GalaBrowserTextMuted,
                     highlighted = shieldsActive,
                     trailingBadge = if (shieldsActive) {
-                        if (shieldsBlockedCount > 0) "On · $shieldsBlockedCount" else "On"
+                        if (shieldsBlockedCount > 0) "$shieldsLevelLabel · $shieldsBlockedCount" else shieldsLevelLabel
                     } else {
                         "Off"
                     },
                     onClick = { onDismiss(); onOpenShields() }
                 )
                 OverflowMenuRow(
+                    icon = Icons.Rounded.VideoLibrary,
+                    label = "Video Downloader",
+                    iconTint = if (detectedMediaCount > 0) Color(0xFF34D399) else GalaBrowserCyan,
+                    highlighted = detectedMediaCount > 0,
+                    trailingBadge = if (detectedMediaCount > 0) "$detectedMediaCount found" else "Active",
+                    onClick = { onDismiss(); onOpenVideoSniffer() }
+                )
+                if (canReload) {
+                    OverflowMenuRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = "Send to Media Downloader",
+                        iconTint = GalaBrowserCyan,
+                        onClick = { onDismiss(); onSendToMediaDownloader() }
+                    )
+                    OverflowMenuRow(
+                        icon = Icons.Rounded.Search,
+                        label = "Find in page",
+                        onClick = { onDismiss(); onOpenFindInPage() }
+                    )
+                    OverflowMenuRow(
+                        icon = Icons.Rounded.MenuBook,
+                        label = "Reader mode",
+                        onClick = { onDismiss(); onOpenReaderMode() }
+                    )
+                }
+                OverflowMenuRow(
                     icon = Icons.Rounded.VisibilityOff,
-                    label = "New secret tab",
+                    label = "New private tab",
                     iconTint = GalaBrowserSecretPurple,
                     onClick = { onDismiss(); onNewSecretTab() }
                 )
@@ -291,6 +331,13 @@ internal fun BrowserOverflowMenu(
                     highlighted = darkModeEnabled,
                     trailingBadge = if (darkModeEnabled) "On" else "Off",
                     onClick = { onToggleDarkMode() }
+                )
+                OverflowMenuRow(
+                    icon = Icons.Rounded.InvertColors,
+                    label = "Force dark web CSS",
+                    highlighted = forceDarkWebEnabled,
+                    trailingBadge = if (forceDarkWebEnabled) "On" else "Off",
+                    onClick = { onToggleForceDarkWeb() }
                 )
                 OverflowMenuRow(
                     icon = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
@@ -446,6 +493,9 @@ internal fun BrowserTabSwitcherOverlay(
     tabs: List<BrowserTabState>,
     activeTabId: String,
     snapshotVersion: Int = 0,
+    recentlyClosedTabs: List<com.example.browser.ClosedTabEntry> = emptyList(),
+    onRestoreClosedTab: (String) -> Unit = {},
+    onClearRecentlyClosed: () -> Unit = {},
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onReorderTabs: (fromTabId: String, toTabId: String) -> Unit = { _, _ -> },
@@ -455,8 +505,10 @@ internal fun BrowserTabSwitcherOverlay(
     onDismiss: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var showSecretFilter by remember { mutableStateOf(false) }
+    // 0 = Normal, 1 = Private, 2 = All
+    var tabFilterMode by remember { mutableStateOf(if (tabs.firstOrNull { it.id == activeTabId }?.isSecret == true) 1 else 0) }
     var showMenu by remember { mutableStateOf(false) }
+    var showRecentlyClosed by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -470,15 +522,21 @@ internal fun BrowserTabSwitcherOverlay(
     val latestOnReorderTabs by rememberUpdatedState(onReorderTabs)
 
     val normalCount = remember(tabs) { tabs.count { !it.isSecret } }
-    val filteredTabs = remember(tabs, searchQuery, showSecretFilter) {
-        val scoped = if (showSecretFilter) tabs.filter { it.isSecret } else tabs.filterNot { it.isSecret }
+    val privateCount = remember(tabs) { tabs.count { it.isSecret } }
+    val showSecretFilter = tabFilterMode == 1
+    val filteredTabs = remember(tabs, searchQuery, tabFilterMode) {
+        val scoped = when (tabFilterMode) {
+            1 -> tabs.filter { it.isSecret }
+            2 -> tabs
+            else -> tabs.filterNot { it.isSecret }
+        }
         val q = searchQuery.trim()
         if (q.isEmpty()) scoped
         else scoped.filter {
             it.title.contains(q, ignoreCase = true) || it.url.contains(q, ignoreCase = true)
         }
     }
-    val canReorder = searchQuery.isBlank()
+    val canReorder = searchQuery.isBlank() && tabFilterMode != 2
 
     // Edge auto-scroll while dragging near top or bottom of tab grid
     LaunchedEffect(draggingTabId, gridHeightPx) {
@@ -543,66 +601,56 @@ internal fun BrowserTabSwitcherOverlay(
                     }
                 }
 
-                // Segmented pill toggle: [count] | grid/secret
+                // Segmented pill toggle: All · Normal · Private
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = Color(0xFF070F15),
                     border = BorderStroke(0.8.dp, GalaBrowserBorder)
                 ) {
                     Row(
-                        modifier = Modifier.padding(4.dp),
+                        modifier = Modifier.padding(3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (!showSecretFilter) Color(0xFF133340) else Color.Transparent,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .height(40.dp)
-                                .width(52.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { showSecretFilter = false }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(22.dp)
-                                        .border(
-                                            width = 1.6.dp,
-                                            color = if (!showSecretFilter) GalaBrowserCyan else Color.White.copy(alpha = 0.8f),
-                                            shape = RoundedCornerShape(6.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
+                        val pills = listOf(
+                            Triple(2, "All", tabs.size),
+                            Triple(0, "Normal", normalCount),
+                            Triple(1, "Private", privateCount)
+                        )
+                        pills.forEach { (mode, label, count) ->
+                            val selected = tabFilterMode == mode
+                            val pillTint = if (mode == 1) GalaBrowserSecretPurple else GalaBrowserCyan
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) pillTint.copy(alpha = 0.22f) else Color.Transparent,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { tabFilterMode = mode }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = normalCount.coerceAtMost(99).toString(),
+                                        text = label,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 11.5.sp
                                         ),
-                                        color = if (!showSecretFilter) GalaBrowserCyan else Color.White
+                                        color = if (selected) pillTint else Color.White.copy(alpha = 0.78f)
+                                    )
+                                    Text(
+                                        text = count.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = if (selected) pillTint else GalaBrowserTextMuted
                                     )
                                 }
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (showSecretFilter) Color(0xFF281F42) else Color.Transparent,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .height(40.dp)
-                                .width(52.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { showSecretFilter = !showSecretFilter }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GridView,
-                                    contentDescription = if (showSecretFilter) "Show normal tabs" else "Show secret tabs",
-                                    tint = if (showSecretFilter) GalaBrowserSecretPurple else Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
                             }
                         }
                     }
@@ -694,7 +742,120 @@ internal fun BrowserTabSwitcherOverlay(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Quick utility strip: + Private · Close all private · Recently closed
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF1A1228),
+                    border = BorderStroke(0.8.dp, GalaBrowserSecretPurple.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            onNewSecretTab()
+                            onDismiss()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = GalaBrowserSecretPurple, modifier = Modifier.size(15.dp))
+                        Text("+ Private", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = GalaBrowserSecretPurple)
+                    }
+                }
+                if (privateCount > 0) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF28121A),
+                        border = BorderStroke(0.8.dp, Color(0xFFFF6B81).copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .clip(CircleShape)
+                            .clickable { onCloseAllTabs(true) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFFF6B81), modifier = Modifier.size(15.dp))
+                            Text("Close private ($privateCount)", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = Color(0xFFFF6B81))
+                        }
+                    }
+                }
+                if (recentlyClosedTabs.isNotEmpty()) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF0E1B24),
+                        border = BorderStroke(0.8.dp, GalaBrowserCyan.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .clip(CircleShape)
+                            .clickable { showRecentlyClosed = !showRecentlyClosed }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, tint = GalaBrowserCyan, modifier = Modifier.size(15.dp))
+                            Text("Closed (${recentlyClosedTabs.size})", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = GalaBrowserCyan)
+                        }
+                    }
+                }
+            }
+
+            if (showRecentlyClosed && recentlyClosedTabs.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF0B141C),
+                    border = BorderStroke(0.8.dp, GalaBrowserBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Recently closed", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = Color.White, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { onClearRecentlyClosed(); showRecentlyClosed = false }) {
+                                Text("Clear", color = GalaBrowserTextMuted, fontSize = 11.sp)
+                            }
+                        }
+                        recentlyClosedTabs.take(5).forEach { closed ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onRestoreClosedTab(closed.id)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Restore, contentDescription = null, tint = GalaBrowserCyan, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(closed.title.ifBlank { extractHost(closed.url) }, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(extractHost(closed.url), color = GalaBrowserTextMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (filteredTabs.isEmpty()) {
                 Box(
@@ -764,9 +925,21 @@ internal fun BrowserTabSwitcherOverlay(
                         val isActive = tab.id == activeTabId
                         val isDragging = tab.id == draggingTabId
                         val accent = if (tab.isSecret) GalaBrowserSecretPurple else GalaBrowserCyan
-                        val snapshotBitmap = remember(tab.id, tab.url, snapshotVersion) {
-                            if (tab.url.isNotBlank()) BrowserTabSnapshotCache.get(tab.id) else null
+                        val snapshotBitmap = remember(tab.id, tab.url, tab.isSecret, snapshotVersion) {
+                            if (tab.url.isBlank()) null
+                            else if (tab.isSecret) BrowserTabSnapshotCache.get(tab.id)
+                            else BrowserTabSnapshotCache.getForTab(tab.id, tab.url)
                         }
+                        val faviconBitmap = remember(tab.id, tab.url, snapshotVersion) {
+                            if (tab.url.isBlank()) null else BrowserTabSnapshotCache.getFavicon(tab.id, tab.url)
+                        }
+                        val cardBg = when {
+                            isActive && !tab.isSecret -> Color(0xFFF4F6F9)
+                            tab.isSecret -> Color(0xFF150E24)
+                            else -> Color(0xFF1E2228)
+                        }
+                        val headerTextColor = if (isActive && !tab.isSecret) Color(0xFF111418) else Color.White
+                        val headerCloseTint = if (isActive && !tab.isSecret) Color(0xFF1F252E) else Color.White.copy(alpha = 0.85f)
                         val dragModifier = if (isDragging) {
                             Modifier
                                 .zIndex(10f)
@@ -782,15 +955,21 @@ internal fun BrowserTabSwitcherOverlay(
                         }
                         Surface(
                             shape = RoundedCornerShape(18.dp),
-                            color = Color(0xFF132D38),
+                            color = cardBg,
                             border = BorderStroke(
-                                width = if (isDragging) 2.dp else if (isActive) 1.5.dp else 0.9.dp,
-                                color = if (isDragging || isActive) accent else GalaBrowserBorder
+                                width = if (isDragging) 2.5.dp else if (isActive) 2.5.dp else 0.9.dp,
+                                color = when {
+                                    isDragging -> accent
+                                    isActive && !tab.isSecret -> Color.White
+                                    isActive && tab.isSecret -> GalaBrowserSecretPurple
+                                    tab.isSecret -> GalaBrowserSecretPurple.copy(alpha = 0.42f)
+                                    else -> Color.White.copy(alpha = 0.12f)
+                                }
                             ),
                             modifier = Modifier
                                 .then(dragModifier)
                                 .fillMaxWidth()
-                                .height(228.dp)
+                                .height(238.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .clickable(enabled = draggingTabId == null) {
                                     onSelectTab(tab.id)
@@ -801,20 +980,31 @@ internal fun BrowserTabSwitcherOverlay(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                        .padding(start = 10.dp, end = 0.dp, top = 2.dp, bottom = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = if (tab.isSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
-                                        contentDescription = null,
-                                        tint = accent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    if (faviconBitmap != null && !tab.isSecret) {
+                                        Image(
+                                            bitmap = faviconBitmap.asImageBitmap(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (tab.isSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Public,
+                                            contentDescription = null,
+                                            tint = if (isActive && !tab.isSecret) Color(0xFF1A73E8) else accent,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(7.dp))
                                     Text(
                                         text = tab.title.ifBlank { if (tab.isSecret) "Secret Tab" else "New Tab" },
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color.White,
+                                        color = headerTextColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
@@ -826,17 +1016,17 @@ internal fun BrowserTabSwitcherOverlay(
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = "Close tab",
-                                            tint = Color.White.copy(alpha = 0.85f),
-                                            modifier = Modifier.size(17.dp)
+                                            tint = headerCloseTint,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(start = 5.dp, end = 5.dp, bottom = 5.dp)
+                                        .padding(start = 4.dp, end = 4.dp, bottom = 4.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(Color.Black)
+                                        .background(Color(0xFF0C1015))
                                 ) {
                                     if (snapshotBitmap != null && tab.url.isNotBlank()) {
                                         Image(
@@ -846,25 +1036,7 @@ internal fun BrowserTabSwitcherOverlay(
                                             alignment = Alignment.TopCenter,
                                             modifier = Modifier.fillMaxSize()
                                         )
-                                        // Subtle bottom domain pill on loaded snapshot cards
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .padding(8.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(Color.Black.copy(alpha = 0.68f))
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                        ) {
-                                            Text(
-                                                text = extractHost(tab.url),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = accent,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
                                     } else {
-                                        // Generic placeholder card strictly for unloaded New Tabs (or tabs awaiting first paint)
                                         Column(
                                             modifier = Modifier
                                                 .align(Alignment.CenterStart)
@@ -885,21 +1057,21 @@ internal fun BrowserTabSwitcherOverlay(
                                                     .fillMaxWidth(0.92f)
                                                     .height(10.dp)
                                                     .clip(RoundedCornerShape(5.dp))
-                                                    .background(Color(0xFF1A2E38))
+                                                    .background(Color(0xFF202A33))
                                             )
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth(0.92f)
                                                     .height(10.dp)
                                                     .clip(RoundedCornerShape(5.dp))
-                                                    .background(Color(0xFF1A2E38))
+                                                    .background(Color(0xFF202A33))
                                             )
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth(0.56f)
                                                     .height(10.dp)
                                                     .clip(RoundedCornerShape(5.dp))
-                                                    .background(Color(0xFF1A2E38))
+                                                    .background(Color(0xFF202A33))
                                             )
                                         }
                                     }
@@ -921,6 +1093,9 @@ internal fun BrowserSettingsSheet(
     onToggleDarkMode: (Boolean) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
     onToggleShields: (Boolean) -> Unit = {},
+    onToggleBottomToolbar: (Boolean) -> Unit = {},
+    onToggleForceDarkWeb: (Boolean) -> Unit = {},
+    onOpenShields: () -> Unit = {},
     onSelectDownloadThreads: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1070,6 +1245,82 @@ internal fun BrowserSettingsSheet(
                 )
             }
 
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bottom address bar",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = prefs.browserBottomToolbar,
+                    onCheckedChange = onToggleBottomToolbar,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = GalaBrowserCyan,
+                        uncheckedThumbColor = Color(0xFF9EAAB2),
+                        uncheckedTrackColor = Color(0xFF1D2C35)
+                    ),
+                    modifier = Modifier.testTag("settings_bottom_toolbar_switch")
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Dark web pages (CSS invert)",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = prefs.browserForceDarkWeb,
+                    onCheckedChange = onToggleForceDarkWeb,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = GalaBrowserCyan,
+                        uncheckedThumbColor = Color(0xFF9EAAB2),
+                        uncheckedTrackColor = Color(0xFF1D2C35)
+                    ),
+                    modifier = Modifier.testTag("settings_force_dark_web_switch")
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = GalaBrowserSurface,
+                border = BorderStroke(0.8.dp, GalaBrowserCyan.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable {
+                        onDismiss()
+                        onOpenShields()
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = GalaBrowserCyan, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Shields level", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        Text("Low · Medium · Max · Ultra", style = MaterialTheme.typography.bodySmall, color = GalaBrowserTextMuted)
+                    }
+                    Text(prefs.browserShieldsLevel.label, color = GalaBrowserCyan, fontWeight = FontWeight.Bold)
+                }
+            }
+
             // High-speed parallel HTTP Range download threads (used by FastDownloadEngine)
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -1154,11 +1405,45 @@ internal fun BrowserSettingsSheet(
 @Composable
 internal fun BrowserHistorySheet(
     history: List<BrowserHistoryEntity>,
+    snapshotVersion: Int = 0,
     onOpenUrl: (String) -> Unit,
     onDeleteItem: (Long) -> Unit,
+    onDeleteItems: (List<Long>) -> Unit = {},
     onClearAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var showClearMenu by remember { mutableStateOf(false) }
+    val nowMs = remember { System.currentTimeMillis() }
+    val oneHourMs = 3_600_000L
+    val startOfTodayMs = remember(nowMs) {
+        val cal = java.util.Calendar.getInstance()
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+        cal.set(java.util.Calendar.MINUTE, 0)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        cal.timeInMillis
+    }
+    val startOfYesterdayMs = startOfTodayMs - 86_400_000L
+
+    val filtered = remember(history, query) {
+        val q = query.trim()
+        if (q.isEmpty()) history
+        else history.filter { it.title.contains(q, ignoreCase = true) || it.url.contains(q, ignoreCase = true) }
+    }
+    LaunchedEffect(filtered) {
+        BrowserTabSnapshotCache.preloadHistorySnapshots(
+            context = context,
+            urls = filtered.take(50).map { it.url }
+        )
+    }
+    val todayItems = remember(filtered, startOfTodayMs) { filtered.filter { it.visitedAtMs >= startOfTodayMs } }
+    val yesterdayItems = remember(filtered, startOfTodayMs, startOfYesterdayMs) {
+        filtered.filter { it.visitedAtMs in startOfYesterdayMs until startOfTodayMs }
+    }
+    val earlierItems = remember(filtered, startOfYesterdayMs) { filtered.filter { it.visitedAtMs < startOfYesterdayMs } }
+
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill) {
         Column(
             modifier = Modifier
@@ -1174,40 +1459,189 @@ internal fun BrowserHistorySheet(
                     modifier = Modifier.weight(1f)
                 )
                 if (history.isNotEmpty()) {
-                    TextButton(onClick = onClearAll) {
-                        Text("Clear all", color = GalaBrowserCyan)
+                    Box {
+                        TextButton(onClick = { showClearMenu = true }) {
+                            Text("Clear…", color = GalaBrowserCyan)
+                        }
+                        DropdownMenu(
+                            expanded = showClearMenu,
+                            onDismissRequest = { showClearMenu = false },
+                            containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Last hour", color = Color.White) },
+                                onClick = {
+                                    showClearMenu = false
+                                    onDeleteItems(history.filter { it.visitedAtMs >= nowMs - oneHourMs }.map { it.id })
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Today", color = Color.White) },
+                                onClick = {
+                                    showClearMenu = false
+                                    onDeleteItems(history.filter { it.visitedAtMs >= startOfTodayMs }.map { it.id })
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("All history", color = Color(0xFFFF6B81)) },
+                                onClick = {
+                                    showClearMenu = false
+                                    onClearAll()
+                                }
+                            )
+                        }
                     }
                 }
             }
-            if (history.isEmpty()) {
+            if (history.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF0A131A),
+                    border = BorderStroke(0.8.dp, GalaBrowserBorder),
+                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = GalaBrowserTextMuted, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                            cursorBrush = SolidColor(GalaBrowserCyan),
+                            decorationBox = { inner ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (query.isEmpty()) Text("Search history", color = GalaBrowserTextMuted, fontSize = 14.sp)
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (filtered.isEmpty()) {
                 Text(
-                    "No browsing history yet.",
+                    if (history.isEmpty()) "No browsing history yet." else "No matching history entries.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = GalaBrowserTextMuted,
                     modifier = Modifier.padding(vertical = 24.dp)
                 )
             } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    items(history, key = { it.id }) { entry ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenUrl(entry.url); onDismiss() }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(entry.title, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(entry.url, style = MaterialTheme.typography.labelSmall, color = GalaBrowserTextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            IconButton(onClick = { onDeleteItem(entry.id) }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Remove history item", tint = GalaBrowserTextMuted, modifier = Modifier.size(18.dp))
-                            }
-                        }
+                LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
+                    if (todayItems.isNotEmpty()) {
+                        item(key = "hdr_today") { HistorySectionHeader("Today") }
+                        items(todayItems, key = { it.id }) { entry -> HistoryRowItem(entry, snapshotVersion, onOpenUrl, onDeleteItem, onDismiss) }
+                    }
+                    if (yesterdayItems.isNotEmpty()) {
+                        item(key = "hdr_yesterday") { HistorySectionHeader("Yesterday") }
+                        items(yesterdayItems, key = { it.id }) { entry -> HistoryRowItem(entry, snapshotVersion, onOpenUrl, onDeleteItem, onDismiss) }
+                    }
+                    if (earlierItems.isNotEmpty()) {
+                        item(key = "hdr_earlier") { HistorySectionHeader("Earlier") }
+                        items(earlierItems, key = { it.id }) { entry -> HistoryRowItem(entry, snapshotVersion, onOpenUrl, onDeleteItem, onDismiss) }
                     }
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun HistorySectionHeader(label: String) {
+    Text(
+        text = label.uppercase(),
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp),
+        color = GalaBrowserCyan,
+        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)
+    )
+}
+
+@Composable
+private fun HistoryRowItem(
+    entry: BrowserHistoryEntity,
+    snapshotVersion: Int,
+    onOpenUrl: (String) -> Unit,
+    onDeleteItem: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val thumb = remember(entry.url, snapshotVersion) {
+        BrowserTabSnapshotCache.getForUrl(entry.url)
+    }
+    val favicon = remember(entry.url, snapshotVersion) {
+        BrowserTabSnapshotCache.getFavicon("", entry.url)
+    }
+    val displayUrl = remember(entry.url) {
+        entry.url.removePrefix("https://").removePrefix("http://")
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onOpenUrl(entry.url); onDismiss() }
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .width(76.dp)
+                .height(54.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF141B22))
+                .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = entry.title.ifBlank { extractHost(entry.url) },
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (favicon != null) {
+                Image(
+                    bitmap = favicon.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = null,
+                    tint = GalaBrowserCyan.copy(alpha = 0.7f),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.title.ifBlank { extractHost(entry.url) },
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = displayUrl,
+                style = MaterialTheme.typography.labelSmall,
+                color = GalaBrowserTextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = { onDeleteItem(entry.id) }, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.Close, contentDescription = "Remove history item", tint = GalaBrowserTextMuted, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -1221,6 +1655,12 @@ internal fun BrowserStarredSheet(
     onAddClick: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(shortcuts, query) {
+        val q = query.trim()
+        if (q.isEmpty()) shortcuts
+        else shortcuts.filter { it.title.contains(q, ignoreCase = true) || it.url.contains(q, ignoreCase = true) }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill) {
         Column(
             modifier = Modifier
@@ -1241,16 +1681,48 @@ internal fun BrowserStarredSheet(
                     Text("Add", color = GalaBrowserCyan)
                 }
             }
-            if (shortcuts.isEmpty()) {
+            if (shortcuts.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF0A131A),
+                    border = BorderStroke(0.8.dp, GalaBrowserBorder),
+                    modifier = Modifier.fillMaxWidth().height(44.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = GalaBrowserTextMuted, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = Color.White),
+                            cursorBrush = SolidColor(GalaBrowserCyan),
+                            decorationBox = { inner ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (query.isEmpty()) Text("Search bookmarks", color = GalaBrowserTextMuted, fontSize = 14.sp)
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (filtered.isEmpty()) {
                 Text(
-                    "No starred pages yet.",
+                    if (shortcuts.isEmpty()) "No starred pages yet." else "No matching bookmarks.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = GalaBrowserTextMuted,
                     modifier = Modifier.padding(vertical = 24.dp)
                 )
             } else {
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                    items(shortcuts, key = { it.id }) { sc ->
+                    items(filtered, key = { it.id }) { sc ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1262,7 +1734,7 @@ internal fun BrowserStarredSheet(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(sc.title, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(sc.url, style = MaterialTheme.typography.labelSmall, color = GalaBrowserTextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(extractHost(sc.url), style = MaterialTheme.typography.labelSmall, color = GalaBrowserTextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             IconButton(onClick = { onDelete(sc.id) }) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Remove bookmark", tint = GalaBrowserTextMuted, modifier = Modifier.size(18.dp))

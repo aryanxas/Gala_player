@@ -32,11 +32,17 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.share.ActiveDownloadMetric
+import com.example.share.DownloadTelemetryPolicy
+import com.example.ui.components.PreloadStopSlider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -266,12 +272,14 @@ fun PinnedPlaylistCard(
     }
 }
 
+/**
+ * Sleek compact 15-stop preload slider (Off · 1..15) designed to sit cleanly at the top bar
+ * of Playlists without cluttering the list below.
+ */
 @Composable
-fun PlaylistPreloadPanel(
+fun PlaylistTopBarPreloadSlider(
     preloadCount: Int,
     savedCount: Int,
-    totalCount: Int,
-    savedBytes: Long,
     isPreloading: Boolean,
     preloadStatus: String?,
     onSelectPreloadCount: (Int) -> Unit,
@@ -279,106 +287,69 @@ fun PlaylistPreloadPanel(
     modifier: Modifier = Modifier
 ) {
     val atm = LocalGalaAtmosphere.current
-    val options = remember { listOf(0, 3, 5, 10) }
+    val stopLabel = DownloadTelemetryPolicy.preloadStopLabel(preloadCount)
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = atm.surfaceCard.copy(alpha = 0.78f),
-        border = BorderStroke(0.8.dp, atm.hairline),
+        shape = RoundedCornerShape(16.dp),
+        color = atm.surfaceCard.copy(alpha = 0.72f),
+        border = BorderStroke(0.7.dp, atm.hairline.copy(alpha = 0.75f)),
         modifier = modifier
             .fillMaxWidth()
-            .testTag("playlist_preload_panel")
+            .testTag("playlist_top_preload_slider_bar")
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Preload full songs",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = atm.textPrimary
-                    )
-                    val info = preloadStatus ?: buildString {
-                        append("$savedCount/$totalCount saved in memory")
-                        if (savedBytes > 0L) append(" · ${formatBytesMb(savedBytes)}")
-                    }
-                    Text(
-                        text = info,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isPreloading) atm.primary else atm.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (preloadCount > 0 && totalCount > 0) {
-                    Button(
+                Text(
+                    text = if (preloadCount > 0) "Preload: $stopLabel · 50%" else "Preload: Off",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (preloadCount > 0) atm.primary else atm.textPrimary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                val info = preloadStatus ?: if (savedCount > 0) "$savedCount saved" else "Next songs audio"
+                Text(
+                    text = info,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isPreloading) atm.primary else atm.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (preloadCount > 0) {
+                    TextButton(
                         onClick = onPreloadNow,
                         enabled = !isPreloading,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = atm.primary,
-                            contentColor = Color(0xFF04080C)
-                        ),
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("preload_now_button")
                     ) {
                         if (isPreloading) {
                             CircularProgressIndicator(
-                                color = Color(0xFF04080C),
+                                color = atm.primary,
                                 strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(14.dp)
                             )
                         } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("Save $preloadCount", maxLines = 1)
-                        }
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                options.forEach { count ->
-                    val selected = preloadCount == count
-                    Surface(
-                        shape = CircleShape,
-                        color = if (selected) atm.primary else Color.White.copy(alpha = 0.08f),
-                        border = BorderStroke(
-                            0.7.dp,
-                            if (selected) atm.primary else Color.White.copy(alpha = 0.14f)
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(CircleShape)
-                            .clickable { onSelectPreloadCount(count) }
-                            .testTag("preload_count_$count")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
                             Text(
-                                text = if (count == 0) "Off" else "$count",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                color = if (selected) Color(0xFF04080C) else atm.textPrimary,
-                                maxLines = 1
+                                text = "Save $preloadCount",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = atm.primary
                             )
                         }
                     }
                 }
             }
+            PreloadStopSlider(
+                preloadCount = preloadCount,
+                onSelectPreloadCount = onSelectPreloadCount,
+                accentColor = atm.primary,
+                testTag = "playlist_preload_15stop_slider"
+            )
         }
     }
 }
@@ -390,6 +361,7 @@ fun PlaylistSongRow(
     isSavedInMemory: Boolean,
     isDownloading: Boolean,
     downloadProgress: Float,
+    downloadMetric: ActiveDownloadMetric? = null,
     onPlay: () -> Unit,
     onDownloadOrRemove: () -> Unit,
     modifier: Modifier = Modifier
@@ -457,18 +429,45 @@ fun PlaylistSongRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val meta = buildString {
-                    append(item.artist.ifBlank { "Unknown" })
-                    if (item.durationMs > 0L) append(" · ${TrackUtils.formatDuration(item.durationMs)}")
-                    if (item is PlaylistSongItem.Online && isSavedInMemory) append(" · Saved")
+                val meta = if (isDownloading) {
+                    val pct = ((downloadMetric?.progress ?: downloadProgress) * 100f).toInt().coerceIn(0, 100)
+                    val telemetry = downloadMetric?.let {
+                        DownloadTelemetryPolicy.formatSpeedAndEta(it.speedBytesPerSec, it.etaSeconds)
+                    }.orEmpty()
+                    buildString {
+                        append("Saving $pct%")
+                        if (telemetry.isNotBlank()) append(" · $telemetry")
+                    }
+                } else {
+                    buildString {
+                        append(item.artist.ifBlank { "Unknown" })
+                        if (item.durationMs > 0L) append(" · ${TrackUtils.formatDuration(item.durationMs)}")
+                        if (item is PlaylistSongItem.Online && isSavedInMemory) append(" · Saved")
+                    }
                 }
                 Text(
                     text = meta,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isSavedInMemory && item is PlaylistSongItem.Online) Color(0xFF4ADE80) else atm.textSecondary,
+                    color = when {
+                        isDownloading -> atm.primary
+                        isSavedInMemory && item is PlaylistSongItem.Online -> Color(0xFF4ADE80)
+                        else -> atm.textSecondary
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (isDownloading) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { (downloadMetric?.progress ?: downloadProgress).coerceIn(0.04f, 1f) },
+                        color = atm.primary,
+                        trackColor = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(50))
+                    )
+                }
             }
             when (item) {
                 is PlaylistSongItem.Online -> {

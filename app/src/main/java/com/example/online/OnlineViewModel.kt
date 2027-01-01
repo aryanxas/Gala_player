@@ -227,10 +227,29 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private val preloadedStreams = java.util.concurrent.ConcurrentHashMap<String, PreloadedStreamEntry>()
     private val preloadedAudioFallbacks = java.util.concurrent.ConcurrentHashMap<String, PreloadedStreamEntry>()
     private val preloadedVideoStreams = java.util.concurrent.ConcurrentHashMap<String, PreloadedStreamEntry>()
+    private val _queuePreloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val queuePreloadProgress: StateFlow<Map<String, Float>> = _queuePreloadProgress.asStateFlow()
+    @Volatile
+    private var queuePreloadCount: Int = 0
+    @Volatile
+    private var lastPreloadCurrentPageUrl: String? = null
     private var preWarmVideoJob: Job? = null
     private var homeSeedJob: Job? = null
     private var homeSeedLoadedFromPrefs = false
     private val preloadTtlMs = 20L * 60_000L // 20 min TTL so signed URLs stay fresh
+
+    fun setQueuePreloadCount(count: Int) {
+        val clamped = count.coerceIn(0, com.example.share.DownloadTelemetryPolicy.MAX_PRELOAD_COUNT)
+        val changed = queuePreloadCount != clamped
+        queuePreloadCount = clamped
+        if (changed) {
+            if (clamped == 0) {
+                preloadJob?.cancel()
+            } else {
+                schedulePreloadNextFive(lastPreloadCurrentPageUrl)
+            }
+        }
+    }
 
     @Volatile
     private var activeVideoQuality: com.example.playback.VideoQualityPreference =
@@ -321,50 +340,107 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Preloads (pre-resolves) the next 5 tracks in the Up Next queue sequentially in the
-     * background so skipping/advancing starts immediately. For YouTube Music tracks (which play
-     * instantly via YouTube IFrame Player), preloads their SoundCloud audio fallback so switching
-     * to Audio mode or recovering from an embed-blocked video is also instant.
+     * Preloads the upcoming songs directly below the currently playing track in the active queue.
+     * - When [queuePreloadCount] is 0 ("Off"), only lightly pre-resolves the next 2 stream URLs.
+     * - When [queuePreloadCount] is 1..15, resolves and caches the first **50% of audio** for the
+     *   next [queuePreloadCount] upcoming songs into [com.example.playback.GalaMediaCache] so
+     *   switching/auto-advancing starts immediately with zero stutter.
      */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private fun schedulePreloadNextFive(currentPageUrl: String?) {
-        if (!_uiState.value.onlineEnabled) return
-        val queue = _upNextState.value.tracks
+        if (!_uiState.value.onlineEnabled || offlineModeActive.get()) return
+        if (!currentPageUrl.isNullOrBlank()) {
+            lastPreloadCurrentPageUrl = currentPageUrl
+        }
+        val effectiveCurrentUrl = currentPageUrl ?: lastPreloadCurrentPageUrl
+        val targetCount = queuePreloadCount.coerceIn(0, com.example.share.DownloadTelemetryPolicy.MAX_PRELOAD_COUNT)
+        val isAsActive = _activeQueueSource.value == QueueSource.AS
+        val queue = if (isAsActive) _asQueueState.value.tracks else _upNextState.value.tracks
         if (queue.isEmpty()) return
-        val curIdx = if (!currentPageUrl.isNullOrBlank()) {
-            queue.indexOfFirst { it.pageUrl == currentPageUrl }
-        } else -1
+
+        val curIdx = if (!effectiveCurrentUrl.isNullOrBlank()) {
+            queue.indexOfFirst {
+                it.pageUrl == effectiveCurrentUrl ||
+                    (isAsActive && it.pageUrl == _asQueueState.value.activeTrackKey)
+            }
+        } else {
+            if (isAsActive) queue.indexOfFirst { it.pageUrl == _asQueueState.value.activeTrackKey } else -1
+        }
         val startIdx = (curIdx + 1).coerceAtLeast(0)
         if (startIdx >= queue.size) return
-        val nextBatch = queue.subList(startIdx, minOf(startIdx + 3, queue.size))
-            .filter { candidate ->
-                candidate.pageUrl.isNotBlank() && getValidPreloadedStream(candidate.pageUrl) == null
-            }
-        if (nextBatch.isEmpty()) return
 
+        val batchSize = if (targetCount > 0) targetCount else 2
+        val upcomingBatch = queue.subList(startIdx, minOf(startIdx + batchSize, queue.size))
+            .filter { it.pageUrl.isNotBlank() }
+        if (upcomingBatch.isEmpty()) return
+
+        val mediaCache = (getApplication<Application>() as? com.example.GalaApplication)?.mediaCache
         preloadJob?.cancel()
-        preloadJob = viewModelScope.launch {
-            for (candidate in nextBatch) {
-                if (!_uiState.value.onlineEnabled) break
-                if (getValidPreloadedStream(candidate.pageUrl) != null) continue
-                val res = runCatching {
-                    NewPipeService.resolveWithSoundCloudFallback(
-                        track = candidate,
-                        context = getApplication(),
-                        forceAudioFallback = !preferVideoMode,
-                        videoQuality = activeVideoQuality,
-                        audioQuality = activeAudioQuality
-                    )
-                }.getOrNull()
-                if (res is OnlineResult.Success) {
-                    val stream = res.data
-                    if (!stream.isYouTubeIframe) {
+        preloadJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            for (candidate in upcomingBatch) {
+                if (!_uiState.value.onlineEnabled || offlineModeActive.get()) break
+                val already50Cached = _queuePreloadProgress.value[candidate.pageUrl]?.let { it >= 1f } == true
+                if (targetCount > 0 && already50Cached && getValidPreloadedStream(candidate.pageUrl) != null) {
+                    continue
+                }
+
+                // Step 1: ensure we have a fresh resolved audio stream URL
+                var resolvedStream = getValidPreloadedStream(candidate.pageUrl)
+                if (resolvedStream == null || resolvedStream.isYouTubeIframe) {
+                    // For AS tracks with a resolved YT videoId, resolve that exact video URL
+                    val resolveTarget = if (isAsActive && candidate.resolvedVideoId.isNotBlank()) {
+                        candidate.copy(pageUrl = "https://www.youtube.com/watch?v=${candidate.resolvedVideoId}")
+                    } else if (isAsActive && !candidate.pageUrl.startsWith("http")) {
+                        continue // wait until AS track is resolved to a playable URL
+                    } else {
+                        candidate
+                    }
+                    if (targetCount > 0) {
+                        _queuePreloadProgress.update { it + (candidate.pageUrl to 0.04f) }
+                    }
+                    val res = runCatching {
+                        NewPipeService.resolveWithSoundCloudFallback(
+                            track = resolveTarget,
+                            context = getApplication(),
+                            forceAudioFallback = true,
+                            videoQuality = activeVideoQuality,
+                            audioQuality = activeAudioQuality
+                        )
+                    }.getOrNull()
+                    if (res is OnlineResult.Success && !res.data.isYouTubeIframe) {
+                        resolvedStream = res.data
                         preloadedStreams[candidate.pageUrl] = PreloadedStreamEntry(
-                            stream = stream,
+                            stream = res.data,
                             cachedAtMs = System.currentTimeMillis()
                         )
-                        if (preloadedStreams.size > 30) {
+                        if (preloadedStreams.size > 40) {
                             val oldestKey = preloadedStreams.entries.minByOrNull { it.value.cachedAtMs }?.key
                             if (oldestKey != null) preloadedStreams.remove(oldestKey)
+                        }
+                    }
+                }
+
+                // Step 2: if preload slider is > 0, cache the first 50% of audio bytes into SimpleCache
+                if (targetCount > 0 && resolvedStream != null && mediaCache != null) {
+                    val audioUrl = resolvedStream.separateAudioUrl.ifBlank { resolvedStream.streamUrl }
+                    if (audioUrl.startsWith("http://") || audioUrl.startsWith("https://")) {
+                        val cachedOk = mediaCache.preloadStreamPrefix(
+                            url = audioUrl,
+                            fraction = com.example.share.DownloadTelemetryPolicy.PRELOAD_AUDIO_FRACTION,
+                            userAgent = NewPipeConfig.DEFAULT_USER_AGENT,
+                            refererUrl = resolvedStream.refererUrl,
+                            onProgress = { pct ->
+                                _queuePreloadProgress.update { cur ->
+                                    val mapped = (0.08f + pct * 0.92f).coerceIn(0.08f, 1f)
+                                    val prev = cur[candidate.pageUrl] ?: 0f
+                                    if (mapped >= prev) cur + (candidate.pageUrl to mapped) else cur
+                                }
+                            }
+                        )
+                        if (cachedOk) {
+                            _queuePreloadProgress.update { it + (candidate.pageUrl to 1f) }
+                        } else {
+                            _queuePreloadProgress.update { it - candidate.pageUrl }
                         }
                     }
                 }
@@ -3585,6 +3661,10 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 forceRefresh = false
             )
         }
+        schedulePreloadNextFive(
+            if (source == QueueSource.AS) _asQueueState.value.activeTrackKey
+            else _upNextState.value.activePageUrl
+        )
     }
 
     /**
