@@ -466,7 +466,7 @@ fun BrowserScreen(
             isOfflineMode -> onExitBrowser()
             canStepBack -> {
                 tabErrors.remove(activeTab.id)
-                wv?.goBack()
+                wv.goBack()
             }
             activeTab.url.isNotBlank() && activeTab.canGoBack && wv != null -> {
                 tabErrors.remove(activeTab.id)

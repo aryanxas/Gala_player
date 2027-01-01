@@ -161,8 +161,11 @@ import com.example.ui.components.ThemeEnergyBackdropCanvas
 import com.example.ui.components.ThemeEnergyWaveOverlay
 import com.example.ui.components.YouTubeIframeController
 import com.example.ui.components.YouTubeIframePlayerView
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import com.example.online.ChosicPlaylistGenerator
 import com.example.ui.components.rememberThemeRippleController
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.TextFields
@@ -239,6 +242,7 @@ fun GalaApp(
     val activeOnlineStream by viewModel.activeOnlineStream.collectAsStateWithLifecycle()
     val activeQualityInfo by viewModel.activeQualityInfo.collectAsStateWithLifecycle()
     val videoSize by viewModel.videoSize.collectAsStateWithLifecycle()
+    val hasRenderedFirstFrame by viewModel.hasRenderedFirstFrame.collectAsStateWithLifecycle()
     val isPlaybackBuffering by viewModel.isPlaybackBuffering.collectAsStateWithLifecycle()
     val positionMsFlow = remember(context) {
         (context.applicationContext as? com.example.GalaApplication)?.playbackClient?.positionMsFlow
@@ -909,10 +913,52 @@ fun GalaApp(
                 label = "rootDepthAlpha"
             )
 
+            // Persistent hidden Chosic WebView kept attached behind the opaque main UI
+            // with real layout dimensions (390dp x 844dp) so autocomplete and getBoundingClientRect work reliably.
+            var chosicWebViewGen by remember { mutableIntStateOf(0) }
+            var hiddenChosicWebViewRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
+            DisposableEffect(chosicWebViewGen) {
+                onDispose {
+                    val dead = hiddenChosicWebViewRef
+                    hiddenChosicWebViewRef = null
+                    if (dead != null) {
+                        ChosicPlaylistGenerator.detachPersistentWebView(dead)
+                        runCatching {
+                            dead.stopLoading()
+                            dead.loadUrl("about:blank")
+                            dead.removeAllViews()
+                            dead.destroy()
+                        }
+                    }
+                }
+            }
+            androidx.compose.runtime.key(chosicWebViewGen) {
+                AndroidView(
+                    factory = { ctx ->
+                        android.webkit.WebView(ctx).apply {
+                            hiddenChosicWebViewRef = this
+                            isClickable = false
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                            ChosicPlaylistGenerator.attachPersistentWebView(
+                                webView = this,
+                                onRendererCrash = { chosicWebViewGen++ }
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .size(390.dp, 844.dp)
+                        .alpha(0.01f)
+                        .zIndex(-100f)
+                )
+            }
+
             // Recorded Z0–Z2 backdrop layer sampled & blurred by Z3 floating chrome (mini-player, nav dock, search bar)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(atm.backgroundBase)
                     .graphicsLayer {
                         scaleX = rootDepthScale
                         scaleY = rootDepthScale
@@ -2163,6 +2209,7 @@ fun GalaApp(
                             activeOnlineStream = activeOnlineStream,
                             activeQualityInfo = activeQualityInfo,
                             videoSize = videoSize,
+                            hasRenderedFirstFrame = hasRenderedFirstFrame,
                             onAttachVideoTextureView = viewModel::attachVideoTextureView,
                             onClearVideoTextureView = viewModel::clearVideoTextureView,
                             onYouTubeControllerReady = { ctrl ->

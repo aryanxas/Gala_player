@@ -67,9 +67,13 @@ class PlaybackControllerClient(private val context: Context) {
     private val _videoSize = MutableStateFlow(VideoSize.UNKNOWN)
     val videoSize: StateFlow<VideoSize> = _videoSize.asStateFlow()
 
+    private val _hasRenderedFirstFrame = MutableStateFlow(false)
+    val hasRenderedFirstFrame: StateFlow<Boolean> = _hasRenderedFirstFrame.asStateFlow()
+
     private val _activeQualityInfo = MutableStateFlow(ActivePlaybackQualityInfo())
     val activeQualityInfo: StateFlow<ActivePlaybackQualityInfo> = _activeQualityInfo.asStateFlow()
 
+    private var pendingVideoTextureView: java.lang.ref.WeakReference<TextureView>? = null
     private val retriedStreamUrls = mutableSetOf<String>()
     private var userPausedOnline: Boolean = false
     private var autoAdvancedForStreamKey: String = ""
@@ -103,6 +107,11 @@ class PlaybackControllerClient(private val context: Context) {
                     runCatching { future.get() }.getOrNull()?.let { mediaController ->
                         controller = mediaController
                         attachListener(mediaController)
+                        pendingVideoTextureView?.get()?.let { tv ->
+                            if (tv.isAttachedToWindow) {
+                                mediaController.setVideoTextureView(tv)
+                            }
+                        }
                         syncState(mediaController, forceQueueRebuild = true)
                         startTicker()
                     }
@@ -148,12 +157,25 @@ class PlaybackControllerClient(private val context: Context) {
                 updateQualityInfoFromTracks(tracks)
             }
 
+            override fun onRenderedFirstFrame() {
+                if (_activeOnlineStream.value?.isYouTubeIframe != true) {
+                    _hasRenderedFirstFrame.value = true
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 // Ignore idle/stopped callbacks emitted while YouTube IFrame owns playback
                 if (_activeOnlineStream.value?.isYouTubeIframe == true) return
                 val buffering = playbackState == Player.STATE_BUFFERING
                 _isBuffering.value = buffering
                 val isOnline = _activeOnlineStream.value != null || isOnlineMediaId(controller?.currentMediaItem?.mediaId)
+                if (playbackState == Player.STATE_READY && isOnline && _activeOnlineStream.value?.hasVideo == true) {
+                    pendingVideoTextureView?.get()?.let { tv ->
+                        if (tv.isAttachedToWindow) {
+                            controller?.setVideoTextureView(tv)
+                        }
+                    }
+                }
                 if (buffering && isOnline) {
                     startBufferingTimeout()
                 } else {
@@ -437,6 +459,7 @@ class PlaybackControllerClient(private val context: Context) {
         _isBuffering.value = false
         _activeOnlineStream.value = null
         _videoSize.value = VideoSize.UNKNOWN
+        _hasRenderedFirstFrame.value = false
         _activeQualityInfo.value = ActivePlaybackQualityInfo(
             isLocalFile = true,
             hasVideo = false,
@@ -540,6 +563,7 @@ class PlaybackControllerClient(private val context: Context) {
 
         _activeOnlineStream.value = stream
         _videoSize.value = VideoSize.UNKNOWN
+        _hasRenderedFirstFrame.value = false
         _isBuffering.value = true
         userPausedOnline = false
         autoAdvancedForStreamKey = ""
@@ -751,11 +775,21 @@ class PlaybackControllerClient(private val context: Context) {
     }
 
     fun attachVideoTextureView(textureView: TextureView?) {
+        if (textureView == null) {
+            pendingVideoTextureView = null
+            controller?.clearVideoTextureView(null)
+            return
+        }
+        pendingVideoTextureView = java.lang.ref.WeakReference(textureView)
         controller?.setVideoTextureView(textureView)
     }
 
     fun clearVideoTextureView(textureView: TextureView?) {
-        controller?.clearVideoTextureView(textureView)
+        val current = pendingVideoTextureView?.get()
+        if (textureView == null || current === textureView) {
+            pendingVideoTextureView = null
+            controller?.clearVideoTextureView(textureView)
+        }
     }
 
     fun updateExternalPlaybackState(isPlaying: Boolean, isBuffering: Boolean) {

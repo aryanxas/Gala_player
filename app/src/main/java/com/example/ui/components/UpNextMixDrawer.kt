@@ -881,6 +881,7 @@ fun FullQueueOverlay(
                         item(key = "as_err_banner") {
                             QueueErrorBanner(
                                 message = asState.errorMessage,
+                                debugInfo = asState.errorDebugInfo,
                                 isCaptcha = asState.isCaptchaError,
                                 onRetry = onRetryAs,
                                 onOpenInteractiveFallback = onOpenAsInteractiveFallback
@@ -1300,6 +1301,7 @@ private fun QuickSearchToQueueBar(
 @Composable
 private fun QueueErrorBanner(
     message: String,
+    debugInfo: String? = null,
     isCaptcha: Boolean = false,
     onRetry: () -> Unit,
     onOpenInteractiveFallback: (() -> Unit)?
@@ -1320,14 +1322,27 @@ private fun QueueErrorBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = Color(0xFFFF8A9B), modifier = Modifier.size(18.dp))
-            Text(
-                text = message,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!debugInfo.isNullOrBlank()) {
+                    Text(
+                        text = debugInfo,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = Color.White.copy(alpha = 0.62f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(

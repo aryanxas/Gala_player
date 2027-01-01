@@ -364,9 +364,9 @@ object StreamQualitySelectionPolicy {
             val c = v.codec.lowercase(Locale.ROOT)
             val f = v.formatName.lowercase(Locale.ROOT)
             return when {
+                c.contains("av01") || c.contains("av1") || m.contains("av01") -> 18
+                c.contains("vp9") || c.contains("vp09") || m.contains("vp9") || m.contains("webm") || f == "webm" -> 22
                 c.contains("avc") || c.contains("h264") || m.contains("mp4") || f == "mp4" -> 30
-                c.contains("vp9") || c.contains("vp09") || m.contains("webm") || f == "webm" -> 22
-                c.contains("av01") || m.contains("av01") -> 18
                 else -> 10
             }
         }
@@ -411,9 +411,9 @@ object StreamQualitySelectionPolicy {
         val c = candidate.codec.lowercase(Locale.ROOT)
         val f = candidate.formatName.lowercase(Locale.ROOT)
         return when {
-            c.contains("avc") || c.contains("h264") || m.contains("mp4") || f == "mp4" -> MimeTypes.VIDEO_H264
+            c.contains("av01") || c.contains("av1") || m.contains("av01") -> MimeTypes.VIDEO_AV1
             c.contains("vp9") || c.contains("vp09") || m.contains("vp9") || m.contains("webm") || f == "webm" -> MimeTypes.VIDEO_VP9
-            c.contains("av01") || m.contains("av01") -> MimeTypes.VIDEO_AV1
+            c.contains("avc") || c.contains("h264") || m.contains("mp4") || f == "mp4" -> MimeTypes.VIDEO_H264
             else -> candidate.mimeType
         }
     }

@@ -13,23 +13,23 @@ import org.robolectric.annotation.Config
 class ChosicPlaylistGeneratorTest {
 
     @Test
-    fun buildAutomationJsEmbedsMultipleQueryVariantsAndGuardsDoubleClick() {
-        val variants = listOf("Starboy The Weeknd", "Starboy", "The Weeknd")
-        val js = ChosicPlaylistGenerator.buildAutomationJs(
-            seedQuery = "Starboy The Weeknd",
-            fallbackTitleQuery = "Starboy",
-            targetSize = 100,
-            queryVariants = variants
+    fun buildChosicAutomationJsUsesSafeQuotingBridgeAndGeometricDropdown() {
+        val js = buildChosicAutomationJs(
+            songTitle = "Don't Start Now",
+            artistName = "Dua Lipa - YT Music"
         )
 
-        assertTrue(js.contains("var QUERY_VARIANTS = [\"Starboy The Weeknd\",\"Starboy\",\"The Weeknd\"]"))
-        assertTrue(js.contains("preGenerateCount"))
-        assertTrue(js.contains("dismissConsentBannerIfNeeded()"))
-        // fireClick should dispatch pointer/mouse down/up and only call el.click() once (not both in loop and after)
-        assertFalse(js.contains("['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']"))
-        assertTrue(js.contains("['pointerdown', 'mousedown', 'pointerup', 'mouseup']"))
-        assertTrue(js.contains("if (innerTarget && innerTarget !== top && isVisible(innerTarget))"))
+        // Safe JSONObject.quote escaping for apostrophes and cleaned "- YT Music" suffix
+        assertTrue(js.contains("var SONG_TITLE = \"Don't Start Now\";"))
+        assertTrue(js.contains("var ARTIST_NAME = \"Dua Lipa\";"))
+        assertTrue(js.contains("window.ChosicBridge"))
+        assertTrue(js.contains("realClick"))
+        assertTrue(js.contains("findBestSuggestion"))
         assertTrue(js.contains("window.jQuery"))
+        // Unescaped selectors for Spotify / YouTube links
+        assertTrue(js.contains("a[href*=\"open.spotify.com/track\"]"))
+        assertTrue(js.contains("a[href*=\"youtube.com/watch\"]"))
+        assertFalse(js.contains("[open.spotify.com/track](https://open.spotify.com/track)"))
     }
 
     @Test

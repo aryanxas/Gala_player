@@ -215,6 +215,7 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
     val activeOnlineStream: StateFlow<ResolvedAudioStream?> = playerClient.activeOnlineStream
     val isPlaybackBuffering: StateFlow<Boolean> = playerClient.isBuffering
     val videoSize: StateFlow<androidx.media3.common.VideoSize> = playerClient.videoSize
+    val hasRenderedFirstFrame: StateFlow<Boolean> = playerClient.hasRenderedFirstFrame
     val activeQualityInfo: StateFlow<com.example.playback.ActivePlaybackQualityInfo> = playerClient.activeQualityInfo
 
     val currentTrack: StateFlow<TrackEntity?> = combine(

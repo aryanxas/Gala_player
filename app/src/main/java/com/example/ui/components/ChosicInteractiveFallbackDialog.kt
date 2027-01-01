@@ -272,16 +272,17 @@ fun ChosicInteractiveFallbackDialog(
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
-                                databaseEnabled = false
+                                databaseEnabled = true
+                                loadWithOverviewMode = true
+                                useWideViewPort = true
                                 allowFileAccess = false
                                 allowContentAccess = false
                                 setSupportMultipleWindows(false)
                                 javaScriptCanOpenWindowsAutomatically = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 mediaPlaybackRequiresUserGesture = true
                                 cacheMode = WebSettings.LOAD_DEFAULT
-                                userAgentString =
-                                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
+                                userAgentString = ChosicPlaylistGenerator.MOBILE_CHROME_UA
                             }
                             addJavascriptInterface(bridge, ChosicPlaylistGenerator.JS_BRIDGE_NAME)
                             webChromeClient = object : WebChromeClient() {

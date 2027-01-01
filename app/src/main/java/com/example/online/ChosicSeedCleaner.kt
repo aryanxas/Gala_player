@@ -28,11 +28,13 @@ sealed class ChosicFetchResult {
     ) : ChosicFetchResult()
 
     data class Timeout(
-        val message: String
+        val message: String,
+        val debugInfo: String = ""
     ) : ChosicFetchResult()
 
     data class Error(
-        val message: String
+        val message: String,
+        val debugInfo: String = ""
     ) : ChosicFetchResult()
 }
 
@@ -47,6 +49,7 @@ data class AsQueueState(
     val isGenerating: Boolean = false,
     val progressStage: String = "",
     val errorMessage: String? = null,
+    val errorDebugInfo: String? = null,
     val isCaptchaError: Boolean = false,
     val isFromCache: Boolean = false,
     val resolvingTrackKey: String? = null,

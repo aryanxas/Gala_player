@@ -5,11 +5,11 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
-import android.widget.FrameLayout
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
@@ -18,6 +18,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import com.example.diagnostics.AppDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -30,22 +31,283 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
+class ChosicJsBridge(
+    private val onProgress: (String) -> Unit,
+    private val onReadyToExtract: () -> Unit,
+    private val onError: (String, String) -> Unit
+) {
+    @JavascriptInterface
+    fun logStep(step: String) = onProgress(step)
+
+    @JavascriptInterface
+    fun onPlaylistRendered() = onReadyToExtract()
+
+    @JavascriptInterface
+    fun onFailed(reason: String, debugInfo: String) = onError(reason, debugInfo)
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+fun configureChosicWebView(webView: WebView, bridge: ChosicJsBridge) {
+    webView.settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        databaseEnabled = true
+        loadWithOverviewMode = true
+        useWideViewPort = true
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        userAgentString = ChosicPlaylistGenerator.MOBILE_CHROME_UA
+    }
+    CookieManager.getInstance().setAcceptCookie(true)
+    CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+    webView.removeJavascriptInterface(ChosicPlaylistGenerator.CHOSIC_BRIDGE_NAME)
+    webView.addJavascriptInterface(bridge, ChosicPlaylistGenerator.CHOSIC_BRIDGE_NAME)
+}
+
+fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
+    val cleanTitle = songTitle.trim()
+    val cleanArtist = artistName
+        .replace(Regex("\\s*-\\s*YT Music", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("\\s*-\\s*Topic", RegexOption.IGNORE_CASE), "")
+        .trim()
+    val fullSeed = listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" ")
+    val qFull = JSONObject.quote(fullSeed)
+    val qTitle = JSONObject.quote(cleanTitle)
+    val qArtist = JSONObject.quote(cleanArtist)
+    return """
+(function() {
+  if (window.__chosicAutoRunning) return;
+  window.__chosicAutoRunning = true;
+  var FULL_QUERY = $qFull;
+  var SONG_TITLE = $qTitle;
+  var ARTIST_NAME = $qArtist;
+  function log(msg) {
+    try { if (window.ChosicBridge) window.ChosicBridge.logStep(String(msg)); } catch (e) {}
+  }
+  function fail(reason, debug) {
+    window.__chosicAutoRunning = false;
+    try { if (window.ChosicBridge) window.ChosicBridge.onFailed(String(reason), String(debug || '')); } catch (e) {}
+  }
+  function success() {
+    window.__chosicAutoRunning = false;
+    try { if (window.ChosicBridge) window.ChosicBridge.onPlaylistRendered(); } catch (e) {}
+  }
+  function sleep(ms) {
+    return new Promise(function(resolve) { setTimeout(resolve, ms); });
+  }
+  function norm(str) {
+    return (str || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  function realClick(el) {
+    var r = el.getBoundingClientRect();
+    var opts = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      clientX: r.left + Math.max(4, r.width / 2),
+      clientY: r.top + Math.max(4, r.height / 2)
+    };
+    try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent('mousedown', opts)); } catch (e) {}
+    try { el.dispatchEvent(new PointerEvent('pointerup', opts)); } catch (e) {}
+    try { el.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
+    try { el.click(); } catch (e) {}
+  }
+  function findSearchInput() {
+    var selectors = [
+      'input[placeholder*="song" i]',
+      'input[placeholder*="artist" i]',
+      '#search-word',
+      'input[type="search"]',
+      'input[type="text"]'
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      var list = document.querySelectorAll(selectors[i]);
+      for (var j = 0; j < list.length; j++) {
+        var r = list[j].getBoundingClientRect();
+        if (r.width > 120 && r.height > 20) return list[j];
+      }
+    }
+    return null;
+  }
+  function triggerSearch(input, text) {
+    input.scrollIntoView({ block: 'center' });
+    input.focus();
+    input.click();
+    var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (desc && desc.set) {
+      desc.set.call(input, text);
+    } else {
+      input.value = text;
+    }
+    var lastChar = text.length > 0 ? text.charAt(text.length - 1) : 'a';
+    input.dispatchEvent(new Event('focus', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: lastChar, bubbles: true }));
+    try {
+      input.dispatchEvent(new InputEvent('input', {
+        bubbles: true,
+        cancelable: true,
+        inputType: 'insertText',
+        data: text
+      }));
+    } catch (e) {
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: lastChar, bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    if (window.jQuery) {
+      try {
+        window.jQuery(input).val(text).trigger('focus').trigger('input').trigger('keyup');
+      } catch (e) {}
+    }
+  }
+  function findBestSuggestion(input) {
+    var inRect = input.getBoundingClientRect();
+    var titleTokens = norm(SONG_TITLE).split(' ').filter(function(w) { return w.length > 1; });
+    var artistTokens = norm(ARTIST_NAME).split(' ').filter(function(w) { return w.length > 1; });
+    var all = document.querySelectorAll('li, a, div, button, [role="option"]');
+    var candidates = [];
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (el === input || el.contains(input)) continue;
+      var tag = el.tagName.toLowerCase();
+      if (tag === 'select' || tag === 'option' || tag === 'script' || tag === 'style') continue;
+      var r = el.getBoundingClientRect();
+      // Must sit directly below the search input and be sized like a single suggestion row
+      if (r.width < inRect.width * 0.55) continue;
+      if (r.height < 28 || r.height > 115) continue;
+      if (r.top < inRect.bottom - 8 || r.top > inRect.bottom + 420) continue;
+      if (Math.abs(r.left - inRect.left) > 80) continue;
+      var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt.length < 3 || txt.length > 140) continue;
+      var low = norm(txt);
+      if (low === 'generate' || low === 'song' || low === 'artist' || low === 'customize' || low.indexOf('similar songs finder') !== -1) continue;
+      var score = 0;
+      if (el.querySelector('img')) score += 4;
+      if (txt.indexOf(' - ') !== -1) score += 3;
+      for (var t = 0; t < titleTokens.length; t++) {
+        if (low.indexOf(titleTokens[t]) !== -1) score += 3;
+      }
+      for (var a = 0; a < artistTokens.length; a++) {
+        if (low.indexOf(artistTokens[a]) !== -1) score += 2;
+      }
+      if (score >= 4) {
+        // Depth bonus prefers the individual row over an outer wrapper
+        var depth = 0;
+        var p = el;
+        while (p && depth < 30) { depth++; p = p.parentElement; }
+        candidates.push({ el: el, score: score, depth: depth, top: r.top, text: txt });
+      }
+    }
+    if (candidates.length === 0) return null;
+    candidates.sort(function(a, b) {
+      if (b.score !== a.score) return b.score - a.score;
+      if (Math.abs(a.top - b.top) > 12) return a.top - b.top;
+      return b.depth - a.depth;
+    });
+    return candidates[0];
+  }
+  function findGenerateButton() {
+    var btns = document.querySelectorAll('button, input[type="submit"], a, div[role="button"]');
+    for (var i = 0; i < btns.length; i++) {
+      var el = btns[i];
+      var txt = (el.innerText || el.value || '').trim().toLowerCase();
+      var r = el.getBoundingClientRect();
+      if ((txt === 'generate' || txt === 'generate playlist') && r.width > 60 && r.height > 25) {
+        return el;
+      }
+    }
+    return null;
+  }
+  function isPlaylistReady() {
+    var bodyText = (document.body.innerText || '').toLowerCase();
+    var hasSummary = /\d+\s+songs/.test(bodyText);
+    var hasSpotifyLinks = document.querySelectorAll('a[href*="open.spotify.com/track"], a[href*="youtube.com/watch"], a[href*="youtu.be"]').length >= 3;
+    return hasSummary || hasSpotifyLinks;
+  }
+  async function run() {
+    log('Waiting for Chosic search input...');
+    var input = null;
+    for (var i = 0; i < 30; i++) {
+      input = findSearchInput();
+      if (input) break;
+      await sleep(300);
+    }
+    if (!input) {
+      fail('Search input not found on Chosic page', 'URL=' + location.href + ' W=' + window.innerWidth);
+      return;
+    }
+    var queriesToTry = [FULL_QUERY];
+    if (SONG_TITLE && norm(SONG_TITLE) !== norm(FULL_QUERY)) {
+      queriesToTry.push(SONG_TITLE);
+    }
+    var picked = null;
+    for (var qIdx = 0; qIdx < queriesToTry.length; qIdx++) {
+      var q = queriesToTry[qIdx];
+      log('Searching "' + q + '"...');
+      triggerSearch(input, q);
+      // Poll up to 7.5 seconds for autocomplete suggestions
+      for (var poll = 0; poll < 25; poll++) {
+        await sleep(300);
+        picked = findBestSuggestion(input);
+        if (picked) break;
+      }
+      if (picked) break;
+    }
+    if (!picked) {
+      var rect = input.getBoundingClientRect();
+      fail(
+        'No matching song suggestion found on Chosic for "' + SONG_TITLE + '".',
+        'inputRect=' + Math.round(rect.width) + 'x' + Math.round(rect.height) + ' val=' + input.value
+      );
+      return;
+    }
+    log('Selecting suggestion: ' + picked.text);
+    realClick(picked.el);
+    await sleep(600);
+    var genBtn = findGenerateButton();
+    if (!genBtn) {
+      fail('Generate button not found after selecting suggestion', 'picked=' + picked.text);
+      return;
+    }
+    log('Generating Chosic playlist...');
+    realClick(genBtn);
+    // Wait up to 15 seconds for playlist results to render
+    for (var w = 0; w < 30; w++) {
+      await sleep(500);
+      if (isPlaylistReady()) {
+        await sleep(400);
+        log('Extracting playlist...');
+        success();
+        return;
+      }
+    }
+    fail('Timed out waiting for Chosic playlist results', 'URL=' + location.href);
+  }
+  run();
+})();
+    """.trimIndent()
+}
+
 /**
- * Offscreen Android WebView automation engine for https://www.chosic.com/playlist-generator/.
+ * Background Android WebView automation engine for https://www.chosic.com/playlist-generator/.
  *
- * Workflow:
- * 1. Loads Chosic Playlist Generator in a measured/laid-out offscreen WebView (so getBoundingClientRect
- *    and visibility checks behave identically to a visible browser) with cookies and ad/tracker blocking.
- * 2. Injects JS to input the cleaned "Track Title Artist" seed query and pick the top suggestion.
- * 3. Expands Customize/Options if needed, sets playlist size to 100 tracks, and triggers Generate.
- * 4. Polls for populated track DOM nodes, extracts up to 100 (title, artist, coverUrl) items,
- *    deduplicates against the current seed track, and emits results via JavascriptInterface.
- * 5. Reports CAPTCHA/Turnstile, timeouts, daily limits, or DOM errors gracefully without crashing.
+ * Uses the persistent Compose-mounted 390dp × 844dp WebView behind the opaque app background
+ * (never View.GONE or 0dp), shares exact cookies/storage/User-Agent with Manual Assist,
+ * drives the resilient ChosicBridge state machine, and invokes the exact same Manual Assist
+ * DOM extractor (`buildManualExtractJs`) once the playlist renders.
  */
 object ChosicPlaylistGenerator {
 
+    private const val LOG_TAG = "ChosicAuto"
+
     @Volatile
     private var hostContainerRef: WeakReference<ViewGroup>? = null
+
+    @Volatile
+    private var persistentWebViewRef: WeakReference<WebView>? = null
+
+    @Volatile
+    private var onPersistentRendererCrash: (() -> Unit)? = null
 
     fun attachHostContainer(container: ViewGroup) {
         hostContainerRef = WeakReference(container)
@@ -57,13 +319,28 @@ object ChosicPlaylistGenerator {
         }
     }
 
+    fun attachPersistentWebView(webView: WebView, onRendererCrash: () -> Unit = {}) {
+        persistentWebViewRef = WeakReference(webView)
+        onPersistentRendererCrash = onRendererCrash
+    }
+
+    fun detachPersistentWebView(webView: WebView) {
+        if (persistentWebViewRef?.get() === webView) {
+            persistentWebViewRef = null
+            onPersistentRendererCrash = null
+        }
+    }
+
     const val CHOSIC_GENERATOR_URL = "https://www.chosic.com/playlist-generator/"
+    const val CHOSIC_BRIDGE_NAME = "ChosicBridge"
     const val JS_BRIDGE_NAME = "GalaChosicBridge"
-    private const val EXTRACT_TIMEOUT_MS = 55_000L
+    const val MOBILE_CHROME_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    private const val EXTRACT_TIMEOUT_MS = 50_000L
     private const val OFFSCREEN_WIDTH_PX = 1080
     private const val OFFSCREEN_HEIGHT_PX = 2400
-    private const val MOBILE_CHROME_UA =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
+    private const val MAX_TRACKS_JSON_CHARS = 512_000
 
     private val BLOCKED_HOST_TOKENS = listOf(
         "doubleclick", "googlesyndication", "googleadservices", "adservice",
@@ -80,8 +357,6 @@ object ChosicPlaylistGenerator {
         val lower = host.lowercase(Locale.ROOT)
         return BLOCKED_HOST_TOKENS.any { lower.contains(it) }
     }
-
-    private const val MAX_TRACKS_JSON_CHARS = 512_000
 
     private fun hostMatchesDomain(host: String, domain: String): Boolean =
         host == domain || host.endsWith(".$domain")
@@ -101,57 +376,63 @@ object ChosicPlaylistGenerator {
         seedArtist: String,
         onProgress: (String) -> Unit = {}
     ): ChosicFetchResult {
-        val cleanTitle = ChosicSeedCleaner.cleanTrackTitle(seedTitle)
-        val queryVariants = ChosicSeedCleaner.buildSeedQueryVariants(seedTitle, seedArtist)
-        val seedQuery = queryVariants.firstOrNull()
-            ?: ChosicSeedCleaner.buildSeedQuery(seedTitle, seedArtist)
+        val cleanTitle = ChosicSeedCleaner.cleanTrackTitle(seedTitle).ifBlank { seedTitle.trim() }
+        val cleanArtist = ChosicSeedCleaner.cleanPrimaryArtist(seedArtist).ifBlank { seedArtist.trim() }
+        val seedQuery = ChosicSeedCleaner.buildSeedQuery(cleanTitle, cleanArtist)
+            .ifBlank { listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" ") }
         if (seedQuery.isBlank()) {
             return ChosicFetchResult.Error("No track metadata available for Chosic seed.")
         }
 
         val appContext = context.applicationContext
+        Log.d(LOG_TAG, "Starting Chosic auto-generation for title='$cleanTitle' artist='$cleanArtist'")
         AppDiagnostics.info(
             "ChosicAS",
-            "Starting offscreen Chosic generation for '$seedQuery' (${queryVariants.size} variants)",
+            "Starting background Chosic generation for '$seedQuery'",
             code = "CHOSIC_START"
         )
         onProgress("Loading Chosic…")
 
         val outcome = withTimeoutOrNull(EXTRACT_TIMEOUT_MS) {
             withContext(Dispatchers.Main.immediate) {
-                runOffscreenWebView(
+                runAutomationOnWebView(
                     appContext = appContext,
+                    seedTitle = cleanTitle,
+                    seedArtist = cleanArtist,
+                    rawSeedTitle = seedTitle,
+                    rawSeedArtist = seedArtist,
                     seedQuery = seedQuery,
-                    fallbackTitleQuery = cleanTitle,
-                    queryVariants = queryVariants,
-                    seedTitle = seedTitle,
-                    seedArtist = seedArtist,
                     onProgress = onProgress
                 )
             }
         }
 
         return outcome ?: ChosicFetchResult.Timeout(
-            "Chosic timed out before returning songs. Tap Retry or open Chosic manually."
+            message = "Chosic timed out before returning songs. Tap Retry or open Chosic manually.",
+            debugInfo = "timeout=${EXTRACT_TIMEOUT_MS / 1000}s seed=$seedQuery"
         ).also {
+            Log.w(LOG_TAG, "Generation timed out: ${it.debugInfo}")
             AppDiagnostics.warn("ChosicAS", "Generation timed out for '$seedQuery'", code = "CHOSIC_TIMEOUT")
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun runOffscreenWebView(
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    private suspend fun runAutomationOnWebView(
         appContext: Context,
-        seedQuery: String,
-        fallbackTitleQuery: String,
-        queryVariants: List<String>,
         seedTitle: String,
         seedArtist: String,
+        rawSeedTitle: String,
+        rawSeedArtist: String,
+        seedQuery: String,
         onProgress: (String) -> Unit
     ): ChosicFetchResult = suspendCancellableCoroutine { continuation ->
         val finished = AtomicBoolean(false)
         val handler = Handler(Looper.getMainLooper())
-        var webView: WebView? = null
         val pendingRunnables = mutableListOf<Runnable>()
+
+        val persistent = persistentWebViewRef?.get()?.takeIf { it.isAttachedToWindow }
+        val usingPersistent = persistent != null
+        var webView: WebView? = persistent
 
         fun schedule(delayMs: Long, action: () -> Unit) {
             val r = object : Runnable {
@@ -173,13 +454,17 @@ object ChosicPlaylistGenerator {
             if (view != null) {
                 runCatching {
                     view.stopLoading()
+                    view.evaluateJavascript("window.__chosicAutoRunning = false;", null)
+                    view.removeJavascriptInterface(CHOSIC_BRIDGE_NAME)
                     view.removeJavascriptInterface(JS_BRIDGE_NAME)
-                    view.onPause()
-                    view.loadUrl("about:blank")
-                    view.clearHistory()
-                    (view.parent as? ViewGroup)?.removeView(view)
-                    view.removeAllViews()
-                    view.destroy()
+                    if (!usingPersistent) {
+                        view.onPause()
+                        view.loadUrl("about:blank")
+                        view.clearHistory()
+                        (view.parent as? ViewGroup)?.removeView(view)
+                        view.removeAllViews()
+                        view.destroy()
+                    }
                 }
             }
             if (continuation.isActive) {
@@ -193,42 +478,48 @@ object ChosicPlaylistGenerator {
             }
         }
 
-        val bridge = object {
+        var lastStep = "init"
+
+        val extractBridge = object {
             @JavascriptInterface
             fun onTracksReady(tracksJson: String, seedMatchedLabel: String) {
                 if (finished.get()) return
                 if (tracksJson.length > MAX_TRACKS_JSON_CHARS) {
                     handler.post {
                         if (finished.get()) return@post
-                        AppDiagnostics.warn("ChosicAS", "Oversized JSON payload rejected (${tracksJson.length} chars)", code = "CHOSIC_PAYLOAD_TOO_LARGE")
-                        cleanupAndResume(ChosicFetchResult.Error("Chosic returned an unexpectedly large response."))
+                        cleanupAndResume(
+                            ChosicFetchResult.Error(
+                                message = "Chosic returned an unexpectedly large response.",
+                                debugInfo = "chars=${tracksJson.length}"
+                            )
+                        )
                     }
                     return
                 }
-                // JavascriptInterface runs on WebView's background JavaBridge thread, so parse off Main.
-                val candidates = runCatching { ChosicSeedCleaner.parseChosicCandidatesJson(tracksJson) }.getOrDefault(emptyList())
+                val candidates = runCatching {
+                    ChosicSeedCleaner.parseChosicCandidatesJson(tracksJson)
+                }.getOrDefault(emptyList())
                 val tracks = runCatching {
                     ChosicSeedCleaner.buildAsTracks(
                         candidates = candidates,
-                        seedTitle = seedTitle,
-                        seedArtist = seedArtist,
+                        seedTitle = rawSeedTitle,
+                        seedArtist = rawSeedArtist,
                         limit = ChosicSeedCleaner.MAX_AS_TRACKS
                     )
                 }.getOrDefault(emptyList())
                 handler.post {
                     if (finished.get()) return@post
                     if (tracks.isEmpty()) {
-                        AppDiagnostics.warn(
-                            "ChosicAS",
-                            "Chosic DOM returned 0 usable tracks after dedup (raw=${candidates.size})",
-                            code = "CHOSIC_EMPTY"
-                        )
+                        val dbg = "raw=${candidates.size} lastStep=$lastStep"
+                        Log.w(LOG_TAG, "0 usable tracks after dedup ($dbg)")
                         cleanupAndResume(
                             ChosicFetchResult.Error(
-                                "Chosic returned no usable songs. Tap Retry or open Chosic manually."
+                                message = "Chosic returned no usable songs. Tap Retry or open Chosic manually.",
+                                debugInfo = dbg
                             )
                         )
                     } else {
+                        Log.d(LOG_TAG, "Extracted ${tracks.size} tracks for '$seedMatchedLabel'")
                         AppDiagnostics.info(
                             "ChosicAS",
                             "Extracted ${tracks.size} similar tracks from Chosic (seed='$seedMatchedLabel')",
@@ -245,26 +536,29 @@ object ChosicPlaylistGenerator {
             }
 
             @JavascriptInterface
-            fun onCaptchaDetected(reason: String) {
+            fun onError(message: String) {
                 handler.post {
                     if (finished.get()) return@post
-                    val cleanReason = reason.trim().ifBlank {
-                        "Verification required by Chosic."
-                    }
-                    AppDiagnostics.warn("ChosicAS", "CAPTCHA detected: $cleanReason", code = "CHOSIC_CAPTCHA")
-                    cleanupAndResume(ChosicFetchResult.CaptchaRequired(cleanReason))
+                    val cleanMsg = message.trim().ifBlank { "No generated tracks found yet." }
+                    Log.w(LOG_TAG, "Extractor error: $cleanMsg (lastStep=$lastStep)")
+                    cleanupAndResume(
+                        ChosicFetchResult.Error(
+                            message = cleanMsg,
+                            debugInfo = "extractFailed step=$lastStep"
+                        )
+                    )
                 }
             }
 
             @JavascriptInterface
-            fun onError(message: String) {
+            fun onCaptchaDetected(reason: String) {
                 handler.post {
                     if (finished.get()) return@post
-                    val cleanMsg = message.trim().ifBlank {
-                        "Could not generate similar songs on Chosic."
-                    }
-                    AppDiagnostics.warn("ChosicAS", "JS automation error: $cleanMsg", code = "CHOSIC_ERR")
-                    cleanupAndResume(ChosicFetchResult.Error(cleanMsg))
+                    cleanupAndResume(
+                        ChosicFetchResult.CaptchaRequired(
+                            reason.trim().ifBlank { "Verification required by Chosic." }
+                        )
+                    )
                 }
             }
 
@@ -279,74 +573,108 @@ object ChosicPlaylistGenerator {
             }
         }
 
-        val automationJs = buildAutomationJs(
-            seedQuery = seedQuery,
-            fallbackTitleQuery = fallbackTitleQuery,
-            targetSize = ChosicSeedCleaner.MAX_AS_TRACKS,
-            queryVariants = queryVariants
+        val chosicBridge = ChosicJsBridge(
+            onProgress = { step ->
+                val clean = step.trim()
+                if (clean.isNotEmpty()) {
+                    lastStep = clean
+                    Log.d(LOG_TAG, "Step: $clean")
+                    handler.post {
+                        if (!finished.get()) onProgress(clean)
+                    }
+                }
+            },
+            onReadyToExtract = {
+                handler.post {
+                    if (finished.get()) return@post
+                    val target = webView ?: return@post
+                    Log.d(LOG_TAG, "Playlist rendered — running Manual Assist extractor")
+                    onProgress("Extracting playlist…")
+                    val extractJs = buildManualExtractJs(seedQuery)
+                    runCatching { target.evaluateJavascript(extractJs, null) }
+                        .onFailure { err ->
+                            cleanupAndResume(
+                                ChosicFetchResult.Error(
+                                    message = "Failed to extract songs from Chosic.",
+                                    debugInfo = "evalExtract=${err.message}"
+                                )
+                            )
+                        }
+                }
+            },
+            onError = { reason, debugInfo ->
+                handler.post {
+                    if (finished.get()) return@post
+                    val cleanReason = reason.trim().ifBlank { "Could not generate similar songs on Chosic." }
+                    val cleanDebug = debugInfo.trim()
+                    Log.e(LOG_TAG, "onFailed: reason='$cleanReason' debug='$cleanDebug' lastStep='$lastStep'")
+                    AppDiagnostics.warn(
+                        "ChosicAS",
+                        "JS automation failed: $cleanReason [$cleanDebug]",
+                        code = "CHOSIC_ERR"
+                    )
+                    cleanupAndResume(
+                        ChosicFetchResult.Error(
+                            message = cleanReason,
+                            debugInfo = cleanDebug.ifBlank { "step=$lastStep" }
+                        )
+                    )
+                }
+            }
+        )
+
+        val automationJs = buildChosicAutomationJs(
+            songTitle = seedTitle,
+            artistName = seedArtist
         )
 
         fun injectAutomation(targetView: WebView?) {
             if (finished.get() || targetView == null) return
             val url = targetView.url.orEmpty().lowercase(Locale.ROOT)
             if (!url.contains("chosic.com")) return
+            val title = targetView.title.orEmpty().lowercase(Locale.ROOT)
+            if (title.contains("just a moment") || title.contains("attention required")) {
+                cleanupAndResume(
+                    ChosicFetchResult.CaptchaRequired("Chosic requested browser verification (Cloudflare).")
+                )
+                return
+            }
+            Log.d(LOG_TAG, "Injecting Chosic automation JS into $url")
             runCatching { targetView.evaluateJavascript(automationJs, null) }
         }
 
         try {
-            val view = WebView(appContext)
-            webView = view
-
-            runCatching {
-                val cookieManager = CookieManager.getInstance()
-                cookieManager.setAcceptCookie(true)
-                cookieManager.setAcceptThirdPartyCookies(view, true)
+            val view = persistent ?: WebView(appContext).also { created ->
+                webView = created
+                val host = hostContainerRef?.get()?.takeIf { it.isAttachedToWindow }
+                if (host != null) {
+                    val width = host.width.takeIf { it >= 360 } ?: OFFSCREEN_WIDTH_PX
+                    val height = host.height.takeIf { it >= 640 } ?: OFFSCREEN_HEIGHT_PX
+                    created.alpha = 0.01f
+                    created.isClickable = false
+                    created.isFocusable = false
+                    created.isFocusableInTouchMode = false
+                    created.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    host.addView(created, 0, FrameLayout.LayoutParams(width, height))
+                } else {
+                    created.measure(
+                        View.MeasureSpec.makeMeasureSpec(OFFSCREEN_WIDTH_PX, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(OFFSCREEN_HEIGHT_PX, View.MeasureSpec.EXACTLY)
+                    )
+                    created.layout(0, 0, OFFSCREEN_WIDTH_PX, OFFSCREEN_HEIGHT_PX)
+                }
             }
 
-            view.settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = false
-                allowFileAccess = false
-                allowContentAccess = false
-                setSupportMultipleWindows(false)
-                javaScriptCanOpenWindowsAutomatically = false
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                mediaPlaybackRequiresUserGesture = true
-                blockNetworkImage = true
-                loadsImagesAutomatically = false
-                cacheMode = WebSettings.LOAD_DEFAULT
-                userAgentString = MOBILE_CHROME_UA
-            }
-
-            // Attach invisibly to the live Activity window when available so Chromium does not
-            // throttle timers, focus events, autocomplete AJAX, or Cloudflare checks.
-            val host = hostContainerRef?.get()?.takeIf { it.isAttachedToWindow }
-            if (host != null) {
-                val width = host.width.takeIf { it >= 360 } ?: OFFSCREEN_WIDTH_PX
-                val height = host.height.takeIf { it >= 640 } ?: OFFSCREEN_HEIGHT_PX
-                view.alpha = 0f
-                view.translationX = -10_000f
-                view.isClickable = false
-                view.isFocusable = false
-                view.isFocusableInTouchMode = false
-                view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                host.addView(view, FrameLayout.LayoutParams(width, height))
-            } else {
-                view.measure(
-                    View.MeasureSpec.makeMeasureSpec(OFFSCREEN_WIDTH_PX, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(OFFSCREEN_HEIGHT_PX, View.MeasureSpec.EXACTLY)
-                )
-                view.layout(0, 0, OFFSCREEN_WIDTH_PX, OFFSCREEN_HEIGHT_PX)
-            }
+            configureChosicWebView(view, chosicBridge)
+            view.removeJavascriptInterface(JS_BRIDGE_NAME)
+            view.addJavascriptInterface(extractBridge, JS_BRIDGE_NAME)
             view.onResume()
             view.resumeTimers()
-
-            view.addJavascriptInterface(bridge, JS_BRIDGE_NAME)
 
             view.webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                     if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                        Log.w(LOG_TAG, "JS console error: ${consoleMessage.message().take(200)}")
                         AppDiagnostics.warn(
                             "ChosicAS",
                             "WebView JS error: ${consoleMessage.message().take(180)}",
@@ -392,10 +720,7 @@ object ChosicPlaylistGenerator {
                     if (finished.get() || view == null) return
                     val currentUrl = url.orEmpty().lowercase(Locale.ROOT)
                     if (!currentUrl.contains("chosic.com")) return
-
-                    // Allow re-injection if Cloudflare or Chosic reloads the document;
-                    // the script itself guards against running twice via window.__galaChosicActive.
-                    schedule(700L) { injectAutomation(view) }
+                    schedule(350L) { injectAutomation(view) }
                 }
 
                 override fun onReceivedError(
@@ -406,15 +731,15 @@ object ChosicPlaylistGenerator {
                     super.onReceivedError(view, request, error)
                     if (request?.isForMainFrame == true && !finished.get()) {
                         val desc = error?.description?.toString().orEmpty()
-                        // Ignore transient aborts caused by redirects/reloads
                         if (desc.contains("ERR_ABORTED", ignoreCase = true) ||
-                            error?.errorCode == ERROR_UNKNOWN && desc.isBlank()
+                            (error?.errorCode == ERROR_UNKNOWN && desc.isBlank())
                         ) {
                             return
                         }
                         cleanupAndResume(
                             ChosicFetchResult.Error(
-                                desc.ifBlank { "Network error loading Chosic." }
+                                message = desc.ifBlank { "Network error loading Chosic." },
+                                debugInfo = "code=${error?.errorCode} desc=$desc"
                             )
                         )
                     }
@@ -429,37 +754,51 @@ object ChosicPlaylistGenerator {
                     } else {
                         null
                     }
+                    Log.e(LOG_TAG, "WebView render process gone (didCrash=$didCrash)")
                     AppDiagnostics.warn(
                         "ChosicAS",
-                        "Offscreen WebView render process gone (didCrash=$didCrash)",
+                        "Background WebView render process gone (didCrash=$didCrash)",
                         code = "CHOSIC_RENDERER_GONE"
                     )
+                    if (usingPersistent) {
+                        persistentWebViewRef = null
+                        onPersistentRendererCrash?.invoke()
+                    }
                     cleanupAndResume(
-                        ChosicFetchResult.Error("Web engine restarted while loading Chosic. Tap Retry.")
+                        ChosicFetchResult.Error(
+                            message = "Web engine restarted while loading Chosic. Tap Retry.",
+                            debugInfo = "rendererGone didCrash=$didCrash"
+                        )
                     )
                     return true
                 }
             }
 
+            // Always reset guard and load fresh Chosic generator page
+            view.evaluateJavascript("window.__chosicAutoRunning = false;", null)
             view.loadUrl(CHOSIC_GENERATOR_URL)
 
             // Backup injection if a slow third-party resource delays onPageFinished
-            schedule(5_500L) { injectAutomation(view) }
+            schedule(4_500L) { injectAutomation(view) }
         } catch (t: Throwable) {
+            Log.e(LOG_TAG, "Failed to initialize Chosic WebView", t)
             AppDiagnostics.error(
                 "ChosicAS",
                 "Failed to initialize Chosic WebView: ${t.message}",
                 code = "CHOSIC_INIT_ERR"
             )
             cleanupAndResume(
-                ChosicFetchResult.Error("WebView unavailable on this device for Chosic lookup.")
+                ChosicFetchResult.Error(
+                    message = "WebView unavailable on this device for Chosic lookup.",
+                    debugInfo = t.message.orEmpty()
+                )
             )
         }
     }
 
     /**
-     * Shared JavaScript helper defining `extractTracksFromDom()` used by both offscreen
-     * automation and the manual fallback dialog so both extract identically across Chosic layouts.
+     * Shared JavaScript helper defining `extractTracksFromDom()` used by both automatic
+     * Chosic automation and the Manual Assist "Extract" button so both extract identically.
      */
     private const val SHARED_TRACK_EXTRACTOR_JS = """
   function norm(s) {
@@ -702,601 +1041,16 @@ object ChosicPlaylistGenerator {
     """
 
     /**
-     * Generates the multi-stage DOM automation script injected into Chosic Playlist Generator.
-     * Supports both classic Chosic IDs and resilient semantic fallbacks across DOM updates.
+     * Compatibility entry point delegating to [buildChosicAutomationJs].
      */
     fun buildAutomationJs(
-        seedQuery: String,
-        fallbackTitleQuery: String,
-        targetSize: Int = ChosicSeedCleaner.MAX_AS_TRACKS,
-        queryVariants: List<String> = listOf(seedQuery, fallbackTitleQuery)
-    ): String {
-        val mergedVariants = LinkedHashSet<String>()
-        if (seedQuery.isNotBlank()) mergedVariants.add(seedQuery.trim())
-        queryVariants.forEach { v ->
-            val trimmed = v.trim()
-            if (trimmed.length >= 2) mergedVariants.add(trimmed)
-        }
-        if (fallbackTitleQuery.isNotBlank()) mergedVariants.add(fallbackTitleQuery.trim())
-        val variantsJson = org.json.JSONArray(mergedVariants.take(5).toList()).toString()
-        val qPrimary = JSONObject.quote(seedQuery)
-        val qFallback = JSONObject.quote(fallbackTitleQuery)
-        return """
-(function() {
-  if (window.__galaChosicActive) return;
-  window.__galaChosicActive = true;
-
-  var bridge = window.$JS_BRIDGE_NAME;
-  if (!bridge) return;
-
-  var PRIMARY_QUERY = $qPrimary;
-  var FALLBACK_QUERY = $qFallback;
-  var QUERY_VARIANTS = $variantsJson;
-  if (!QUERY_VARIANTS || QUERY_VARIANTS.length === 0) {
-    QUERY_VARIANTS = [PRIMARY_QUERY];
-  }
-  var TARGET_SIZE = $targetSize;
-  var variantIndex = 0;
-  var activeQuery = QUERY_VARIANTS[0] || PRIMARY_QUERY;
-  var songTabClicked = false;
-  var customizeOpened = false;
-  var sizeConfigured = false;
-  var generateClicked = false;
-  var consentDismissed = false;
-  var preGenerateCount = 0;
-  var stage = 'SEARCH_INPUT';
-  var stageTicks = 0;
-  var lastTrackCount = 0;
-  var stableTicks = 0;
-  var matchedSeedLabel = '';
-  var totalTicks = 0;
-  var MAX_TOTAL_TICKS = 105; // ~52s at 500ms interval
-
-  function progress(msg) {
-    try { bridge.onProgress(msg); } catch (e) {}
-  }
-
-  function fail(msg) {
-    window.__galaChosicActive = false;
-    try { bridge.onError(msg); } catch (e) {}
-  }
-
-  function captcha(msg) {
-    window.__galaChosicActive = false;
-    try { bridge.onCaptchaDetected(msg); } catch (e) {}
-  }
-
-  function emitTracks(tracks) {
-    window.__galaChosicActive = false;
-    try {
-      bridge.onTracksReady(JSON.stringify(tracks.slice(0, TARGET_SIZE)), matchedSeedLabel || activeQuery);
-    } catch (e) {
-      fail('Failed to send extracted songs back to app.');
-    }
-  }
-
-  $SHARED_TRACK_EXTRACTOR_JS
-
-  function isVisible(el) {
-    if (!el) return false;
-    var style = window.getComputedStyle(el);
-    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) {
-      return false;
-    }
-    var r = el.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) return true;
-    if (el.offsetWidth > 0 || el.offsetHeight > 0) return true;
-    return (window.innerWidth === 0 || window.innerHeight === 0) && el.offsetParent !== null;
-  }
-
-  function setNativeInputValue(input, value) {
-    try { input.focus(); } catch (e) {}
-    try {
-      var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
-      var setter = proto && Object.getOwnPropertyDescriptor(proto, 'value');
-      if (setter && setter.set) {
-        setter.set.call(input, '');
-        setter.set.call(input, value);
-      } else {
-        input.value = value;
-      }
-    } catch (e) {
-      input.value = value;
-    }
-    var lastChar = value.length > 0 ? value.charAt(value.length - 1) : 'a';
-    try {
-      input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: lastChar }));
-    } catch (e) {}
-    try {
-      if (typeof InputEvent === 'function') {
-        input.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: value }));
-      } else {
-        input.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));
-      }
-    } catch (e) {
-      try { input.dispatchEvent(new Event('input', { bubbles: true, cancelable: true })); } catch (e2) {}
-    }
-    try {
-      input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, key: lastChar }));
-      input.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
-    } catch (e) {}
-    try {
-      if (window.jQuery) {
-        window.jQuery(input).val(value).trigger('input').trigger('keyup');
-      }
-    } catch (e) {}
-  }
-
-  function fireClick(el) {
-    if (!el) return;
-    ['pointerdown', 'mousedown', 'pointerup', 'mouseup'].forEach(function(type) {
-      try {
-        var EvCtor = type.indexOf('pointer') === 0 && window.PointerEvent ? PointerEvent : MouseEvent;
-        el.dispatchEvent(new EvCtor(type, { bubbles: true, cancelable: true, view: window }));
-      } catch (e) {}
-    });
-    try {
-      if (typeof el.click === 'function') {
-        el.click();
-      } else {
-        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-      }
-    } catch (e) {}
-  }
-
-  function dismissConsentBannerIfNeeded() {
-    if (consentDismissed) return;
-    var btns = document.querySelectorAll('#qc-cmp2-ui button, .cc-dismiss, .cc-allow, [id*="consent"] button, [class*="consent"] button, [class*="cookie"] button');
-    for (var i = 0; i < btns.length; i++) {
-      var b = btns[i];
-      if (!isVisible(b)) continue;
-      var t = norm(b.innerText || '');
-      if (t === 'agree' || t === 'accept' || t === 'accept all' || t === 'i agree' || t === 'got it' || t === 'allow all') {
-        consentDismissed = true;
-        fireClick(b);
-        return;
-      }
-    }
-  }
-
-  function detectCaptchaOrChallenge() {
-    var title = (document.title || '').toLowerCase();
-    if (title.indexOf('just a moment') !== -1 || title.indexOf('attention required') !== -1) {
-      return 'Chosic requested browser verification (Cloudflare).';
-    }
-    var challengeEl = document.querySelector(
-      '#challenge-form, #cf-challenge-running, .cf-turnstile, iframe[src*="challenges.cloudflare"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"]'
-    );
-    if (challengeEl && isVisible(challengeEl)) {
-      return 'Chosic requested CAPTCHA verification.';
-    }
-    var bodyText = (document.body && document.body.innerText || '').slice(0, 1200).toLowerCase();
-    if (bodyText.indexOf('verify you are human') !== -1 || bodyText.indexOf('checking your browser') !== -1) {
-      return 'Chosic requested human verification.';
-    }
-    return null;
-  }
-
-  function detectBlockingError() {
-    var alerts = document.querySelectorAll('[role="alert"], .error-message, .limit-reached, .modal.show, .modal[style*="block"], .toast, .alert-danger, .alert-warning, .error');
-    for (var i = 0; i < alerts.length; i++) {
-      var el = alerts[i];
-      if (!isVisible(el)) continue;
-      if (el.closest('footer, .faq, #faq, [class*="faq"]')) continue;
-      var t = (el.innerText || '').toLowerCase();
-      if (t.indexOf('limit') !== -1 || t.indexOf('5 playlists') !== -1 ||
-          t.indexOf('too many requests') !== -1 || t.indexOf('try again later') !== -1 ||
-          t.indexOf('please select a song') !== -1 || t.indexOf('no tracks found') !== -1 ||
-          t.indexOf('something went wrong') !== -1) {
-        return cleanText(el.innerText || '').slice(0, 140);
-      }
-    }
-    return null;
-  }
-
-  function ensureSongCategory() {
-    if (songTabClicked) return;
-    // On Chosic's real mobile layout, "Song" is a <select> dropdown (defaults to Song).
-    // Never click generic buttons/links labeled "Song" which can disrupt the form.
-    var selects = document.querySelectorAll('select');
-    for (var i = 0; i < selects.length; i++) {
-      var sel = selects[i];
-      if (sel.closest('header, nav, footer, .faq')) continue;
-      for (var o = 0; o < sel.options.length; o++) {
-        var txt = cleanText(sel.options[o].text || '').toLowerCase();
-        if (txt === 'song' || txt === 'songs') {
-          songTabClicked = true;
-          if (sel.selectedIndex !== o) {
-            sel.value = sel.options[o].value;
-            sel.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-          return;
-        }
-      }
-    }
-  }
-
-  function isExcludedInput(inp) {
-    if (!inp || inp.disabled || inp.readOnly) return true;
-    var type = (inp.getAttribute('type') || 'text').toLowerCase();
-    if (type === 'email' || type === 'hidden' || type === 'password' ||
-        type === 'checkbox' || type === 'radio' || type === 'number' || type === 'range' || type === 'submit') {
-      return true;
-    }
-    var meta = ((inp.name || '') + ' ' + (inp.id || '') + ' ' + (inp.placeholder || '')).toLowerCase();
-    return /email|newsletter|subscribe|comment|login|password|coupon/.test(meta);
-  }
-
-  function findSearchInput() {
-    var selectors = [
-      '#search-word',
-      '#autocomplete-input',
-      '#track-search',
-      'input[name="search-word"]',
-      'input[placeholder*="song" i]',
-      'input[placeholder*="track" i]',
-      'input[placeholder*="seed" i]',
-      'input[placeholder*="artist" i]',
-      'input[name*="search" i]',
-      'input[placeholder*="search" i]',
-      'input[type="search"]'
-    ];
-    for (var i = 0; i < selectors.length; i++) {
-      var el = document.querySelector(selectors[i]);
-      if (el && !isExcludedInput(el) && isVisible(el) && !el.closest('header, nav, footer')) return el;
-    }
-    var inputs = document.querySelectorAll('input[type="text"], input:not([type])');
-    for (var j = 0; j < inputs.length; j++) {
-      var inp = inputs[j];
-      if (!isExcludedInput(inp) && !inp.closest('header, nav, footer') && isVisible(inp)) {
-        return inp;
-      }
-    }
-    return null;
-  }
-
-  function isPlaceholderSuggestion(text) {
-    var l = norm(text);
-    if (!l || l.length < 2) return true;
-    return l.indexOf('no results') !== -1 ||
-      l.indexOf('nothing found') !== -1 ||
-      l.indexOf('no match') !== -1 ||
-      l === 'loading' ||
-      l.indexOf('loading ') === 0 ||
-      l.indexOf('searching') !== -1 ||
-      l.indexOf('type to search') !== -1 ||
-      l.indexOf('enter a song') !== -1 ||
-      l === 'see all' ||
-      l.indexOf('see all ') === 0 ||
-      l === 'show more' ||
-      l === 'view all' ||
-      l.indexOf('more results') !== -1 ||
-      l.indexOf('search for ') === 0;
-  }
-
-  function findSuggestions(inputEl) {
-    var selectors = [
-      '#form-suggestions li',
-      '#form-suggestions .suggestion',
-      '#form-suggestions a',
-      '#form-suggestions button',
-      '#form-suggestions > div',
-      '#suggestions li',
-      '#suggestions > div',
-      '.suggest-list li',
-      '.suggest-list > div',
-      '.ui-autocomplete li',
-      '.autocomplete-suggestions .autocomplete-suggestion',
-      '.autocomplete-suggestion',
-      '.autocomplete-items > div',
-      '.search-suggestions li',
-      '.search-suggestions > div',
-      '.search-results .result',
-      '.search-results li',
-      '.track-suggestion',
-      '[role="listbox"] [role="option"]',
-      '.dropdown-menu.show .dropdown-item',
-      '.tt-suggestion'
-    ];
-    var found = [];
-    for (var i = 0; i < selectors.length; i++) {
-      var list = document.querySelectorAll(selectors[i]);
-      for (var k = 0; k < list.length; k++) {
-        var item = list[k];
-        if (!isVisible(item)) continue;
-        if (item.closest('header, nav, footer, .faq')) continue;
-        var text = cleanText(item.innerText || '');
-        if (text.length >= 2 && text.length <= 220 && !isPlaceholderSuggestion(text)) {
-          found.push(item);
-        }
-      }
-      if (found.length > 0) return found;
-    }
-    // Fallback: inspect visible sibling container near input
-    if (inputEl && inputEl.parentElement) {
-      var parent = inputEl.parentElement;
-      for (var depth = 0; depth < 4 && parent; depth++) {
-        var rows = parent.querySelectorAll('ul li, [role="option"], [data-id], [data-spotify-id], .item, [data-type="track"]');
-        for (var r = 0; r < rows.length; r++) {
-          var row = rows[r];
-          if (isVisible(row) && row !== inputEl && !row.contains(inputEl)) {
-            var rt = cleanText(row.innerText || '');
-            if (rt.length >= 3 && rt.length <= 220 && !isPlaceholderSuggestion(rt)) {
-              found.push(row);
-            }
-          }
-        }
-        if (found.length > 0) return found;
-        parent = parent.parentElement;
-      }
-    }
-    return found;
-  }
-
-  function pickBestSuggestion(items, query) {
-    var tokens = norm(query).split(' ').filter(function(w) { return w.length >= 2; });
-    var best = items[0];
-    var bestScore = -999;
-    for (var i = 0; i < Math.min(items.length, 10); i++) {
-      var el = items[i];
-      var txt = norm(el.innerText || '');
-      if (!txt) continue;
-      var score = (10 - i); // prefer top results on tie
-      for (var t = 0; t < tokens.length; t++) {
-        if (txt.indexOf(tokens[t]) !== -1) score += 15;
-      }
-      if (el.querySelector('img')) score += 4;
-      if (score > bestScore) {
-        bestScore = score;
-        best = el;
-      }
-    }
-    return best;
-  }
-
-  function hasVisibleSize100Control() {
-    var els = document.querySelectorAll('button, label, option, input[value="100"], span, select');
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (el.closest('header, nav, footer, .faq')) continue;
-      if (el.tagName === 'SELECT') {
-        for (var o = 0; o < el.options.length; o++) {
-          if (el.options[o].value === '100' || cleanText(el.options[o].text) === '100') {
-            if (isVisible(el)) return true;
-          }
-        }
-      } else if (((el.innerText || '').trim() === '100' || el.value === '100') && isVisible(el)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function openCustomizeIfNeeded() {
-    if (customizeOpened || hasVisibleSize100Control()) return false;
-    var toggles = document.querySelectorAll('button, a, summary, div[role="button"], span');
-    for (var i = 0; i < toggles.length; i++) {
-      var tg = toggles[i];
-      if (tg.closest('header, nav, footer, .faq')) continue;
-      var label = cleanText(tg.innerText || '').toLowerCase();
-      if (label === 'customize' || label === 'options' || label === 'options+' || label === 'filters') {
-        customizeOpened = true;
-        fireClick(tg);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function setPlaylistSizeTo100() {
-    // Strategy 1: <select> with option 100
-    var selects = document.querySelectorAll('select');
-    for (var s = 0; s < selects.length; s++) {
-      var sel = selects[s];
-      if (sel.closest('header, nav, footer, .faq')) continue;
-      for (var o = 0; o < sel.options.length; o++) {
-        var opt = sel.options[o];
-        if (opt.value === String(TARGET_SIZE) || cleanText(opt.text || '') === String(TARGET_SIZE)) {
-          sel.value = opt.value;
-          sel.dispatchEvent(new Event('input', { bubbles: true }));
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-          return true;
-        }
-      }
-    }
-
-    // Strategy 2: radio / range / number input
-    var numInputs = document.querySelectorAll('input[type="radio"], input[type="number"], input[type="range"]');
-    for (var n = 0; n < numInputs.length; n++) {
-      var ni = numInputs[n];
-      if (ni.closest('header, nav, footer, .faq')) continue;
-      if (ni.type === 'radio' && String(ni.value) === String(TARGET_SIZE)) {
-        fireClick(ni);
-        return true;
-      }
-      if ((ni.type === 'number' || ni.type === 'range') &&
-          (String(ni.max) === '100' || (ni.id + ' ' + ni.name).toLowerCase().match(/limit|count|track|size|num/))) {
-        ni.value = String(TARGET_SIZE);
-        ni.dispatchEvent(new Event('input', { bubbles: true }));
-        ni.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      }
-    }
-
-    // Strategy 3: clickable pill/button/label/li reading "100"
-    var btns = document.querySelectorAll('button, a, label, li, span, div[role="radio"]');
-    for (var b = 0; b < btns.length; b++) {
-      var el = btns[b];
-      if (el.closest('header, nav, footer, .faq')) continue;
-      if (cleanText(el.innerText || '') === String(TARGET_SIZE) && isVisible(el)) {
-        var ctx = (el.parentElement && el.parentElement.innerText || '').toLowerCase();
-        if (ctx.indexOf('25') !== -1 || ctx.indexOf('50') !== -1 || ctx.indexOf('75') !== -1 || ctx.indexOf('track') !== -1) {
-          fireClick(el);
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  function findAndClickGenerate() {
-    var candidates = document.querySelectorAll('#generate-btn, #generate, button.generate, .generate-button, input[type="submit"], button[type="submit"], button, a[role="button"], .btn');
-    for (var i = 0; i < candidates.length; i++) {
-      var el = candidates[i];
-      if (el.closest('header, nav, footer, .faq')) continue;
-      if (!isVisible(el) || el.disabled) continue;
-      var txt = norm(el.innerText || el.value || '');
-      if (el.id === 'generate-btn' || el.id === 'generate' ||
-          txt === 'generate' || txt === 'generate playlist' ||
-          txt.indexOf('generate') === 0 ||
-          txt === 'find similar songs' || txt.indexOf('find similar') === 0 ||
-          txt === 'create playlist') {
-        fireClick(el);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function tick() {
-    totalTicks++;
-    if (totalTicks > MAX_TOTAL_TICKS) {
-      var partial = extractTracksFromDom();
-      if (partial.length > 0) {
-        emitTracks(partial);
-      } else {
-        fail('Timed out waiting for Chosic results. Tap Retry or open Chosic manually.');
-      }
-      return;
-    }
-
-    var cap = detectCaptchaOrChallenge();
-    if (cap) {
-      captcha(cap);
-      return;
-    }
-
-    var existing = extractTracksFromDom();
-    if (stage === 'WAIT_RESULTS') {
-      var blockErr = detectBlockingError();
-      if (blockErr && existing.length === 0) {
-        fail(blockErr);
-        return;
-      }
-      if (existing.length >= 90) {
-        progress('Loaded ' + existing.length + ' similar songs…');
-        emitTracks(existing);
-        return;
-      }
-      // Wait past the single seed header card shown with a spinner before the 100 songs populate
-      if (existing.length >= 2) {
-        if (existing.length === lastTrackCount) {
-          stableTicks++;
-          if ((existing.length >= 10 && stableTicks >= 4) || stableTicks >= 8) {
-            emitTracks(existing);
-            return;
-          }
-        } else {
-          lastTrackCount = existing.length;
-          stableTicks = 0;
-          progress('Extracting similar songs… (' + existing.length + ' found)');
-        }
-      } else if (stageTicks > 36) {
-        fail('Chosic did not return similar songs for this track. Try opening Chosic manually.');
-        return;
-      }
-      stageTicks++;
-      setTimeout(tick, 500);
-      return;
-    }
-
-    if (stage === 'SEARCH_INPUT') {
-      dismissConsentBannerIfNeeded();
-      ensureSongCategory();
-      var input = findSearchInput();
-      if (input) {
-        progress('Searching "' + activeQuery + '"…');
-        setNativeInputValue(input, activeQuery);
-        stage = 'WAIT_SUGGESTION';
-        stageTicks = 0;
-      } else if (stageTicks > 20) {
-        fail('Could not locate Chosic search box (page layout may have changed).');
-        return;
-      }
-      stageTicks++;
-      setTimeout(tick, 500);
-      return;
-    }
-
-    if (stage === 'WAIT_SUGGESTION') {
-      dismissConsentBannerIfNeeded();
-      var inp = findSearchInput();
-      var suggestions = findSuggestions(inp);
-      if (suggestions.length > 0) {
-        var top = pickBestSuggestion(suggestions, activeQuery);
-        matchedSeedLabel = cleanText(top.innerText || activeQuery).slice(0, 80);
-        preGenerateCount = existing.length;
-        progress('Selected top match…');
-        var innerTarget = top.querySelector && top.querySelector('a, button');
-        if (innerTarget && innerTarget !== top && isVisible(innerTarget)) {
-          fireClick(innerTarget);
-        } else {
-          fireClick(top);
-        }
-        stage = 'CONFIGURE_AND_GENERATE';
-        stageTicks = 0;
-      } else if (stageTicks >= 8 && variantIndex + 1 < QUERY_VARIANTS.length) {
-        variantIndex++;
-        activeQuery = QUERY_VARIANTS[variantIndex];
-        if (inp) {
-          progress('Retrying with "' + activeQuery + '"…');
-          setNativeInputValue(inp, activeQuery);
-        }
-        stageTicks = 0;
-      } else if (stageTicks >= 16) {
-        fail('No matching song suggestion found on Chosic for "' + activeQuery + '".');
-        return;
-      }
-      stageTicks++;
-      setTimeout(tick, 500);
-      return;
-    }
-
-    if (stage === 'CONFIGURE_AND_GENERATE') {
-      // Only treat existing tracks as auto-generated results if the count grew after selection.
-      if (existing.length > preGenerateCount + 2) {
-        stage = 'WAIT_RESULTS';
-        stageTicks = 0;
-      } else if (stageTicks >= 1) {
-        if (!generateClicked) {
-          progress('Generating 100 similar songs…');
-        }
-        if (findAndClickGenerate()) {
-          generateClicked = true;
-          stage = 'WAIT_RESULTS';
-          stageTicks = 0;
-        } else if (stageTicks >= 3 && existing.length >= 5) {
-          stage = 'WAIT_RESULTS';
-          stageTicks = 0;
-        } else if (stageTicks > 14) {
-          fail('Could not trigger Generate on Chosic. Try opening Chosic manually.');
-          return;
-        }
-      }
-      stageTicks++;
-      setTimeout(tick, 500);
-      return;
-    }
-  }
-
-  setTimeout(tick, 300);
-})();
-        """.trimIndent()
-    }
+        songTitle: String,
+        artistName: String
+    ): String = buildChosicAutomationJs(songTitle, artistName)
 
     /**
-     * Standalone extractor script for the interactive Chosic WebView fallback dialog.
-     * Uses the same multi-strategy DOM extractor as offscreen automation.
+     * Standalone extractor script used by BOTH Manual Assist's "Extract" button and
+     * automatic Chosic generation once `ChosicBridge.onPlaylistRendered()` fires.
      */
     fun buildManualExtractJs(seedLabel: String): String {
         val qLabel = JSONObject.quote(seedLabel)

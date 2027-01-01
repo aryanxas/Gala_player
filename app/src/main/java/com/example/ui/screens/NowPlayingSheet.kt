@@ -290,6 +290,7 @@ fun NowPlayingOverlay(
     onSelectEyeLayoutMode: (String) -> Unit = {},
     onSelectEyeSpinIntensity: (String) -> Unit = {},
     videoSize: androidx.media3.common.VideoSize = androidx.media3.common.VideoSize.UNKNOWN,
+    hasRenderedFirstFrame: Boolean = true,
     onAttachVideoTextureView: (android.view.TextureView) -> Unit = {},
     onClearVideoTextureView: (android.view.TextureView) -> Unit = {},
     onYouTubeControllerReady: (YouTubeIframeController) -> Unit = {},
@@ -453,6 +454,7 @@ fun NowPlayingOverlay(
                 stream = activeOnlineStream,
                 snapshot = snapshot,
                 videoSize = videoSize,
+                hasRenderedFirstFrame = hasRenderedFirstFrame,
                 isResolvingNext = upNextState.resolvingPageUrl != null,
                 isBuffering = isBuffering,
                 qualityBadge = qualityBadge,
@@ -1163,6 +1165,13 @@ fun NowPlayingOverlay(
                                 } else {
                                     var textureRef by remember { mutableStateOf<android.view.TextureView?>(null) }
                                     val latestVideoSize by androidx.compose.runtime.rememberUpdatedState(videoSize)
+                                    LaunchedEffect(stream?.streamUrl, textureRef) {
+                                        textureRef?.let { tv ->
+                                            if (tv.isAvailable) {
+                                                onAttachVideoTextureView(tv)
+                                            }
+                                        }
+                                    }
                                     DisposableEffect(Unit) {
                                         onDispose {
                                             textureRef?.let { onClearVideoTextureView(it) }
@@ -1182,6 +1191,35 @@ fun NowPlayingOverlay(
                                                 android.view.TextureView(ctx).also { tv ->
                                                     tv.keepScreenOn = true
                                                     textureRef = tv
+                                                    tv.surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                                                        override fun onSurfaceTextureAvailable(
+                                                            surface: android.graphics.SurfaceTexture,
+                                                            width: Int,
+                                                            height: Int
+                                                        ) {
+                                                            onAttachVideoTextureView(tv)
+                                                            applyTextureViewCenterCrop(tv, latestVideoSize)
+                                                        }
+
+                                                        override fun onSurfaceTextureSizeChanged(
+                                                            surface: android.graphics.SurfaceTexture,
+                                                            width: Int,
+                                                            height: Int
+                                                        ) {
+                                                            applyTextureViewCenterCrop(tv, latestVideoSize)
+                                                        }
+
+                                                        override fun onSurfaceTextureDestroyed(
+                                                            surface: android.graphics.SurfaceTexture
+                                                        ): Boolean {
+                                                            onClearVideoTextureView(tv)
+                                                            return true
+                                                        }
+
+                                                        override fun onSurfaceTextureUpdated(
+                                                            surface: android.graphics.SurfaceTexture
+                                                        ) = Unit
+                                                    }
                                                     tv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                                                         applyTextureViewCenterCrop(
                                                             v as android.view.TextureView,
@@ -1200,17 +1238,20 @@ fun NowPlayingOverlay(
                                             },
                                             modifier = Modifier.fillMaxSize()
                                         )
-                                        val showMp4BufferingOverlay = isBuffering || videoSize.width <= 0 || videoSize.height <= 0
+                                        val showMp4BufferingOverlay = isBuffering ||
+                                            videoSize.width <= 0 ||
+                                            videoSize.height <= 0 ||
+                                            !hasRenderedFirstFrame
                                         if (showMp4BufferingOverlay) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .background(Color.Black.copy(alpha = if (videoSize.width <= 0) 0.88f else 0.42f)),
+                                                    .background(Color.Black.copy(alpha = if (!hasRenderedFirstFrame || videoSize.width <= 0) 0.88f else 0.42f)),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                if (videoSize.width <= 0 && !stream?.thumbnailUrl.isNullOrBlank()) {
+                                                if ((!hasRenderedFirstFrame || videoSize.width <= 0) && !stream?.thumbnailUrl.isNullOrBlank()) {
                                                     AsyncImage(
-                                                        model = stream?.thumbnailUrl,
+                                                        model = stream.thumbnailUrl,
                                                         contentDescription = null,
                                                         contentScale = ContentScale.Crop,
                                                         modifier = Modifier.fillMaxSize()

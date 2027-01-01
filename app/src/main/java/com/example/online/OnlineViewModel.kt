@@ -3242,6 +3242,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     isGenerating = true,
                     progressStage = "Loading Chosic…",
                     errorMessage = null,
+                    errorDebugInfo = null,
                     isCaptchaError = false,
                     isFromCache = false,
                     preResolvingKeys = emptySet(),
@@ -3295,6 +3296,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                             isGenerating = false,
                             progressStage = "",
                             errorMessage = null,
+                            errorDebugInfo = null,
                             isCaptchaError = false,
                             isFromCache = false
                         )
@@ -3307,6 +3309,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                             isGenerating = false,
                             progressStage = "",
                             errorMessage = result.message,
+                            errorDebugInfo = null,
                             isCaptchaError = true
                         )
                     }
@@ -3317,6 +3320,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                             isGenerating = false,
                             progressStage = "",
                             errorMessage = result.message,
+                            errorDebugInfo = result.debugInfo.takeIf { d -> d.isNotBlank() },
                             isCaptchaError = false
                         )
                     }
@@ -3327,6 +3331,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                             isGenerating = false,
                             progressStage = "",
                             errorMessage = result.message,
+                            errorDebugInfo = result.debugInfo.takeIf { d -> d.isNotBlank() },
                             isCaptchaError = false
                         )
                     }
@@ -3383,6 +3388,7 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 isGenerating = false,
                 progressStage = "",
                 errorMessage = null,
+                errorDebugInfo = null,
                 isCaptchaError = false,
                 isFromCache = false,
                 showInteractiveFallback = false,

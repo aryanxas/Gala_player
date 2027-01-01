@@ -141,6 +141,7 @@ fun LandscapeFullscreenVideoOverlay(
     stream: ResolvedAudioStream,
     snapshot: PlaybackSnapshot,
     videoSize: VideoSize,
+    hasRenderedFirstFrame: Boolean = true,
     isResolvingNext: Boolean,
     qualityBadge: String,
     shouldAllowYtOverlay: Boolean,
@@ -211,6 +212,13 @@ fun LandscapeFullscreenVideoOverlay(
         } else {
             var textureRef by remember { mutableStateOf<TextureView?>(null) }
             val latestVideoSize by rememberUpdatedState(videoSize)
+            LaunchedEffect(stream.streamUrl, textureRef) {
+                textureRef?.let { tv ->
+                    if (tv.isAvailable) {
+                        onAttachVideoTextureView(tv)
+                    }
+                }
+            }
             DisposableEffect(Unit) {
                 onDispose {
                     textureRef?.let { onClearVideoTextureView(it) }
@@ -221,6 +229,35 @@ fun LandscapeFullscreenVideoOverlay(
                     TextureView(ctx).also { tv ->
                         tv.keepScreenOn = true
                         textureRef = tv
+                        tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(
+                                surface: android.graphics.SurfaceTexture,
+                                width: Int,
+                                height: Int
+                            ) {
+                                onAttachVideoTextureView(tv)
+                                applyTextureViewFitCenter(tv, latestVideoSize)
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(
+                                surface: android.graphics.SurfaceTexture,
+                                width: Int,
+                                height: Int
+                            ) {
+                                applyTextureViewFitCenter(tv, latestVideoSize)
+                            }
+
+                            override fun onSurfaceTextureDestroyed(
+                                surface: android.graphics.SurfaceTexture
+                            ): Boolean {
+                                onClearVideoTextureView(tv)
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(
+                                surface: android.graphics.SurfaceTexture
+                            ) = Unit
+                        }
                         tv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                             applyTextureViewFitCenter(v as TextureView, latestVideoSize)
                         }
@@ -239,15 +276,18 @@ fun LandscapeFullscreenVideoOverlay(
                     .testTag("np_fullscreen_mp4_surface")
             )
 
-            val showFsBufferingOverlay = isBuffering || videoSize.width <= 0 || videoSize.height <= 0
+            val showFsBufferingOverlay = isBuffering ||
+                videoSize.width <= 0 ||
+                videoSize.height <= 0 ||
+                !hasRenderedFirstFrame
             if (showFsBufferingOverlay) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = if (videoSize.width <= 0) 0.85f else 0.42f)),
+                        .background(Color.Black.copy(alpha = if (!hasRenderedFirstFrame || videoSize.width <= 0) 0.85f else 0.42f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (videoSize.width <= 0 && stream.thumbnailUrl.isNotBlank()) {
+                    if ((!hasRenderedFirstFrame || videoSize.width <= 0) && stream.thumbnailUrl.isNotBlank()) {
                         coil.compose.AsyncImage(
                             model = stream.thumbnailUrl,
                             contentDescription = null,
