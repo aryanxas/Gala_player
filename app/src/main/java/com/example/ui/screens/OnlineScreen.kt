@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -149,6 +150,7 @@ fun OnlineHomeContent(
     onAddToUpNext: (OnlineTrack) -> Unit = {},
     onOpenNowPlaying: () -> Unit = {},
     onOpenManageTaste: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
     topBarContentPadding: Dp = 0.dp,
     bottomContentPadding: Dp = 20.dp,
     modifier: Modifier = Modifier
@@ -449,6 +451,19 @@ fun OnlineHomeContent(
             refreshingLabel = "Refreshing flow…",
             modifier = Modifier.fillMaxSize()
         ) {
+        val hasSeed = uiState.homeSeedTitle.isNotBlank() || uiState.homeSeedQuery.isNotBlank()
+        val familiarList = remember(uiState.familiarHomeTracks, uiState.forYouTracks) {
+            uiState.familiarHomeTracks.ifEmpty { uiState.forYouTracks }
+        }
+        val allList = remember(uiState.allHomeTracks, uiState.familiarHomeTracks, uiState.trendingTracks) {
+            uiState.allHomeTracks.ifEmpty {
+                (uiState.familiarHomeTracks + uiState.trendingTracks).distinctBy { it.pageUrl }
+            }
+        }
+        val activeSeedLabel = remember(uiState.homeSeedTitle, uiState.homeSeedQuery) {
+            uiState.homeSeedTitle.ifBlank { uiState.homeSeedQuery }.trim()
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -458,64 +473,84 @@ fun OnlineHomeContent(
             ),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // 1. Personalized genre category chips (user's selected genres prominently first + Edit Taste)
-            item(key = "sc_chips_row") {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    item(key = "chip_all_music") {
-                        SleekFlatChip(
-                            label = "All Music",
-                            selected = uiState.activeGenreChip.equals("All Music", ignoreCase = true),
-                            onClick = {
-                                feedback?.tabSwitch()
-                                allMusicChipActive = true
-                                onlineViewModel.onActiveGenreChipSelect("All Music")
-                            },
-                            testTag = "sc_genre_all_music"
+            if (!hasSeed && familiarList.isEmpty() && allList.isEmpty() && !uiState.isLoadingHome) {
+                item(key = "search_first_hero") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 88.dp)
+                            .testTag("home_search_first_hero"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            Color(0xFF00E5FF).copy(alpha = 0.22f),
+                                            Color(0xFF53D6C0).copy(alpha = 0.14f)
+                                        )
+                                    )
+                                )
+                                .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Search songs",
+                                tint = Color(0xFF00E5FF),
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                        Text(
+                            text = "Start with a song",
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color(0xFFF5F8FC)
                         )
-                    }
-                    items(
-                        items = topGenreChips,
-                        key = { "pref_genre_${it.lowercase()}" }
-                    ) { genreLabel ->
-                        SleekFlatChip(
-                            label = genreLabel,
-                            selected = uiState.activeGenreChip.equals(genreLabel, ignoreCase = true),
-                            onClick = {
-                                feedback?.tabSwitch()
-                                allMusicChipActive = false
-                                onlineViewModel.onActiveGenreChipSelect(genreLabel)
-                            },
-                            testTag = "sc_genre_${genreLabel.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
+                        Text(
+                            text = "Search any song and Gala builds your homepage from tracks familiar to it.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF9EA6B8),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
-                    }
-                    item(key = "chips_edit_taste") {
-                        SleekFlatChip(
-                            label = "Edit taste",
-                            selected = false,
-                            onClick = {
-                                feedback?.buttonTap()
-                                onOpenManageTaste()
-                            },
-                            testTag = "home_edit_taste_chip"
-                        )
-                    }
-                    item(key = "chips_plus_more") {
-                        SleekPlusChipButton(
+                        Button(
                             onClick = {
                                 feedback?.buttonTap()
-                                showExtraGenres = !showExtraGenres
+                                onOpenSearch()
                             },
-                            contentDescription = if (showExtraGenres) "Hide extra genres" else "More genres",
-                            testTag = "sc_chips_more_button"
-                        )
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF00E5FF),
+                                contentColor = Color(0xFF061117)
+                            ),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .height(50.dp)
+                                .testTag("home_search_first_cta")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Search songs",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
                     }
                 }
+                return@LazyColumn
             }
+
+            // Top Familiar/All chips removed from Home screen (available inside the player).
 
             if (!uiState.errorMessage.isNullOrBlank()) {
                 item(key = "online_error") {
@@ -554,7 +589,7 @@ fun OnlineHomeContent(
                 }
             }
 
-            if (uiState.isLoadingHome && uiState.trendingTracks.isEmpty() && uiState.quickPicks.isEmpty()) {
+            if (uiState.isLoadingHome && familiarList.isEmpty() && allList.isEmpty()) {
                 item(key = "home_loading") {
                     Column(
                         modifier = Modifier
@@ -568,7 +603,7 @@ fun OnlineHomeContent(
                             strokeWidth = 2.2.dp
                         )
                         Text(
-                            text = "Loading Studio Flow…",
+                            text = if (activeSeedLabel.isNotBlank()) "Finding songs familiar to $activeSeedLabel…" else "Finding similar songs…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color(0xFFA0A9BB)
                         )
@@ -577,80 +612,49 @@ fun OnlineHomeContent(
                 return@LazyColumn
             }
 
-            // 2. "Quick Play" / "Studio Flow" overlapping Cover Flow carousel
-            if (quickPlayItems.isNotEmpty()) {
-                item(key = "quick_play_studio_flow") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 18.dp, end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Quick Play",
-                                    style = MaterialTheme.typography.headlineMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 25.sp
-                                    ),
-                                    color = Color(0xFFF5F8FC),
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = "Studio Flow",
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 13.sp
-                                    ),
-                                    color = Color(0xFF9EA6B8),
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        QuickPlayFlowCarousel(
-                            items = quickPlayItems,
-                            initialIndex = quickPlayWindow.centerOffset,
-                            isLoadingMore = uiState.isLoadingMoreQuickPlay,
-                            onActiveItemChanged = { item ->
-                                activeFlowTrack = visibleQuickPlayPool.firstOrNull { it.pageUrl == item.id }
-                            },
-                            onNearStart = {
-                                if (quickPlayWindow.start > 0) {
-                                    quickPlayLeftCount += QUICK_PLAY_LOAD_STEP
-                                } else {
-                                    quickPlayLeftCount += QUICK_PLAY_LOAD_STEP
-                                    onlineViewModel.loadMoreQuickPlay(prepend = true)
-                                }
-                            },
-                            onNearEnd = {
-                                if (quickPlayWindow.endExclusive < quickPlayPool.size) {
-                                    quickPlayRightCount += QUICK_PLAY_LOAD_STEP
-                                }
-                                if (quickPlayWindow.endExclusive + QUICK_PLAY_LOAD_STEP >= quickPlayPool.size) {
-                                    onlineViewModel.loadMoreQuickPlay(prepend = false)
-                                }
-                            },
-                            onPlayItem = { item ->
-                                feedback?.buttonTap()
-                                val track = quickPlayPool.firstOrNull { it.pageUrl == item.id } ?: return@QuickPlayFlowCarousel
-                                if (isActiveOnlineTrack(track, activeStreamPageUrl, activeStreamTitle)) {
-                                    onOpenNowPlaying()
-                                } else {
-                                    onlineViewModel.setQueueAndPlay(
-                                        quickPlayPool,
-                                        track,
-                                        onPlayResolvedStream
-                                    )
-                                }
-                            }
+            // 2. YouTube Music-style multi-section Home layout (All mode, same-genre tracks)
+            val primarySeededTracks = allList
+            val secondarySeededTracks = (uiState.trendingTracks + uiState.forYouTracks + familiarList).distinctBy { it.pageUrl }
+            if (primarySeededTracks.isNotEmpty() || secondarySeededTracks.isNotEmpty()) {
+                ytMusicStyleHomeSections(
+                    primaryTracks = primarySeededTracks,
+                    secondaryTracks = secondarySeededTracks,
+                    historyTracks = uiState.recentTracks,
+                    playlists = uiState.recommendedPlaylists,
+                    seedLabel = activeSeedLabel,
+                    activeStreamPageUrl = activeStreamPageUrl,
+                    activeStreamTitle = activeStreamTitle,
+                    resolvingPageUrl = uiState.resolvingPageUrl,
+                    likedUrls = uiState.likedUrls,
+                    isStreamPlaying = isStreamPlaying,
+                    onPlayTrack = { track, queue ->
+                        feedback?.buttonTap()
+                        onlineViewModel.setQueueAndPlayWithYtRefresh(
+                            queue,
+                            track,
+                            onReady = onPlayResolvedStream
                         )
+                    },
+                    onOpenNowPlaying = {
+                        feedback?.buttonTap()
+                        onOpenNowPlaying()
+                    },
+                    onToggleLike = { track ->
+                        feedback?.buttonTap()
+                        onlineViewModel.toggleLike(track)
+                    },
+                    onAddToQueue = { track ->
+                        feedback?.buttonTap()
+                        onAddToUpNext(track)
+                    },
+                    onOpenPlaylist = { playlist ->
+                        feedback?.buttonTap()
+                        onlineViewModel.openPlaylist(playlist)
                     }
-                }
+                )
+                return@LazyColumn
             }
-
-            // 3. Bold, wide "FOR YOU" page based on history & familiar songs (replaces Trending)
-            if (forYouColumns.isNotEmpty()) {
+            if (false && forYouColumns.isNotEmpty()) {
                 item(key = "for_you_songs_section") {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -667,7 +671,7 @@ fun OnlineHomeContent(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "FOR YOU",
+                                    text = "FAMILIAR",
                                     style = MaterialTheme.typography.displaySmall.copy(
                                         fontWeight = FontWeight.Black,
                                         fontSize = if (isCompactWidth) 30.sp else 36.sp,
@@ -776,6 +780,8 @@ fun OnlineHomeContent(
             //  - Selected preferences -> trending songs in each picked song's genre
             //  - Skipped & no history -> World Trending until user listens to any song
             //  - Has history -> dynamically formed from user's listening history
+            // Legacy discovery drawer & unseeded sections are intentionally disabled
+            return@LazyColumn
             item(key = "smart_discovery_drawer") {
                 val drawerTitle = when (uiState.drawerMode) {
                     DiscoveryDrawerMode.PREFERENCE_GENRES -> "GENRE TASTE DRAWER"
@@ -1709,7 +1715,11 @@ private fun OnlineSearchContent(
                                 onClick = {
                                     feedback?.buttonTap()
                                     keyboard?.hide()
-                                    onlineViewModel.resolveForPlayback(track, onReady = onPlayResolvedStream)
+                                    onlineViewModel.resolveForPlayback(
+                                        track,
+                                        refreshYtQueueFromEngine = true,
+                                        onReady = onPlayResolvedStream
+                                    )
                                 }
                             )
                         }
@@ -1916,7 +1926,11 @@ private fun OnlineSearchContent(
                                 if (isTopCurrent) {
                                     onOpenNowPlaying()
                                 } else {
-                                    onlineViewModel.resolveForPlayback(topTrack, onReady = onPlayResolvedStream)
+                                    onlineViewModel.resolveForPlayback(
+                                        topTrack,
+                                        refreshYtQueueFromEngine = true,
+                                        onReady = onPlayResolvedStream
+                                    )
                                 }
                             },
                             onToggleLike = {
@@ -1958,7 +1972,11 @@ private fun OnlineSearchContent(
                                 if (isCurrent) {
                                     onOpenNowPlaying()
                                 } else {
-                                    onlineViewModel.resolveForPlayback(track, onReady = onPlayResolvedStream)
+                                    onlineViewModel.resolveForPlayback(
+                                        track,
+                                        refreshYtQueueFromEngine = true,
+                                        onReady = onPlayResolvedStream
+                                    )
                                 }
                             }
                         )

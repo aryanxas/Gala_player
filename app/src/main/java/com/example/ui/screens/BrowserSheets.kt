@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.TouchApp
@@ -123,6 +124,9 @@ internal fun BrowserOverflowMenu(
     isFullscreen: Boolean,
     keepAwake: Boolean,
     rotationLocked: Boolean,
+    shieldsActive: Boolean = true,
+    shieldsBlockedCount: Int = 0,
+    onOpenShields: () -> Unit = {},
     onNewTab: () -> Unit,
     onNewSecretTab: () -> Unit,
     onDownloads: () -> Unit,
@@ -206,6 +210,18 @@ internal fun BrowserOverflowMenu(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
+                OverflowMenuRow(
+                    icon = Icons.Rounded.Shield,
+                    label = "Shields / Ad Blocker",
+                    iconTint = if (shieldsActive) GalaBrowserCyan else GalaBrowserTextMuted,
+                    highlighted = shieldsActive,
+                    trailingBadge = if (shieldsActive) {
+                        if (shieldsBlockedCount > 0) "On · $shieldsBlockedCount" else "On"
+                    } else {
+                        "Off"
+                    },
+                    onClick = { onDismiss(); onOpenShields() }
+                )
                 OverflowMenuRow(
                     icon = Icons.Rounded.VisibilityOff,
                     label = "New secret tab",
@@ -759,6 +775,7 @@ internal fun BrowserSettingsSheet(
     onSelectSearchEngine: (String) -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
     onToggleDesktopSite: (Boolean) -> Unit,
+    onToggleShields: (Boolean) -> Unit = {},
     onSelectDownloadThreads: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -880,6 +897,31 @@ internal fun BrowserSettingsSheet(
                         uncheckedThumbColor = Color(0xFF9EAAB2),
                         uncheckedTrackColor = Color(0xFF1D2C35)
                     )
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Shields ad & tracker blocker",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = prefs.browserShieldsEnabled,
+                    onCheckedChange = onToggleShields,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.Black,
+                        checkedTrackColor = GalaBrowserCyan,
+                        uncheckedThumbColor = Color(0xFF9EAAB2),
+                        uncheckedTrackColor = Color(0xFF1D2C35)
+                    ),
+                    modifier = Modifier.testTag("settings_shields_switch")
                 )
             }
 
@@ -1307,6 +1349,251 @@ internal fun ScreenDimmerControlCard(
                     activeTrackColor = GalaBrowserCyan,
                     inactiveTrackColor = GalaBrowserBorder
                 )
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BrowserShieldsSheet(
+    siteHost: String,
+    globalEnabled: Boolean,
+    siteEnabled: Boolean,
+    pageBlockedCount: Int,
+    totalBlockedCount: Int,
+    onToggleSite: (Boolean) -> Unit,
+    onToggleGlobal: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val active = globalEnabled && siteEnabled
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = com.example.ui.theme.LocalGlassTokens.current.modalFill,
+        contentColor = Color.White,
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 12.dp, bottom = 8.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0xFF7B8E98))
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(if (active) GalaBrowserCyan.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.08f))
+                        .border(
+                            width = 1.dp,
+                            color = if (active) GalaBrowserCyan.copy(alpha = 0.6f) else GalaBrowserBorder,
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = if (active) GalaBrowserCyan else GalaBrowserTextMuted,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (active) "Shields are UP" else "Shields are DOWN",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = if (active) Color.White else GalaBrowserTextMuted
+                    )
+                    Text(
+                        text = if (siteHost.isNotBlank()) siteHost else "All websites",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (active) GalaBrowserCyan else GalaBrowserTextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Live counters row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ShieldsStatTile(
+                    label = "Blocked on page",
+                    value = pageBlockedCount.toString(),
+                    accent = if (active) GalaBrowserCyan else GalaBrowserTextMuted,
+                    modifier = Modifier.weight(1f)
+                )
+                ShieldsStatTile(
+                    label = "Session total",
+                    value = totalBlockedCount.toString(),
+                    accent = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Per-site toggle (shown when on a real website)
+            if (siteHost.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = GalaBrowserSurface,
+                    border = BorderStroke(0.8.dp, if (active) GalaBrowserCyan.copy(alpha = 0.4f) else GalaBrowserBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Protect this site",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White
+                            )
+                            Text(
+                                text = if (globalEnabled) {
+                                    "Toggle ads, trackers & 3rd-party cookies for $siteHost"
+                                } else {
+                                    "Turn on global Shields below to enable protection"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GalaBrowserTextMuted
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = siteEnabled,
+                            enabled = globalEnabled,
+                            onCheckedChange = onToggleSite,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = GalaBrowserCyan,
+                                uncheckedThumbColor = Color(0xFF9EAAB2),
+                                uncheckedTrackColor = Color(0xFF1D2C35)
+                            ),
+                            modifier = Modifier.testTag("shields_site_switch")
+                        )
+                    }
+                }
+            }
+
+            // Global toggle
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = GalaBrowserSurface,
+                border = BorderStroke(0.8.dp, GalaBrowserBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Global Shields",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Ads, trackers, pop-ups, cosmetic filtering & 3rd-party cookies",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GalaBrowserTextMuted
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = globalEnabled,
+                        onCheckedChange = onToggleGlobal,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = GalaBrowserCyan,
+                            uncheckedThumbColor = Color(0xFF9EAAB2),
+                            uncheckedTrackColor = Color(0xFF1D2C35)
+                        ),
+                        modifier = Modifier.testTag("shields_global_switch")
+                    )
+                }
+            }
+
+            // Active protection summary
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF0A141B),
+                border = BorderStroke(0.6.dp, GalaBrowserBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val statusSuffix = if (active) "Active" else "Paused"
+                    Text(
+                        text = "Protections · $statusSuffix",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (active) GalaBrowserCyan else GalaBrowserTextMuted
+                    )
+                    Text(
+                        text = "• O(1) ad & tracker domain blocking\n• Cosmetic CSS banner & overlay hiding\n• Automatic pop-up & redirect guard\n• Third-party cookies blocked (first-party kept)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFB5C4CE),
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShieldsStatTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = GalaBrowserSurface,
+        border = BorderStroke(0.8.dp, GalaBrowserBorder),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                color = accent,
+                modifier = Modifier.testTag("shields_stat_${label.lowercase().replace(' ', '_')}")
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = GalaBrowserTextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

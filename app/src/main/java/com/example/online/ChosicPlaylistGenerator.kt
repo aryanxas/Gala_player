@@ -34,6 +34,7 @@ import kotlin.coroutines.resume
 class ChosicJsBridge(
     private val onProgress: (String) -> Unit,
     private val onReadyToExtract: () -> Unit,
+    private val onFallbackUrl: (String) -> Unit,
     private val onError: (String, String) -> Unit
 ) {
     @JavascriptInterface
@@ -41,6 +42,9 @@ class ChosicJsBridge(
 
     @JavascriptInterface
     fun onPlaylistRendered() = onReadyToExtract()
+
+    @JavascriptInterface
+    fun onDirectFallback(url: String) = onFallbackUrl(url)
 
     @JavascriptInterface
     fun onFailed(reason: String, debugInfo: String) = onError(reason, debugInfo)
@@ -66,7 +70,7 @@ fun configureChosicWebView(webView: WebView, bridge: ChosicJsBridge) {
 fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
     val cleanTitle = songTitle.trim()
     val cleanArtist = artistName
-        .replace(Regex("\\s*-\\s*YT Music", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("\\s*[•-]\\s*YT Music", RegexOption.IGNORE_CASE), "")
         .replace(Regex("\\s*-\\s*Topic", RegexOption.IGNORE_CASE), "")
         .trim()
     val fullSeed = listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" ")
@@ -80,6 +84,9 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
   var FULL_QUERY = $qFull;
   var SONG_TITLE = $qTitle;
   var ARTIST_NAME = $qArtist;
+  window.__chosicNetLog = [];
+  window.__chosicCapturedTrackId = null;
+
   function log(msg) {
     try { if (window.ChosicBridge) window.ChosicBridge.logStep(String(msg)); } catch (e) {}
   }
@@ -91,11 +98,94 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
     window.__chosicAutoRunning = false;
     try { if (window.ChosicBridge) window.ChosicBridge.onPlaylistRendered(); } catch (e) {}
   }
+  function fallbackDirect(trackId) {
+    window.__chosicAutoRunning = false;
+    var url = 'https://www.chosic.com/similar-songs/track/' + trackId + '/';
+    try { if (window.ChosicBridge) window.ChosicBridge.onDirectFallback(url); } catch (e) {}
+  }
   function sleep(ms) {
     return new Promise(function(resolve) { setTimeout(resolve, ms); });
   }
   function norm(str) {
     return (str || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  function tryExtractSpotifyId(text) {
+    if (!text || typeof text !== 'string') return null;
+    var patterns = [
+      /"id"\s*:\s*"([A-Za-z0-9]{22})"/,
+      /spotify:track:([A-Za-z0-9]{22})/,
+      /open\.spotify\.com\/track\/([A-Za-z0-9]{22})/,
+      /\/similar-songs\/track\/([A-Za-z0-9]{22})/
+    ];
+    for (var i = 0; i < patterns.length; i++) {
+      var m = text.match(patterns[i]);
+      if (m && m[1]) return m[1];
+    }
+    return null;
+  }
+  function recordNet(entry, body) {
+    window.__chosicNetLog.push(entry);
+    if (window.__chosicNetLog.length > 10) window.__chosicNetLog.shift();
+    if (!window.__chosicCapturedTrackId && body) {
+      var id = tryExtractSpotifyId(body);
+      if (id) {
+        window.__chosicCapturedTrackId = id;
+        log('Captured Spotify Track ID: ' + id);
+      }
+    }
+  }
+  function installNetworkHooks() {
+    if (window.__chosicNetHooked) return;
+    window.__chosicNetHooked = true;
+    try {
+      var origFetch = window.fetch;
+      if (origFetch) {
+        window.fetch = function() {
+          var args = arguments;
+          var url = '';
+          try { url = (typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url)) || ''; } catch (e) {}
+          return origFetch.apply(this, args).then(function(res) {
+            try {
+              var shortUrl = url.replace(location.origin, '').slice(0, 60);
+              res.clone().text().then(function(txt) {
+                recordNet('FETCH ' + res.status + ' ' + shortUrl + ' (' + txt.length + 'b)', txt);
+              }).catch(function() {
+                recordNet('FETCH ' + res.status + ' ' + shortUrl, '');
+              });
+            } catch (e) {}
+            return res;
+          }).catch(function(err) {
+            recordNet('FETCH_ERR ' + url.slice(0, 50) + ' ' + (err && err.message), '');
+            throw err;
+          });
+        };
+      }
+    } catch (e) {}
+    try {
+      var origOpen = XMLHttpRequest.prototype.open;
+      var origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function(method, url) {
+        this.__chosicUrl = String(url || '');
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function() {
+        var self = this;
+        self.addEventListener('loadend', function() {
+          try {
+            var u = (self.__chosicUrl || '').replace(location.origin, '').slice(0, 60);
+            var body = '';
+            try { body = String(self.responseText || ''); } catch (e) {}
+            recordNet('XHR ' + self.status + ' ' + u + ' (' + body.length + 'b)', body);
+          } catch (e) {}
+        });
+        return origSend.apply(this, arguments);
+      };
+    } catch (e) {}
+  }
+  function isVisible(el) {
+    var st = window.getComputedStyle(el);
+    if (!st) return true;
+    return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity || '1') > 0;
   }
   function realClick(el) {
     var r = el.getBoundingClientRect();
@@ -112,11 +202,33 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
     try { el.dispatchEvent(new MouseEvent('mouseup', opts)); } catch (e) {}
     try { el.click(); } catch (e) {}
   }
+  function makeKeyEvent(type, ch) {
+    var code = ch ? ch.charCodeAt(0) : 65;
+    var ev;
+    try {
+      ev = new KeyboardEvent(type, {
+        key: ch || 'a',
+        code: 'KeyA',
+        keyCode: code,
+        which: code,
+        bubbles: true,
+        cancelable: true
+      });
+    } catch (e) {
+      ev = document.createEvent('Event');
+      ev.initEvent(type, true, true);
+    }
+    try {
+      Object.defineProperty(ev, 'keyCode', { get: function() { return code; } });
+      Object.defineProperty(ev, 'which', { get: function() { return code; } });
+    } catch (e) {}
+    return ev;
+  }
   function findSearchInput() {
     var selectors = [
+      '#search-word',
       'input[placeholder*="song" i]',
       'input[placeholder*="artist" i]',
-      '#search-word',
       'input[type="search"]',
       'input[type="text"]'
     ];
@@ -124,7 +236,7 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
       var list = document.querySelectorAll(selectors[i]);
       for (var j = 0; j < list.length; j++) {
         var r = list[j].getBoundingClientRect();
-        if (r.width > 120 && r.height > 20) return list[j];
+        if (r.width > 120 && r.height > 20 && isVisible(list[j])) return list[j];
       }
     }
     return null;
@@ -133,15 +245,19 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
     input.scrollIntoView({ block: 'center' });
     input.focus();
     input.click();
-    var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
-    if (desc && desc.set) {
-      desc.set.call(input, text);
-    } else {
-      input.value = text;
+    var usedExec = false;
+    try {
+      input.setSelectionRange(0, (input.value || '').length);
+      usedExec = document.execCommand('insertText', false, text);
+    } catch (e) {}
+    if (!usedExec || input.value !== text) {
+      var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+      if (desc && desc.set) desc.set.call(input, text);
+      else input.value = text;
     }
     var lastChar = text.length > 0 ? text.charAt(text.length - 1) : 'a';
     input.dispatchEvent(new Event('focus', { bubbles: true }));
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: lastChar, bubbles: true }));
+    input.dispatchEvent(makeKeyEvent('keydown', lastChar));
     try {
       input.dispatchEvent(new InputEvent('input', {
         bubbles: true,
@@ -152,7 +268,8 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
     } catch (e) {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     }
-    input.dispatchEvent(new KeyboardEvent('keyup', { key: lastChar, bubbles: true }));
+    input.dispatchEvent(makeKeyEvent('keypress', lastChar));
+    input.dispatchEvent(makeKeyEvent('keyup', lastChar));
     input.dispatchEvent(new Event('change', { bubbles: true }));
     if (window.jQuery) {
       try {
@@ -170,20 +287,21 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
       var el = all[i];
       if (el === input || el.contains(input)) continue;
       var tag = el.tagName.toLowerCase();
-      if (tag === 'select' || tag === 'option' || tag === 'script' || tag === 'style') continue;
+      if (tag === 'select' || tag === 'option' || tag === 'script' || tag === 'style' || tag === 'form') continue;
+      if (!isVisible(el)) continue;
       var r = el.getBoundingClientRect();
-      // Must sit directly below the search input and be sized like a single suggestion row
-      if (r.width < inRect.width * 0.55) continue;
-      if (r.height < 28 || r.height > 115) continue;
-      if (r.top < inRect.bottom - 8 || r.top > inRect.bottom + 420) continue;
-      if (Math.abs(r.left - inRect.left) > 80) continue;
+      // Removed broken inRect.left filter: Chosic's mobile dropdown starts under the "Song" selector (~95px left of input)
+      if (r.width < inRect.width * 0.55 || r.width > window.innerWidth + 10) continue;
+      if (r.height < 28 || r.height > 120) continue;
+      if (r.top < inRect.bottom - 12 || r.top > inRect.bottom + 460) continue;
       var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (txt.length < 3 || txt.length > 140) continue;
+      if (txt.length < 3 || txt.length > 160) continue;
       var low = norm(txt);
-      if (low === 'generate' || low === 'song' || low === 'artist' || low === 'customize' || low.indexOf('similar songs finder') !== -1) continue;
+      if (low === 'generate' || low === 'song' || low === 'artist' || low === 'customize' || low.indexOf('similar songs finder') !== -1 || low.indexOf('no results') !== -1) continue;
       var score = 0;
       if (el.querySelector('img')) score += 4;
       if (txt.indexOf(' - ') !== -1) score += 3;
+      if (el.hasAttribute('data-id') || el.hasAttribute('data-track') || (el.getAttribute('href') || '').indexOf('track') !== -1) score += 4;
       for (var t = 0; t < titleTokens.length; t++) {
         if (low.indexOf(titleTokens[t]) !== -1) score += 3;
       }
@@ -191,7 +309,6 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
         if (low.indexOf(artistTokens[a]) !== -1) score += 2;
       }
       if (score >= 4) {
-        // Depth bonus prefers the individual row over an outer wrapper
         var depth = 0;
         var p = el;
         while (p && depth < 30) { depth++; p = p.parentElement; }
@@ -206,10 +323,26 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
     });
     return candidates[0];
   }
+  function snapshotBelowInput(input) {
+    var inRect = input.getBoundingClientRect();
+    var all = document.querySelectorAll('li, a, div, ul, button');
+    var seen = [];
+    for (var i = 0; i < all.length && seen.length < 6; i++) {
+      var el = all[i];
+      if (!isVisible(el) || el === input || el.contains(input)) continue;
+      var r = el.getBoundingClientRect();
+      if (r.top >= inRect.bottom - 5 && r.top <= inRect.bottom + 200 && r.height >= 22 && r.height <= 120 && r.width > 120) {
+        var txt = (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 45);
+        if (txt) seen.push(el.tagName + '#' + (el.id || '') + '.' + String(el.className || '').slice(0, 18) + ':"' + txt + '"');
+      }
+    }
+    return seen.join(' | ');
+  }
   function findGenerateButton() {
     var btns = document.querySelectorAll('button, input[type="submit"], a, div[role="button"]');
     for (var i = 0; i < btns.length; i++) {
       var el = btns[i];
+      if (!isVisible(el)) continue;
       var txt = (el.innerText || el.value || '').trim().toLowerCase();
       var r = el.getBoundingClientRect();
       if ((txt === 'generate' || txt === 'generate playlist') && r.width > 60 && r.height > 25) {
@@ -221,10 +354,25 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
   function isPlaylistReady() {
     var bodyText = (document.body.innerText || '').toLowerCase();
     var hasSummary = /\d+\s+songs/.test(bodyText);
-    var hasSpotifyLinks = document.querySelectorAll('a[href*="open.spotify.com/track"], a[href*="youtube.com/watch"], a[href*="youtu.be"]').length >= 3;
-    return hasSummary || hasSpotifyLinks;
+    var hasLinks = document.querySelectorAll('a[href*="open.spotify.com/track"], a[href*="youtube.com/watch"], a[href*="youtu.be"]').length >= 3;
+    return hasSummary || hasLinks;
   }
   async function run() {
+    installNetworkHooks();
+    if (location.href.indexOf('/similar-songs/track/') !== -1) {
+      log('On direct similar-songs page; waiting for tracks...');
+      for (var d = 0; d < 24; d++) {
+        await sleep(500);
+        if (isPlaylistReady()) {
+          await sleep(400);
+          log('Extracting direct playlist...');
+          success();
+          return;
+        }
+      }
+      fail('Timed out loading direct similar-songs page', 'URL=' + location.href);
+      return;
+    }
     log('Waiting for Chosic search input...');
     var input = null;
     for (var i = 0; i < 30; i++) {
@@ -245,8 +393,7 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
       var q = queriesToTry[qIdx];
       log('Searching "' + q + '"...');
       triggerSearch(input, q);
-      // Poll up to 7.5 seconds for autocomplete suggestions
-      for (var poll = 0; poll < 25; poll++) {
+      for (var poll = 0; poll < 26; poll++) {
         await sleep(300);
         picked = findBestSuggestion(input);
         if (picked) break;
@@ -254,24 +401,35 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
       if (picked) break;
     }
     if (!picked) {
+      if (window.__chosicCapturedTrackId) {
+        log('No dropdown click match; using direct track ID fallback...');
+        fallbackDirect(window.__chosicCapturedTrackId);
+        return;
+      }
       var rect = input.getBoundingClientRect();
       fail(
         'No matching song suggestion found on Chosic for "' + SONG_TITLE + '".',
-        'inputRect=' + Math.round(rect.width) + 'x' + Math.round(rect.height) + ' val=' + input.value
+        'inputRect=' + Math.round(rect.width) + 'x' + Math.round(rect.height) +
+          ' val=' + input.value +
+          ' net=[' + window.__chosicNetLog.join('; ') + ']' +
+          ' below=[' + snapshotBelowInput(input) + ']'
       );
       return;
     }
     log('Selecting suggestion: ' + picked.text);
     realClick(picked.el);
-    await sleep(600);
+    await sleep(700);
     var genBtn = findGenerateButton();
     if (!genBtn) {
+      if (window.__chosicCapturedTrackId) {
+        fallbackDirect(window.__chosicCapturedTrackId);
+        return;
+      }
       fail('Generate button not found after selecting suggestion', 'picked=' + picked.text);
       return;
     }
     log('Generating Chosic playlist...');
     realClick(genBtn);
-    // Wait up to 15 seconds for playlist results to render
     for (var w = 0; w < 30; w++) {
       await sleep(500);
       if (isPlaylistReady()) {
@@ -281,7 +439,11 @@ fun buildChosicAutomationJs(songTitle: String, artistName: String): String {
         return;
       }
     }
-    fail('Timed out waiting for Chosic playlist results', 'URL=' + location.href);
+    if (window.__chosicCapturedTrackId) {
+      fallbackDirect(window.__chosicCapturedTrackId);
+      return;
+    }
+    fail('Timed out waiting for Chosic playlist results', 'URL=' + location.href + ' net=[' + window.__chosicNetLog.join('; ') + ']');
   }
   run();
 })();
@@ -600,6 +762,36 @@ object ChosicPlaylistGenerator {
                                 )
                             )
                         }
+                }
+            },
+            onFallbackUrl = { rawUrl ->
+                handler.post {
+                    if (finished.get()) return@post
+                    val target = webView ?: return@post
+                    val uri = runCatching { android.net.Uri.parse(rawUrl) }.getOrNull()
+                    if (uri == null || !isAllowedNavigationHost(uri.host) || !rawUrl.contains("/similar-songs/track/")) {
+                        cleanupAndResume(
+                            ChosicFetchResult.Error(
+                                message = "Chosic returned an unexpected fallback URL.",
+                                debugInfo = "badFallback=$rawUrl"
+                            )
+                        )
+                        return@post
+                    }
+                    lastStep = "directFallback"
+                    Log.d(LOG_TAG, "Loading direct Chosic fallback URL: $rawUrl")
+                    onProgress("Loading similar tracks directly…")
+                    runCatching {
+                        target.evaluateJavascript("window.__chosicAutoRunning = false;", null)
+                        target.loadUrl(rawUrl)
+                    }.onFailure { err ->
+                        cleanupAndResume(
+                            ChosicFetchResult.Error(
+                                message = "Failed to load direct Chosic fallback page.",
+                                debugInfo = "fallbackErr=${err.message}"
+                            )
+                        )
+                    }
                 }
             },
             onError = { reason, debugInfo ->

@@ -83,7 +83,14 @@ class VideoPlayerStore(context: Context) {
             showFloatingPlayButton = prefs.getBoolean(KEY_SHOW_FLOATING_BTN, true),
             isGridLayout = prefs.getBoolean(KEY_GRID_LAYOUT, false),
             sortField = sortField,
-            sortAscending = prefs.getBoolean(KEY_SORT_ASC, true)
+            sortAscending = prefs.getBoolean(KEY_SORT_ASC, true),
+            subtitleStyle = VideoSubtitleStyle(
+                size = SubtitleSize.fromName(prefs.getString(KEY_SUB_SIZE, null)),
+                color = SubtitleColorPreset.fromName(prefs.getString(KEY_SUB_COLOR, null)),
+                background = SubtitleBgMode.fromName(prefs.getString(KEY_SUB_BG, null)),
+                position = SubtitlePosition.fromName(prefs.getString(KEY_SUB_POS, null))
+            ),
+            vaultAutoLockMode = VaultAutoLockMode.fromName(prefs.getString(KEY_VAULT_AUTOLOCK, null))
         )
     }
 
@@ -115,6 +122,11 @@ class VideoPlayerStore(context: Context) {
             .putBoolean(KEY_GRID_LAYOUT, s.isGridLayout)
             .putString(KEY_SORT_FIELD, s.sortField.name)
             .putBoolean(KEY_SORT_ASC, s.sortAscending)
+            .putString(KEY_SUB_SIZE, s.subtitleStyle.size.name)
+            .putString(KEY_SUB_COLOR, s.subtitleStyle.color.name)
+            .putString(KEY_SUB_BG, s.subtitleStyle.background.name)
+            .putString(KEY_SUB_POS, s.subtitleStyle.position.name)
+            .putString(KEY_VAULT_AUTOLOCK, s.vaultAutoLockMode.name)
             .apply()
     }
 
@@ -270,6 +282,68 @@ class VideoPlayerStore(context: Context) {
             .putString(KEY_ALIASES_JSON, aliasObj.toString())
             .remove(posKey(videoKey))
             .remove(legacyPosKey(videoKey))
+            .remove(trackMemKey(videoKey))
+            .apply()
+    }
+
+    private fun trackMemKey(videoKey: String): String =
+        "$KEY_TRACK_MEM_PREFIX${posKey(videoKey).removePrefix(KEY_POS_V2_PREFIX)}"
+
+    private fun isVaultKey(videoKey: String): Boolean =
+        videoKey.startsWith("${VaultVideoEntry.VAULT_URI_SCHEME}:") || videoKey.isBlank()
+
+    fun getTrackMemory(videoKey: String): VideoTrackMemory? {
+        if (isVaultKey(videoKey)) return null
+        val raw = prefs.getString(trackMemKey(videoKey), null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            VideoTrackMemory(
+                audioTrackId = o.optString("audioId").takeIf { it.isNotBlank() },
+                audioLanguage = o.optString("audioLang").takeIf { it.isNotBlank() },
+                subtitleTrackId = o.optString("subId").takeIf { it.isNotBlank() },
+                subtitleLanguage = o.optString("subLang").takeIf { it.isNotBlank() },
+                subtitlesEnabled = if (o.has("subEnabled")) o.optBoolean("subEnabled") else null,
+                externalSubtitleUri = o.optString("extUri").takeIf { it.isNotBlank() },
+                externalSubtitleName = o.optString("extName").takeIf { it.isNotBlank() },
+                subtitleOffsetMs = o.optLong("subOffsetMs", 0L).coerceIn(-10_000L, 10_000L)
+            )
+        }.getOrNull()
+    }
+
+    fun saveTrackMemory(videoKey: String, memory: VideoTrackMemory) {
+        if (isVaultKey(videoKey)) return
+        val o = JSONObject().apply {
+            memory.audioTrackId?.let { put("audioId", it) }
+            memory.audioLanguage?.let { put("audioLang", it) }
+            memory.subtitleTrackId?.let { put("subId", it) }
+            memory.subtitleLanguage?.let { put("subLang", it) }
+            memory.subtitlesEnabled?.let { put("subEnabled", it) }
+            memory.externalSubtitleUri?.let { put("extUri", it) }
+            memory.externalSubtitleName?.let { put("extName", it) }
+            put("subOffsetMs", memory.subtitleOffsetMs.coerceIn(-10_000L, 10_000L))
+        }
+        prefs.edit().putString(trackMemKey(videoKey), o.toString()).apply()
+    }
+
+    fun getVaultFailedAttempts(): Int = prefs.getInt(KEY_VAULT_FAILED_ATTEMPTS, 0).coerceAtLeast(0)
+
+    fun getVaultLockoutUntilMs(): Long = prefs.getLong(KEY_VAULT_LOCKOUT_UNTIL, 0L).coerceAtLeast(0L)
+
+    fun recordVaultFailedAttempt(nowEpochMs: Long = System.currentTimeMillis()): Long {
+        val nextCount = getVaultFailedAttempts() + 1
+        val durationMs = VaultCooldownPolicy.cooldownDurationMs(nextCount)
+        val lockoutUntil = if (durationMs > 0L) nowEpochMs + durationMs else 0L
+        prefs.edit()
+            .putInt(KEY_VAULT_FAILED_ATTEMPTS, nextCount)
+            .putLong(KEY_VAULT_LOCKOUT_UNTIL, lockoutUntil)
+            .apply()
+        return lockoutUntil
+    }
+
+    fun clearVaultFailures() {
+        prefs.edit()
+            .remove(KEY_VAULT_FAILED_ATTEMPTS)
+            .remove(KEY_VAULT_LOCKOUT_UNTIL)
             .apply()
     }
 
@@ -310,6 +384,14 @@ class VideoPlayerStore(context: Context) {
         private const val KEY_RECENT_JSON = "recent_json"
         private const val KEY_POS_PREFIX = "pos_"
         private const val KEY_POS_V2_PREFIX = "pos2_"
+        private const val KEY_TRACK_MEM_PREFIX = "tmem_"
+        private const val KEY_SUB_SIZE = "sub_style_size"
+        private const val KEY_SUB_COLOR = "sub_style_color"
+        private const val KEY_SUB_BG = "sub_style_bg"
+        private const val KEY_SUB_POS = "sub_style_pos"
+        private const val KEY_VAULT_AUTOLOCK = "vault_autolock_mode"
+        private const val KEY_VAULT_FAILED_ATTEMPTS = "vault_failed_attempts"
+        private const val KEY_VAULT_LOCKOUT_UNTIL = "vault_lockout_until"
     }
 }
 

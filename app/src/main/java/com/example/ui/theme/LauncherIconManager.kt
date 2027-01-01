@@ -18,23 +18,11 @@ enum class LauncherIconStyle(
         aliasClassName = "com.example.MainActivityGlass",
         previewRes = R.drawable.ic_gala_browser_g
     ),
-    ROYAL_GOLD(
-        id = "ROYAL_GOLD",
-        label = "Royal Gold",
-        aliasClassName = "com.example.MainActivityGold",
-        previewRes = R.drawable.gala_logo_gold
-    ),
-    CHROME_NEON(
-        id = "CHROME_NEON",
-        label = "Chrome Neon",
-        aliasClassName = "com.example.MainActivityChromeNeon",
-        previewRes = R.drawable.gala_logo_chrome_neon
-    ),
-    LIQUID_CHROME(
-        id = "LIQUID_CHROME",
-        label = "Liquid Chrome",
-        aliasClassName = "com.example.MainActivityLiquidChrome",
-        previewRes = R.drawable.gala_logo_liquid_chrome
+    SILVER_G(
+        id = "SILVER_G",
+        label = "Silver G",
+        aliasClassName = "com.example.MainActivitySilver",
+        previewRes = R.drawable.gala_logo_silver_g
     );
 
     companion object {

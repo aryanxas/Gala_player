@@ -16,17 +16,25 @@ class ChosicPlaylistGeneratorTest {
     fun buildChosicAutomationJsUsesSafeQuotingBridgeAndGeometricDropdown() {
         val js = buildChosicAutomationJs(
             songTitle = "Don't Start Now",
-            artistName = "Dua Lipa - YT Music"
+            artistName = "Dua Lipa • YT Music"
         )
 
-        // Safe JSONObject.quote escaping for apostrophes and cleaned "- YT Music" suffix
+        // Safe JSONObject.quote escaping for apostrophes and cleaned "• YT Music" suffix
         assertTrue(js.contains("var SONG_TITLE = \"Don't Start Now\";"))
         assertTrue(js.contains("var ARTIST_NAME = \"Dua Lipa\";"))
         assertTrue(js.contains("window.ChosicBridge"))
+        assertTrue(js.contains("onDirectFallback"))
+        assertTrue(js.contains("installNetworkHooks"))
+        assertTrue(js.contains("execCommand('insertText'"))
+        assertTrue(js.contains("makeKeyEvent"))
+        assertTrue(js.contains("snapshotBelowInput"))
         assertTrue(js.contains("realClick"))
         assertTrue(js.contains("findBestSuggestion"))
         assertTrue(js.contains("window.jQuery"))
-        // Unescaped selectors for Spotify / YouTube links
+        // Broken horizontal-offset filter removed
+        assertFalse(js.contains("Math.abs(r.left - inRect.left)"))
+        // Unescaped URLs and selectors for Chosic / Spotify / YouTube links
+        assertTrue(js.contains("https://www.chosic.com/similar-songs/track/"))
         assertTrue(js.contains("a[href*=\"open.spotify.com/track\"]"))
         assertTrue(js.contains("a[href*=\"youtube.com/watch\"]"))
         assertFalse(js.contains("[open.spotify.com/track](https://open.spotify.com/track)"))

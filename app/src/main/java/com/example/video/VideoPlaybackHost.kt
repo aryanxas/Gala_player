@@ -6,15 +6,22 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.media.AudioManager
+import android.media.audiofx.LoudnessEnhancer
+import android.net.Uri
 import android.os.BatteryManager
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.TextureView
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,14 +29,17 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -56,6 +66,7 @@ import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,19 +92,29 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -106,6 +127,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
@@ -118,11 +141,15 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
 import com.example.diagnostics.AppDiagnostics
 import com.example.ui.components.GalaMotion
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun buildAllFormatExoPlayer(
@@ -309,6 +336,35 @@ fun VideoPlayerViewerOverlay(
     var handoffToBg by remember { mutableStateOf(false) }
     var subtitleLines by remember { mutableStateOf<List<String>>(emptyList()) }
 
+    // Pro controls: hold-to-2x speed, seek preview thumbnails, 200% audio boost, external subs & track memory
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    var isHoldSpeedActive by remember { mutableStateOf(false) }
+    var previousSpeedBeforeHold by remember { mutableFloatStateOf(playbackSpeed) }
+    var showAudioSubSheet by remember { mutableStateOf(false) }
+    var audioBoostPct by remember { mutableIntStateOf(100) }
+    var boostSupported by remember { mutableStateOf(true) }
+    var enhancerRef by remember { mutableStateOf<LoudnessEnhancer?>(null) }
+    var seekPreviewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    val seekExtractor = remember(context) { SeekPreviewFrameExtractor(context) }
+    DisposableEffect(seekExtractor) {
+        onDispose { seekExtractor.clear() }
+    }
+
+    var audioTrackOptions by remember(currentVideo.stableKey) { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
+    var subtitleTrackOptions by remember(currentVideo.stableKey) { mutableStateOf<List<PlayerTrackOption>>(emptyList()) }
+    var subtitlesEnabled by remember(currentVideo.stableKey) { mutableStateOf(settings.showSubtitles) }
+    var externalSubtitleUri by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
+    var externalSubtitleName by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
+    var externalSubtitleCues by remember(currentVideo.stableKey) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var subtitleOffsetMs by remember(currentVideo.stableKey) { mutableLongStateOf(0L) }
+    var rememberedAudioId by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
+    var rememberedAudioLang by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
+    var rememberedSubId by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
+    var rememberedSubLang by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
+    var appliedTrackMemKey by remember(currentVideo.stableKey) { mutableStateOf<String?>(null) }
+
     // Buffered brightness change persisted once on drag end/cancel/dispose instead of 60-120Hz disk writes
     val pendingSavedBrightnessRef = remember { AtomicReference<Float?>(null) }
 
@@ -339,6 +395,17 @@ fun VideoPlayerViewerOverlay(
     val latestPlaybackError by rememberUpdatedState(playbackError)
     val latestVideoSize by rememberUpdatedState(videoSize)
     val latestAspectMode by rememberUpdatedState(aspectMode)
+    val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    val latestIsHoldSpeedActive by rememberUpdatedState(isHoldSpeedActive)
+    val latestSubtitlesEnabled by rememberUpdatedState(subtitlesEnabled)
+    val latestExternalSubUri by rememberUpdatedState(externalSubtitleUri)
+    val latestExternalSubName by rememberUpdatedState(externalSubtitleName)
+    val latestSubtitleOffsetMs by rememberUpdatedState(subtitleOffsetMs)
+    val latestRememberedAudioId by rememberUpdatedState(rememberedAudioId)
+    val latestRememberedAudioLang by rememberUpdatedState(rememberedAudioLang)
+    val latestRememberedSubId by rememberUpdatedState(rememberedSubId)
+    val latestRememberedSubLang by rememberUpdatedState(rememberedSubLang)
+    val latestAppliedTrackMemKey by rememberUpdatedState(appliedTrackMemKey)
 
     // Block screenshots, screen recording, and Recents thumbnails while playing Private Vault videos
     DisposableEffect(isPrivateVaultStream, activity) {
@@ -374,6 +441,135 @@ fun VideoPlayerViewerOverlay(
         )
     }
 
+    var audioSessionId by remember(exoPlayer) { mutableIntStateOf(exoPlayer.audioSessionId) }
+
+    // Attach Android LoudnessEnhancer to ExoPlayer's audio session for 100%-200% dialogue boost
+    DisposableEffect(exoPlayer, audioSessionId) {
+        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) {
+            enhancerRef = null
+            onDispose { }
+        } else {
+            val created = runCatching { LoudnessEnhancer(audioSessionId) }.getOrNull()
+            if (created == null) {
+                boostSupported = false
+                enhancerRef = null
+            } else {
+                boostSupported = true
+                enhancerRef = created
+                runCatching {
+                    val gainMb = (audioBoostPct - 100).coerceIn(0, 100) * 12
+                    created.setTargetGain(gainMb)
+                    created.enabled = audioBoostPct > 100
+                }
+            }
+            onDispose {
+                if (created != null) {
+                    runCatching { created.release() }
+                    if (enhancerRef === created) enhancerRef = null
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(enhancerRef, audioBoostPct) {
+        val enhancer = enhancerRef ?: return@LaunchedEffect
+        runCatching {
+            val gainMb = (audioBoostPct - 100).coerceIn(0, 100) * 12
+            enhancer.setTargetGain(gainMb)
+            enhancer.enabled = audioBoostPct > 100
+        }
+    }
+
+    fun persistCurrentTrackMemory(
+        audioId: String? = latestRememberedAudioId,
+        audioLang: String? = latestRememberedAudioLang,
+        subId: String? = latestRememberedSubId,
+        subLang: String? = latestRememberedSubLang,
+        subEnabled: Boolean = latestSubtitlesEnabled,
+        extUri: String? = latestExternalSubUri,
+        extName: String? = latestExternalSubName,
+        offsetMs: Long = latestSubtitleOffsetMs
+    ) {
+        if (latestIsVault) return
+        store.saveTrackMemory(
+            latestVideo.stableKey,
+            VideoTrackMemory(
+                audioTrackId = audioId,
+                audioLanguage = audioLang,
+                subtitleTrackId = subId,
+                subtitleLanguage = subLang,
+                subtitlesEnabled = subEnabled,
+                externalSubtitleUri = extUri,
+                externalSubtitleName = extName,
+                subtitleOffsetMs = offsetMs
+            )
+        )
+    }
+
+    fun loadExternalSubtitleFromUri(uriString: String, explicitName: String? = null, notifyUser: Boolean = false) {
+        coroutineScope.launch {
+            val targetKey = latestVideo.stableKey
+            val parsed = withContext(Dispatchers.IO) {
+                runCatching {
+                    val uri = Uri.parse(uriString)
+                    val resolvedName = explicitName ?: context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "External subtitles"
+                    val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: return@runCatching null
+                    val cues = ExternalSubtitleParser.parse(raw)
+                    resolvedName to cues
+                }.getOrNull()
+            }
+            if (latestVideo.stableKey != targetKey) return@launch
+            if (parsed == null || parsed.second.isEmpty()) {
+                if (notifyUser) {
+                    onShowMessage("Couldn't read subtitle cues from that file")
+                }
+                return@launch
+            }
+            externalSubtitleUri = uriString
+            externalSubtitleName = parsed.first
+            externalSubtitleCues = parsed.second
+            subtitlesEnabled = true
+            // Disable embedded text track so external cues never double up
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+            if (notifyUser) {
+                persistCurrentTrackMemory(
+                    subId = null,
+                    subLang = null,
+                    subEnabled = true,
+                    extUri = uriString,
+                    extName = parsed.first
+                )
+                onShowMessage("Loaded ${parsed.second.size} cues from ${parsed.first}")
+            }
+        }
+    }
+
+    val externalSubPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            loadExternalSubtitleFromUri(uri.toString(), notifyUser = true)
+        }
+    }
+
     // Stop audio immediately when the viewer begins fading out instead of lingering during exit animation
     LaunchedEffect(isClosing, exoPlayer) {
         if (isClosing) {
@@ -385,7 +581,8 @@ fun VideoPlayerViewerOverlay(
     LaunchedEffect(
         exoPlayer,
         settings.preferredAudioLanguage,
-        settings.showSubtitles,
+        subtitlesEnabled,
+        externalSubtitleCues.isNotEmpty(),
         settings.preferredSubtitleLanguage
     ) {
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
@@ -395,9 +592,10 @@ fun VideoPlayerViewerOverlay(
         } else {
             builder.setPreferredAudioLanguages()
         }
-        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !settings.showSubtitles)
+        val disableEmbeddedText = !subtitlesEnabled || externalSubtitleCues.isNotEmpty()
+        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, disableEmbeddedText)
         val subLang = languageLabelToBcp47(settings.preferredSubtitleLanguage)
-        if (subLang != null && settings.showSubtitles) {
+        if (subLang != null && !disableEmbeddedText) {
             builder.setPreferredTextLanguage(subLang)
         } else {
             builder.setPreferredTextLanguages()
@@ -483,8 +681,29 @@ fun VideoPlayerViewerOverlay(
         subtitleLines = emptyList()
         durationMs = currentVideo.durationMs
         playbackError = null
+        isHoldSpeedActive = false
         val pendingPair = pendingFallbackRebuildPosRef.getAndSet(null)
         val forcedPos = pendingPair?.takeIf { it.first == currentVideo.stableKey }?.second
+
+        // Restore per-video audio/subtitle track memory (never persisted or read for Private Vault items)
+        if (!isVaultItem && retryToken == 0) {
+            val mem = store.getTrackMemory(currentVideo.stableKey)
+            if (mem != null) {
+                rememberedAudioId = mem.audioTrackId
+                rememberedAudioLang = mem.audioLanguage
+                rememberedSubId = mem.subtitleTrackId
+                rememberedSubLang = mem.subtitleLanguage
+                mem.subtitlesEnabled?.let { subtitlesEnabled = it }
+                subtitleOffsetMs = mem.subtitleOffsetMs
+                if (!mem.externalSubtitleUri.isNullOrBlank()) {
+                    loadExternalSubtitleFromUri(
+                        uriString = mem.externalSubtitleUri,
+                        explicitName = mem.externalSubtitleName,
+                        notifyUser = false
+                    )
+                }
+            }
+        }
 
         val savedPos = if (isVaultItem) 0L else store.getPosition(currentVideo.stableKey)
         val shouldAsk = forcedPos == null && retryToken == 0 && !isVaultItem &&
@@ -553,9 +772,63 @@ fun VideoPlayerViewerOverlay(
                 }
             }
 
+            override fun onRenderedFirstFrame() {
+                isBuffering = false
+            }
+
             override fun onVideoSizeChanged(size: VideoSize) {
                 videoSize = size
                 textureViewRef?.let { tv -> applyVideoAspectTransform(tv, size, latestAspectMode) }
+            }
+
+            override fun onAudioSessionIdChanged(sessionId: Int) {
+                audioSessionId = sessionId
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val parsedAudio = extractTrackOptions(tracks, C.TRACK_TYPE_AUDIO)
+                val parsedSubs = extractTrackOptions(tracks, C.TRACK_TYPE_TEXT)
+                audioTrackOptions = parsedAudio
+                subtitleTrackOptions = parsedSubs
+
+                val activeKey = latestVideo.stableKey
+                if (!latestIsVault && latestAppliedTrackMemKey != activeKey && (parsedAudio.isNotEmpty() || parsedSubs.isNotEmpty())) {
+                    appliedTrackMemKey = activeKey
+                    val paramsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
+                    var changed = false
+                    val memAudioId = latestRememberedAudioId
+                    val memAudioLang = latestRememberedAudioLang
+                    if (memAudioId != null || memAudioLang != null) {
+                        val match = parsedAudio.firstOrNull { memAudioId != null && it.id == memAudioId }
+                            ?: parsedAudio.firstOrNull { memAudioLang != null && it.language.equals(memAudioLang, ignoreCase = true) }
+                        if (match != null) {
+                            val group = tracks.groups.getOrNull(match.groupIndex)?.mediaTrackGroup
+                            if (group != null) {
+                                paramsBuilder.setOverrideForType(TrackSelectionOverride(group, match.trackIndex))
+                                changed = true
+                            }
+                        }
+                    }
+                    if (latestSubtitlesEnabled && latestExternalSubUri.isNullOrBlank()) {
+                        val memSubId = latestRememberedSubId
+                        val memSubLang = latestRememberedSubLang
+                        if (memSubId != null || memSubLang != null) {
+                            val match = parsedSubs.firstOrNull { memSubId != null && it.id == memSubId }
+                                ?: parsedSubs.firstOrNull { memSubLang != null && it.language.equals(memSubLang, ignoreCase = true) }
+                            if (match != null) {
+                                val group = tracks.groups.getOrNull(match.groupIndex)?.mediaTrackGroup
+                                if (group != null) {
+                                    paramsBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    paramsBuilder.setOverrideForType(TrackSelectionOverride(group, match.trackIndex))
+                                    changed = true
+                                }
+                            }
+                        }
+                    }
+                    if (changed) {
+                        exoPlayer.trackSelectionParameters = paramsBuilder.build()
+                    }
+                }
             }
 
             override fun onCues(cueGroup: CueGroup) {
@@ -619,8 +892,9 @@ fun VideoPlayerViewerOverlay(
         textureViewRef?.let { tv -> applyVideoAspectTransform(tv, videoSize, aspectMode) }
     }
 
-    // Position ticker + clock/battery refresh (pauses polling when paused or controls are hidden)
-    LaunchedEffect(exoPlayer, currentVideo.stableKey, isPlaying, controlsVisible, isDraggingSeek) {
+    // Position ticker + clock/battery refresh (stays active while external subtitles are playing so cues stay synced)
+    val externalSubsActive = subtitlesEnabled && externalSubtitleCues.isNotEmpty()
+    LaunchedEffect(exoPlayer, currentVideo.stableKey, isPlaying, controlsVisible, isDraggingSeek, externalSubsActive) {
         if (!isDraggingSeek) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             if (exoPlayer.duration > 0L) durationMs = exoPlayer.duration
@@ -629,27 +903,44 @@ fun VideoPlayerViewerOverlay(
             clockText = currentClock()
             batteryPct = readBatteryPercent(context)
         }
-        if (!isPlaying || (!controlsVisible && !isDraggingSeek)) {
+        if (!isPlaying || (!controlsVisible && !isDraggingSeek && !externalSubsActive)) {
             return@LaunchedEffect
         }
+        val intervalMs = if (externalSubsActive) 180L else 350L
         var tick = 0
         while (true) {
-            delay(350L)
+            delay(intervalMs)
             if (!isDraggingSeek) {
                 positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 if (exoPlayer.duration > 0L) durationMs = exoPlayer.duration
             }
             tick++
-            if (controlsVisible && tick % 30 == 0) {
+            if (controlsVisible && tick % (if (externalSubsActive) 55 else 30) == 0) {
                 clockText = currentClock()
                 batteryPct = readBatteryPercent(context)
             }
         }
     }
 
+    // Load seek preview frame bubble (in-memory only, skipped for Private Vault streams)
+    val dragPreviewPosMs = (dragSeekFraction * durationMs.coerceAtLeast(1L)).toLong()
+    val dragPreviewBucket = dragPreviewPosMs / 2_000L
+    LaunchedEffect(currentVideo.stableKey, isDraggingSeek, dragPreviewBucket, isPrivateVaultStream) {
+        if (!isDraggingSeek || isPrivateVaultStream) {
+            seekPreviewBitmap = null
+            return@LaunchedEffect
+        }
+        seekExtractor.getCachedFrame(currentVideo.stableKey, dragPreviewPosMs)?.let {
+            seekPreviewBitmap = it
+            return@LaunchedEffect
+        }
+        delay(55L)
+        seekPreviewBitmap = seekExtractor.loadFrame(currentVideo, dragPreviewPosMs)
+    }
+
     // Auto-hide controls & transient gesture badge
-    LaunchedEffect(controlsVisible, isPlaying, isDraggingSeek, showSpeedMenu, playbackError) {
-        if (controlsVisible && isPlaying && !isDraggingSeek && !showSpeedMenu && playbackError == null) {
+    LaunchedEffect(controlsVisible, isPlaying, isDraggingSeek, showSpeedMenu, showAudioSubSheet, playbackError) {
+        if (controlsVisible && isPlaying && !isDraggingSeek && !showSpeedMenu && !showAudioSubSheet && playbackError == null) {
             delay(3_800L)
             controlsVisible = false
         }
@@ -680,9 +971,42 @@ fun VideoPlayerViewerOverlay(
         // Video Surface (TextureView so Compose transforms/overlays layer cleanly)
         AndroidView(
             factory = { ctx ->
-                TextureView(ctx).apply {
-                    textureViewRef = this
-                    addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                TextureView(ctx).also { tv ->
+                    textureViewRef = tv
+                    tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(
+                            surface: android.graphics.SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            runCatching { exoPlayer.setVideoTextureView(tv) }
+                            applyVideoAspectTransform(tv, latestVideoSize, latestAspectMode)
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(
+                            surface: android.graphics.SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            applyVideoAspectTransform(tv, latestVideoSize, latestAspectMode)
+                        }
+
+                        override fun onSurfaceTextureDestroyed(
+                            surface: android.graphics.SurfaceTexture
+                        ): Boolean {
+                            runCatching { exoPlayer.clearVideoTextureView(tv) }
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(
+                            surface: android.graphics.SurfaceTexture
+                        ) {
+                            if (isBuffering) {
+                                isBuffering = false
+                            }
+                        }
+                    }
+                    tv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                         applyVideoAspectTransform(v as TextureView, latestVideoSize, latestAspectMode)
                     }
                 }
@@ -690,18 +1014,41 @@ fun VideoPlayerViewerOverlay(
             update = { tv ->
                 if (textureViewRef !== tv) {
                     textureViewRef = tv
+                    if (tv.isAvailable) {
+                        runCatching { exoPlayer.setVideoTextureView(tv) }
+                    }
                 }
                 applyVideoAspectTransform(tv, videoSize, aspectMode)
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // Touch Gesture Layer: single tap toggles controls, double-tap seeks left/right, vertical drag brightness/volume
+        // Touch Gesture Layer: single tap toggles controls, double-tap seeks left/right,
+        // press-and-hold engages 2x speed, vertical drag adjusts brightness/volume
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(exoPlayer, isLocked, settings.gestureControl, seekStepMs) {
                     detectTapGestures(
+                        onPress = {
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                if (latestIsHoldSpeedActive) {
+                                    isHoldSpeedActive = false
+                                    exoPlayer.playbackParameters = PlaybackParameters(latestPlaybackSpeed)
+                                }
+                            }
+                        },
+                        onLongPress = {
+                            if (isLocked || latestPlaybackError != null || latestPendingResumePosMs != null) return@detectTapGestures
+                            if (!latestIsHoldSpeedActive) {
+                                previousSpeedBeforeHold = latestPlaybackSpeed
+                                isHoldSpeedActive = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                exoPlayer.playbackParameters = PlaybackParameters(2.0f)
+                            }
+                        },
                         onTap = { controlsVisible = !controlsVisible },
                         onDoubleTap = { offset ->
                             if (isLocked || latestPlaybackError != null || latestPendingResumePosMs != null) return@detectTapGestures
@@ -772,27 +1119,104 @@ fun VideoPlayerViewerOverlay(
                 }
         )
 
-        // Embedded Subtitle Overlay (respects showSubtitles setting)
-        if (settings.showSubtitles && subtitleLines.isNotEmpty() && playbackError == null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
+        // Styled Subtitle Overlay (supports external SRT/VTT with instant offset + embedded tracks)
+        val displayedSubtitleLines = remember(
+            subtitlesEnabled,
+            externalSubtitleCues,
+            positionMs,
+            subtitleOffsetMs,
+            subtitleLines
+        ) {
+            when {
+                !subtitlesEnabled -> emptyList()
+                externalSubtitleCues.isNotEmpty() -> ExternalSubtitleParser.activeCueLinesAt(
+                    cues = externalSubtitleCues,
+                    positionMs = positionMs,
+                    offsetMs = subtitleOffsetMs
+                )
+                else -> subtitleLines
+            }
+        }
+        val subStyle = settings.subtitleStyle
+        if (displayedSubtitleLines.isNotEmpty() && playbackError == null) {
+            val subAlignment = when (subStyle.position) {
+                SubtitlePosition.TOP -> Alignment.TopCenter
+                SubtitlePosition.MID_LOWER, SubtitlePosition.BOTTOM -> Alignment.BottomCenter
+            }
+            val subModifier = when (subStyle.position) {
+                SubtitlePosition.TOP -> Modifier
+                    .align(subAlignment)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(horizontal = 24.dp, vertical = if (controlsVisible) 74.dp else 28.dp)
+                SubtitlePosition.MID_LOWER -> Modifier
+                    .align(subAlignment)
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 24.dp, vertical = if (controlsVisible) 108.dp else 30.dp)
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = if (controlsVisible) 160.dp else 96.dp)
+                SubtitlePosition.BOTTOM -> Modifier
+                    .align(subAlignment)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = if (controlsVisible) 108.dp else 30.dp)
+            }
+            val needsShadow = subStyle.background == SubtitleBgMode.NONE || subStyle.background == SubtitleBgMode.SOFT
+            Box(
+                modifier = subModifier
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.62f))
+                    .background(Color.Black.copy(alpha = subStyle.background.alpha))
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = subtitleLines.joinToString("\n"),
-                    color = Color.White,
+                    text = displayedSubtitleLines.joinToString("\n"),
+                    color = Color(subStyle.color.argb),
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.Medium,
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp
+                        fontSize = subStyle.size.fontSp.sp,
+                        lineHeight = subStyle.size.lineHeightSp.sp,
+                        shadow = if (needsShadow) {
+                            Shadow(color = Color.Black.copy(alpha = 0.9f), offset = Offset(0f, 1.5f), blurRadius = 5f)
+                        } else {
+                            null
+                        }
                     ),
                     textAlign = TextAlign.Center
                 )
+            }
+        }
+
+        // Floating Hold-to-2x Speed Pill
+        AnimatedVisibility(
+            visible = isHoldSpeedActive,
+            enter = GalaMotion.panelFadeEnter(),
+            exit = GalaMotion.panelFadeExit(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 18.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                modifier = Modifier.testTag("vp_hold_2x_badge")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = null,
+                        tint = Color(0xFF60A5FA),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "2× Speed",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
             }
         }
 
@@ -1093,6 +1517,79 @@ fun VideoPlayerViewerOverlay(
                         val shownPosMs = if (isDraggingSeek) (dragSeekFraction * effectiveDuration).toLong() else positionMs
                         val remainingMs = (effectiveDuration - shownPosMs).coerceAtLeast(0L)
 
+                        // Floating seek preview bubble (16:9 thumbnail + timestamp + delta; frame omitted for vault streams)
+                        AnimatedVisibility(
+                            visible = isDraggingSeek,
+                            enter = GalaMotion.panelFadeEnter(),
+                            exit = GalaMotion.panelFadeExit()
+                        ) {
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                            ) {
+                                val density = LocalDensity.current
+                                val bubbleWidthDp = if (!isPrivateVaultStream && seekPreviewBitmap != null) 144.dp else 104.dp
+                                val maxWidthPx = with(density) { maxWidth.toPx() }
+                                val bubbleWidthPx = with(density) { bubbleWidthDp.toPx() }
+                                val rawX = maxWidthPx * dragSeekFraction - (bubbleWidthPx / 2f)
+                                val clampedX = rawX.coerceIn(0f, (maxWidthPx - bubbleWidthPx).coerceAtLeast(0f))
+                                val deltaMs = shownPosMs - positionMs
+                                val deltaText = buildString {
+                                    append(if (deltaMs >= 0L) "+" else "-")
+                                    append(VideoFormatUtils.formatDuration(kotlin.math.abs(deltaMs)))
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFF0E131C).copy(alpha = 0.94f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                    shadowElevation = 8.dp,
+                                    modifier = Modifier
+                                        .width(bubbleWidthDp)
+                                        .offset { IntOffset(clampedX.roundToInt(), 0) }
+                                        .testTag("vp_seek_preview_bubble")
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        modifier = Modifier.padding(4.dp)
+                                    ) {
+                                        val bmp = seekPreviewBitmap?.takeIf { !it.isRecycled && !isPrivateVaultStream }
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = "Seek preview frame",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(16f / 9f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = VideoFormatUtils.formatDuration(shownPosMs),
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = deltaText,
+                                                color = Color(0xFF60A5FA),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = VideoFormatUtils.formatDuration(shownPosMs),
@@ -1110,6 +1607,7 @@ fun VideoPlayerViewerOverlay(
                                     exoPlayer.seekTo(target)
                                     positionMs = target
                                     isDraggingSeek = false
+                                    seekPreviewBitmap = null
                                 },
                                 colors = SliderDefaults.colors(
                                     thumbColor = Color(0xFF3B82F6),
@@ -1217,6 +1715,33 @@ fun VideoPlayerViewerOverlay(
 
                                 Spacer(modifier = Modifier.width(4.dp))
 
+                                // Audio & Subtitles sheet button (highlights dot when boost > 100% or external subs loaded)
+                                IconButton(
+                                    onClick = { showAudioSubSheet = true },
+                                    modifier = Modifier.testTag("vp_open_audio_sub_button")
+                                ) {
+                                    Box {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Subtitles,
+                                            contentDescription = "Audio and subtitles",
+                                            tint = if (audioBoostPct > 100 || !externalSubtitleName.isNullOrBlank()) {
+                                                Color(0xFF60A5FA)
+                                            } else {
+                                                Color.White
+                                            }
+                                        )
+                                        if (audioBoostPct > 100 || !externalSubtitleName.isNullOrBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF3B82F6))
+                                            )
+                                        }
+                                    }
+                                }
+
                                 // Aspect ratio cycle
                                 IconButton(onClick = {
                                     val all = VideoAspectMode.entries
@@ -1286,7 +1811,142 @@ fun VideoPlayerViewerOverlay(
                 }
             )
         }
+
+        // Audio Boost, Track Selector, External Subtitles & Live Style Sheet
+        if (showAudioSubSheet) {
+            VideoAudioSubtitlesSheet(
+                audioTracks = audioTrackOptions,
+                subtitleTracks = subtitleTrackOptions,
+                audioBoostPct = audioBoostPct,
+                boostSupported = boostSupported,
+                subtitlesEnabled = subtitlesEnabled,
+                externalSubtitleName = externalSubtitleName,
+                subtitleOffsetMs = subtitleOffsetMs,
+                subtitleStyle = settings.subtitleStyle,
+                onSelectAudioTrack = { option ->
+                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                    if (option == null) {
+                        builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                        rememberedAudioId = null
+                        rememberedAudioLang = null
+                    } else {
+                        val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex)?.mediaTrackGroup
+                        if (group != null) {
+                            builder.setOverrideForType(TrackSelectionOverride(group, option.trackIndex))
+                            rememberedAudioId = option.id
+                            rememberedAudioLang = option.language
+                        }
+                    }
+                    exoPlayer.trackSelectionParameters = builder.build()
+                    persistCurrentTrackMemory(
+                        audioId = option?.id,
+                        audioLang = option?.language
+                    )
+                },
+                onAudioBoostChange = { nextPct ->
+                    audioBoostPct = nextPct.coerceIn(100, 200)
+                },
+                onToggleSubtitles = { enabled ->
+                    subtitlesEnabled = enabled
+                    onUpdateSettings(settings.copy(showSubtitles = enabled))
+                    persistCurrentTrackMemory(subEnabled = enabled)
+                },
+                onSelectSubtitleTrack = { option ->
+                    externalSubtitleUri = null
+                    externalSubtitleName = null
+                    externalSubtitleCues = emptyList()
+                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                    if (option == null) {
+                        builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        subtitlesEnabled = false
+                        rememberedSubId = null
+                        rememberedSubLang = null
+                    } else {
+                        val group = exoPlayer.currentTracks.groups.getOrNull(option.groupIndex)?.mediaTrackGroup
+                        if (group != null) {
+                            subtitlesEnabled = true
+                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            builder.setOverrideForType(TrackSelectionOverride(group, option.trackIndex))
+                            rememberedSubId = option.id
+                            rememberedSubLang = option.language
+                        }
+                    }
+                    exoPlayer.trackSelectionParameters = builder.build()
+                    persistCurrentTrackMemory(
+                        subId = option?.id,
+                        subLang = option?.language,
+                        subEnabled = option != null,
+                        extUri = null,
+                        extName = null
+                    )
+                },
+                onPickExternalSubtitle = {
+                    externalSubPicker.launch(
+                        arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")
+                    )
+                },
+                onClearExternalSubtitle = {
+                    externalSubtitleUri = null
+                    externalSubtitleName = null
+                    externalSubtitleCues = emptyList()
+                    persistCurrentTrackMemory(extUri = null, extName = null)
+                    onShowMessage("External subtitle removed")
+                },
+                onAdjustSubtitleOffset = { deltaMs ->
+                    val next = (subtitleOffsetMs + deltaMs).coerceIn(-10_000L, 10_000L)
+                    subtitleOffsetMs = next
+                    persistCurrentTrackMemory(offsetMs = next)
+                },
+                onResetSubtitleOffset = {
+                    subtitleOffsetMs = 0L
+                    persistCurrentTrackMemory(offsetMs = 0L)
+                },
+                onUpdateSubtitleStyle = { nextStyle ->
+                    onUpdateSettings(settings.copy(subtitleStyle = nextStyle))
+                },
+                onDismiss = { showAudioSubSheet = false }
+            )
+        }
     }
+}
+
+private fun extractTrackOptions(tracks: Tracks, trackType: Int): List<PlayerTrackOption> {
+    val result = mutableListOf<PlayerTrackOption>()
+    tracks.groups.forEachIndexed { groupIdx, group ->
+        if (group.type != trackType) return@forEachIndexed
+        for (trackIdx in 0 until group.length) {
+            if (!group.isTrackSupported(trackIdx)) continue
+            val fmt = group.getTrackFormat(trackIdx)
+            val langTag = fmt.language?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
+            val displayLang = langTag?.let {
+                runCatching { Locale.forLanguageTag(it).displayLanguage }.getOrNull()?.takeIf(String::isNotBlank)
+            }
+            val label = fmt.label?.takeIf(String::isNotBlank)
+                ?: displayLang
+                ?: if (trackType == C.TRACK_TYPE_AUDIO) "Audio track ${result.size + 1}" else "Subtitle ${result.size + 1}"
+            val subParts = buildList {
+                if (!langTag.isNullOrBlank()) add(langTag.uppercase(Locale.US))
+                if (trackType == C.TRACK_TYPE_AUDIO && fmt.channelCount > 0) {
+                    add(if (fmt.channelCount == 2) "Stereo" else "${fmt.channelCount}ch")
+                }
+                if (fmt.sampleMimeType != null) {
+                    add(fmt.sampleMimeType!!.substringAfter('/').uppercase(Locale.US))
+                }
+            }
+            result.add(
+                PlayerTrackOption(
+                    id = fmt.id ?: "g${groupIdx}_t${trackIdx}_${langTag.orEmpty()}",
+                    label = label,
+                    subLabel = subParts.joinToString(" · "),
+                    language = langTag,
+                    groupIndex = groupIdx,
+                    trackIndex = trackIdx,
+                    isSelected = group.isTrackSelected(trackIdx)
+                )
+            )
+        }
+    }
+    return result
 }
 
 private fun applyVideoAspectTransform(

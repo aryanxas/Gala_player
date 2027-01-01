@@ -291,6 +291,7 @@ fun HomeScreen(
                         onAddToUpNext = onAddOnlineToUpNext,
                         onOpenNowPlaying = onOpenNowPlaying,
                         onOpenManageTaste = onOpenManageTaste,
+                        onOpenSearch = { isSearchOpen = true },
                         topBarContentPadding = floatingHeaderInset,
                         bottomContentPadding = contentPadding.calculateBottomPadding(),
                         modifier = Modifier.fillMaxSize()

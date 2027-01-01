@@ -211,6 +211,7 @@ fun LandscapeFullscreenVideoOverlay(
             )
         } else {
             var textureRef by remember { mutableStateOf<TextureView?>(null) }
+            var textureHasFrame by remember(stream.streamUrl) { mutableStateOf(false) }
             val latestVideoSize by rememberUpdatedState(videoSize)
             LaunchedEffect(stream.streamUrl, textureRef) {
                 textureRef?.let { tv ->
@@ -250,13 +251,18 @@ fun LandscapeFullscreenVideoOverlay(
                             override fun onSurfaceTextureDestroyed(
                                 surface: android.graphics.SurfaceTexture
                             ): Boolean {
+                                textureHasFrame = false
                                 onClearVideoTextureView(tv)
                                 return true
                             }
 
                             override fun onSurfaceTextureUpdated(
                                 surface: android.graphics.SurfaceTexture
-                            ) = Unit
+                            ) {
+                                if (!textureHasFrame) {
+                                    textureHasFrame = true
+                                }
+                            }
                         }
                         tv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                             applyTextureViewFitCenter(v as TextureView, latestVideoSize)
@@ -276,18 +282,19 @@ fun LandscapeFullscreenVideoOverlay(
                     .testTag("np_fullscreen_mp4_surface")
             )
 
+            val frameReady = hasRenderedFirstFrame || textureHasFrame
+            val sizeMissing = (videoSize.width <= 0 || videoSize.height <= 0) && !textureHasFrame
             val showFsBufferingOverlay = isBuffering ||
-                videoSize.width <= 0 ||
-                videoSize.height <= 0 ||
-                !hasRenderedFirstFrame
+                sizeMissing ||
+                !frameReady
             if (showFsBufferingOverlay) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = if (!hasRenderedFirstFrame || videoSize.width <= 0) 0.85f else 0.42f)),
+                        .background(Color.Black.copy(alpha = if (!frameReady || sizeMissing) 0.85f else 0.42f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if ((!hasRenderedFirstFrame || videoSize.width <= 0) && stream.thumbnailUrl.isNotBlank()) {
+                    if ((!frameReady || sizeMissing) && stream.thumbnailUrl.isNotBlank()) {
                         coil.compose.AsyncImage(
                             model = stream.thumbnailUrl,
                             contentDescription = null,

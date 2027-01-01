@@ -64,40 +64,12 @@
         </activity-alias>
 
         <activity-alias
-            android:name=".MainActivityGold"
+            android:name=".MainActivitySilver"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_gold"
+            android:icon="@mipmap/ic_launcher_silver"
             android:label="@string/app_name"
-            android:roundIcon="@mipmap/ic_launcher_gold_round"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-
-        <activity-alias
-            android:name=".MainActivityChromeNeon"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_chrome_neon"
-            android:label="@string/app_name"
-            android:roundIcon="@mipmap/ic_launcher_chrome_neon_round"
-            android:targetActivity=".MainActivity">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-
-        <activity-alias
-            android:name=".MainActivityLiquidChrome"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_liquid_chrome"
-            android:label="@string/app_name"
-            android:roundIcon="@mipmap/ic_launcher_liquid_chrome_round"
+            android:roundIcon="@mipmap/ic_launcher_silver_round"
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

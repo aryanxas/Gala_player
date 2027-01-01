@@ -77,6 +77,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -131,7 +132,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
@@ -149,6 +152,8 @@ import com.example.ui.theme.LocalGalaAtmosphere
 import com.example.video.BackgroundVideoAudioHolder
 import com.example.video.LocalVideoItem
 import com.example.video.PrivateVaultManager
+import com.example.video.VaultAutoLockMode
+import com.example.video.VaultCooldownPolicy
 import com.example.video.VaultMoveResult
 import com.example.video.VaultVideoEntry
 import com.example.video.VideoAspectMode
@@ -164,6 +169,7 @@ import com.example.video.VideoPlaylist
 import com.example.video.VideoResumeMode
 import com.example.video.VideoSortField
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -273,6 +279,21 @@ fun VideoPlayerScreen(
     var deleteDialogInFlight by remember { mutableStateOf(false) }
     var deleteDialogLaunchTimeMs by remember { mutableStateOf(0L) }
     var vaultFileCount by remember { mutableStateOf(0) }
+    val haptic = LocalHapticFeedback.current
+    var vaultLockoutUntilMs by remember { mutableStateOf(store.getVaultLockoutUntilMs()) }
+    var vaultNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var vaultBackgroundedAtMs by remember { mutableStateOf(0L) }
+    val vaultCooldownRemainingMs = VaultCooldownPolicy.remainingCooldownMs(vaultLockoutUntilMs, vaultNowMs)
+
+    LaunchedEffect(vaultLockoutUntilMs) {
+        if (vaultLockoutUntilMs <= 0L) return@LaunchedEffect
+        while (true) {
+            val now = System.currentTimeMillis()
+            vaultNowMs = now
+            if (now >= vaultLockoutUntilMs) break
+            delay(500L)
+        }
+    }
 
     fun reloadMetadataFromStore() {
         recentKeys = store.loadRecentKeys()
@@ -406,28 +427,69 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Strict Auto-Lock & Cache Wipe whenever user backgrounds/closes app or leaves Video Player
+    val latestVaultAutoLockMode by androidx.compose.runtime.rememberUpdatedState(settings.vaultAutoLockMode)
+
+    // Configurable Auto-Lock & Cache Wipe whenever user backgrounds/closes app or leaves Video Player
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_DESTROY) {
-                val suppressActive = deleteDialogInFlight &&
-                    (System.currentTimeMillis() - deleteDialogLaunchTimeMs) < 10_000L
-                if (suppressActive && event == Lifecycle.Event.ON_PAUSE) {
-                    return@LifecycleEventObserver
-                }
-                if (suppressActive && event == Lifecycle.Event.ON_STOP) {
-                    // Consume suppression so leaving the app behind a dialog still auto-locks on next backgrounding
-                    deleteDialogInFlight = false
-                    return@LifecycleEventObserver
-                }
-                if (vaultUnlocked || vaultManager.isUnlocked) {
+            val activeMode = latestVaultAutoLockMode
+            when (event) {
+                Lifecycle.Event.ON_DESTROY -> {
+                    vaultBackgroundedAtMs = 0L
                     lockAndWipeVault()
                 }
+                Lifecycle.Event.ON_PAUSE -> {
+                    val suppressActive = deleteDialogInFlight &&
+                        (System.currentTimeMillis() - deleteDialogLaunchTimeMs) < 10_000L
+                    if (suppressActive) return@LifecycleEventObserver
+                    if (activeMode == VaultAutoLockMode.IMMEDIATE &&
+                        (vaultUnlocked || vaultManager.isUnlocked)
+                    ) {
+                        lockAndWipeVault()
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    val suppressActive = deleteDialogInFlight &&
+                        (System.currentTimeMillis() - deleteDialogLaunchTimeMs) < 10_000L
+                    if (suppressActive) {
+                        // Consume suppression so leaving the app behind a dialog still auto-locks on next backgrounding
+                        deleteDialogInFlight = false
+                        return@LifecycleEventObserver
+                    }
+                    if (vaultUnlocked || vaultManager.isUnlocked) {
+                        if (activeMode == VaultAutoLockMode.IMMEDIATE) {
+                            vaultBackgroundedAtMs = 0L
+                            lockAndWipeVault()
+                        } else if (vaultBackgroundedAtMs == 0L) {
+                            vaultBackgroundedAtMs = System.currentTimeMillis()
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    val bgAt = vaultBackgroundedAtMs
+                    if (bgAt > 0L) {
+                        vaultBackgroundedAtMs = 0L
+                        val elapsed = System.currentTimeMillis() - bgAt
+                        if ((vaultUnlocked || vaultManager.isUnlocked) &&
+                            elapsed >= activeMode.timeoutMs
+                        ) {
+                            lockAndWipeVault()
+                            onShowMessage("Private Folder locked due to inactivity")
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Always lock and wipe RAM-decrypted entries when leaving VideoPlayerScreen completely
+    DisposableEffect(Unit) {
+        onDispose {
             lockAndWipeVault()
         }
     }
@@ -667,8 +729,8 @@ fun VideoPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Image(
-                                painter = painterResource(R.drawable.ic_gala_browser_g),
-                                contentDescription = "GALA",
+                                painter = painterResource(R.drawable.gala_video_logo_v),
+                                contentDescription = "GALA Video Player",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.size(26.dp)
                             )
@@ -798,6 +860,23 @@ fun VideoPlayerScreen(
                             if (sv is VideoBrowserSubView.Playlists) {
                                 IconButton(onClick = { showCreatePlaylistDialog = true }) {
                                     Icon(Icons.Rounded.Add, contentDescription = "New playlist", tint = Color.White)
+                                }
+                            } else if (sv is VideoBrowserSubView.PrivateFolder) {
+                                if (vaultUnlocked) {
+                                    IconButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            lockAndWipeVault()
+                                            onShowMessage("Private Folder locked")
+                                        },
+                                        modifier = Modifier.testTag("vault_quick_lock_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = "Lock Private Folder",
+                                            tint = Color(0xFF00E5FF)
+                                        )
+                                    }
                                 }
                             } else {
                                 IconButton(onClick = {
@@ -970,6 +1049,7 @@ fun VideoPlayerScreen(
                                     encryptedFileCount = vaultFileCount,
                                     errorMessage = vaultAuthError,
                                     isBusy = vaultAuthBusy,
+                                    cooldownRemainingMs = vaultCooldownRemainingMs,
                                     onSetupConfirm = { pw ->
                                         vaultAuthBusy = true
                                         vaultAuthError = null
@@ -977,6 +1057,8 @@ fun VideoPlayerScreen(
                                             val ok = vaultManager.setupPassword(pw.toCharArray())
                                             vaultAuthBusy = false
                                             if (ok) {
+                                                store.clearVaultFailures()
+                                                vaultLockoutUntilMs = 0L
                                                 vaultConfigured = true
                                                 vaultUnlocked = true
                                                 vaultEntries = vaultManager.getCurrentEntries()
@@ -986,16 +1068,31 @@ fun VideoPlayerScreen(
                                         }
                                     },
                                     onUnlockAttempt = { pw ->
+                                        val now = System.currentTimeMillis()
+                                        if (VaultCooldownPolicy.remainingCooldownMs(vaultLockoutUntilMs, now) > 0L) {
+                                            vaultNowMs = now
+                                            return@PrivateVaultLockScreen
+                                        }
                                         vaultAuthBusy = true
                                         vaultAuthError = null
                                         scope.launch {
                                             val unlocked = vaultManager.unlock(pw.toCharArray())
                                             vaultAuthBusy = false
                                             if (unlocked != null) {
+                                                store.clearVaultFailures()
+                                                vaultLockoutUntilMs = 0L
                                                 vaultUnlocked = true
                                                 vaultEntries = unlocked
                                             } else {
-                                                vaultAuthError = "Incorrect password. Try again."
+                                                val until = store.recordVaultFailedAttempt()
+                                                vaultLockoutUntilMs = until
+                                                vaultNowMs = System.currentTimeMillis()
+                                                val left = (VaultCooldownPolicy.FAILURE_THRESHOLD - store.getVaultFailedAttempts()).coerceAtLeast(0)
+                                                vaultAuthError = if (until > 0L) {
+                                                    "Too many attempts. Vault temporarily locked."
+                                                } else {
+                                                    "Incorrect password ($left ${if (left == 1) "try" else "tries"} before cooldown)."
+                                                }
                                             }
                                         }
                                     },
@@ -1009,6 +1106,10 @@ fun VideoPlayerScreen(
                                 PrivateVaultContent(
                                     entries = vaultEntries,
                                     contentPadding = contentPadding,
+                                    autoLockMode = settings.vaultAutoLockMode,
+                                    onChangeAutoLockMode = { mode ->
+                                        updateSettings(settings.copy(vaultAutoLockMode = mode))
+                                    },
                                     onPlayEntry = { entry ->
                                         val pl = vaultEntries.map { it.toLocalVideoItem() }
                                         val idx = vaultEntries.indexOfFirst { it.vaultId == entry.vaultId }.coerceAtLeast(0)
@@ -1801,6 +1902,7 @@ fun VideoPlayerScreen(
                 encryptedFileCount = vaultFileCount,
                 errorMessage = vaultAuthError,
                 isBusy = vaultAuthBusy,
+                cooldownRemainingMs = vaultCooldownRemainingMs,
                 onSetupConfirm = { pw ->
                     vaultAuthBusy = true
                     vaultAuthError = null
@@ -1808,6 +1910,8 @@ fun VideoPlayerScreen(
                         val ok = vaultManager.setupPassword(pw.toCharArray())
                         vaultAuthBusy = false
                         if (ok) {
+                            store.clearVaultFailures()
+                            vaultLockoutUntilMs = 0L
                             vaultConfigured = true
                             val targets = pendingMoveVideos.orEmpty()
                             showVaultGateModal = false
@@ -1819,18 +1923,33 @@ fun VideoPlayerScreen(
                     }
                 },
                 onUnlockAttempt = { pw ->
+                    val now = System.currentTimeMillis()
+                    if (VaultCooldownPolicy.remainingCooldownMs(vaultLockoutUntilMs, now) > 0L) {
+                        vaultNowMs = now
+                        return@PrivateVaultLockScreen
+                    }
                     vaultAuthBusy = true
                     vaultAuthError = null
                     scope.launch {
                         val unlocked = vaultManager.unlock(pw.toCharArray())
                         vaultAuthBusy = false
                         if (unlocked != null) {
+                            store.clearVaultFailures()
+                            vaultLockoutUntilMs = 0L
                             val targets = pendingMoveVideos.orEmpty()
                             showVaultGateModal = false
                             pendingMoveVideos = null
                             executeMoveToVault(targets)
                         } else {
-                            vaultAuthError = "Incorrect password. Try again."
+                            val until = store.recordVaultFailedAttempt()
+                            vaultLockoutUntilMs = until
+                            vaultNowMs = System.currentTimeMillis()
+                            val left = (VaultCooldownPolicy.FAILURE_THRESHOLD - store.getVaultFailedAttempts()).coerceAtLeast(0)
+                            vaultAuthError = if (until > 0L) {
+                                "Too many attempts. Vault temporarily locked."
+                            } else {
+                                "Incorrect password ($left ${if (left == 1) "try" else "tries"} before cooldown)."
+                            }
                         }
                     }
                 },

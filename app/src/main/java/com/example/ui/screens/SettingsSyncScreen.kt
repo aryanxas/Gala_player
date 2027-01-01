@@ -5,6 +5,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +17,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -140,6 +143,9 @@ fun SettingsSyncScreen(
     onSelectAudioQuality: (com.example.playback.AudioQualityPreference) -> Unit = {},
     offlineCacheUsedBytes: Long = 0L,
     onSelectOfflineCacheMaxMb: (Int) -> Unit = {},
+    onSelectEarbudSingleTap: (com.example.playback.EarbudTapAction) -> Unit = {},
+    onSelectEarbudDoubleTap: (com.example.playback.EarbudTapAction) -> Unit = {},
+    onSelectEarbudTripleTap: (com.example.playback.EarbudTapAction) -> Unit = {},
     onBack: (() -> Unit)? = null,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier
@@ -626,7 +632,7 @@ fun SettingsSyncScreen(
                             testTag = "help_app_logo",
                             onClick = {
                                 activeHelpTopic = "App Logo & Icon" to
-                                    "Android does not let apps replace their home-screen launcher bitmap with a gallery photo at runtime. Your picked photo updates the logo inside Gala Player (Home header & Studio preview), while the 4 built-in styles switch your home-screen app icon."
+                                    "Android does not let apps replace their home-screen launcher bitmap with a gallery photo at runtime. Your picked photo updates the logo inside Gala Player (Home header & Studio preview), while the 2 built-in styles switch your home-screen app icon."
                             }
                         )
                     }
@@ -654,8 +660,11 @@ fun SettingsSyncScreen(
                                 androidx.compose.foundation.Image(
                                     painter = androidx.compose.ui.res.painterResource(selectedIconStyle.previewRes),
                                     contentDescription = "Current Gala Player logo",
-                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black)
+                                        .padding(6.dp)
                                 )
                             }
                         }
@@ -723,14 +732,17 @@ fun SettingsSyncScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(44.dp)
-                                        .clip(RoundedCornerShape(12.dp)),
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.Black),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     androidx.compose.foundation.Image(
                                         painter = androidx.compose.ui.res.painterResource(style.previewRes),
                                         contentDescription = "${style.label} icon style",
-                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(5.dp)
                                     )
                                 }
                                 Text(
@@ -918,8 +930,19 @@ fun SettingsSyncScreen(
             }
         }
 
-        // Your Music Taste & Manage Preferences Card
+        // Earbud & Headset Controls Card
         item {
+            val tapOptions = remember {
+                listOf(
+                    com.example.playback.EarbudTapAction.PLAY_PAUSE,
+                    com.example.playback.EarbudTapAction.PAUSE_STOP,
+                    com.example.playback.EarbudTapAction.NEXT,
+                    com.example.playback.EarbudTapAction.PREVIOUS,
+                    com.example.playback.EarbudTapAction.SEEK_FORWARD_10S,
+                    com.example.playback.EarbudTapAction.SEEK_BACK_10S,
+                    com.example.playback.EarbudTapAction.NONE
+                )
+            }
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = atm.surfaceCard.copy(alpha = 0.90f),
@@ -928,65 +951,123 @@ fun SettingsSyncScreen(
             ) {
                 Column(
                     modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        "Your Music Taste",
+                        "Earbud & Headset Controls",
                         style = MaterialTheme.typography.titleLarge,
                         color = atm.textPrimary
                     )
                     Text(
-                        "Manage selected genres, subgenres, moods, languages, excluded genres, 70/20/10 balance, listening history, and JSON backup/restore.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        "Configure single, double, and triple-tap actions for Bluetooth earbuds and wired headsets.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = atm.textSecondary
                     )
-                    Button(
+                    listOf(
+                        Triple("Single tap", preferences.earbudSingleTapAction, onSelectEarbudSingleTap),
+                        Triple("Double tap", preferences.earbudDoubleTapAction, onSelectEarbudDoubleTap),
+                        Triple("Triple tap", preferences.earbudTripleTapAction, onSelectEarbudTripleTap)
+                    ).forEachIndexed { idx, (label, selected, onSelect) ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = atm.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    selected.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = atm.primary
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                tapOptions.forEach { option ->
+                                    val isChosen = option == selected
+                                    Surface(
+                                        onClick = {
+                                            feedback?.buttonTap()
+                                            onSelect(option)
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isChosen) atm.primary else Color.White.copy(alpha = 0.08f),
+                                        border = BorderStroke(
+                                            0.8.dp,
+                                            if (isChosen) atm.primary else Color.White.copy(alpha = 0.14f)
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("earbud_tap_${idx}_${option.name.lowercase()}")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                option.shortLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isChosen) Color(0xFF061117) else atm.textPrimary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Storage & Diagnostics Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = atm.surfaceCard.copy(alpha = 0.90f),
+                border = BorderStroke(0.8.dp, atm.hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp)
+                ) {
+                    OutlinedButton(
                         onClick = {
                             feedback?.buttonTap()
-                            onOpenMusicTaste()
+                            onClearCaches()
                         },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF00E5FF),
-                            contentColor = Color(0xFF061117)
-                        ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .height(48.dp)
-                            .testTag("studio_open_music_taste_btn")
+                            .testTag("studio_clear_cache_btn")
                     ) {
-                        Text("Manage Music Preferences", fontWeight = FontWeight.SemiBold)
+                        Text("Clear Cache", maxLines = 1)
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    OutlinedButton(
+                        onClick = {
+                            feedback?.buttonTap()
+                            onOpenPerfDiagnostics()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("studio_open_perf_diag_btn")
                     ) {
-                        OutlinedButton(
-                            onClick = {
-                                feedback?.buttonTap()
-                                onClearCaches()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("studio_clear_cache_btn")
-                        ) {
-                            Text("Clear Cache", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                feedback?.buttonTap()
-                                onOpenPerfDiagnostics()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("studio_open_perf_diag_btn")
-                        ) {
-                            Text("Diagnostics", maxLines = 1)
-                        }
+                        Text("Diagnostics", maxLines = 1)
                     }
                 }
             }

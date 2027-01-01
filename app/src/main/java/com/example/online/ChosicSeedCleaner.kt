@@ -55,7 +55,8 @@ data class AsQueueState(
     val resolvingTrackKey: String? = null,
     val preResolvingKeys: Set<String> = emptySet(),
     val failedTrackErrors: Map<String, String> = emptyMap(),
-    val showInteractiveFallback: Boolean = false
+    val showInteractiveFallback: Boolean = false,
+    val isRadioFallback: Boolean = false
 )
 
 /**

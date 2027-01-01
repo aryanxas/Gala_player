@@ -751,6 +751,13 @@ fun FullQueueOverlay(
                                     )
                                 }
                             }
+                            asState.isRadioFallback && asState.tracks.isNotEmpty() -> {
+                                Text(
+                                    text = "YT Radio fallback",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = atm.primary.copy(alpha = 0.88f)
+                                )
+                            }
                             asState.isFromCache && asState.tracks.isNotEmpty() -> {
                                 Text(
                                     text = "Cached",

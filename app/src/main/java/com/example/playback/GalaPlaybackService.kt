@@ -10,11 +10,16 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
@@ -88,6 +93,8 @@ class GalaPlaybackService : MediaLibraryService() {
         const val ACTION_EXT_PLAY = "com.example.gala.ACTION_EXT_PLAY"
         const val ACTION_EXT_NEXT = "com.example.gala.ACTION_EXT_NEXT"
         const val ACTION_EXT_PREV = "com.example.gala.ACTION_EXT_PREV"
+        const val ACTION_EXT_SEEK_FORWARD_10S = "com.example.gala.ACTION_EXT_SEEK_FORWARD_10S"
+        const val ACTION_EXT_SEEK_BACK_10S = "com.example.gala.ACTION_EXT_SEEK_BACK_10S"
         const val EXTRA_EXT_TITLE = "ext_title"
         const val EXTRA_EXT_ARTIST = "ext_artist"
         const val EXTRA_EXT_PLAYING = "ext_playing"
@@ -112,6 +119,16 @@ class GalaPlaybackService : MediaLibraryService() {
     private var externalWifiLock: WifiManager.WifiLock? = null
     private var lastExtArtworkUrl: String = ""
     private var lastExtArtworkBitmap: android.graphics.Bitmap? = null
+    @Volatile
+    private var earbudConfig: EarbudControlsConfig = EarbudControlsConfig()
+    private val earbudTapHandler = Handler(Looper.getMainLooper())
+    private val earbudTapTracker = EarbudTapTracker()
+    private val earbudTapFlushRunnable = Runnable {
+        val count = earbudTapTracker.consumeCount()
+        if (count > 0) {
+            dispatchEarbudAction(earbudConfig.actionForTapCount(count))
+        }
+    }
 
     private inner class ExternalYtSessionPlayer(
         looper: android.os.Looper
@@ -201,8 +218,184 @@ class GalaPlaybackService : MediaLibraryService() {
         return MediaSession.Builder(this, extPlayer)
             .setId("gala_external_yt")
             .setSessionActivity(openAppIntent)
+            .setCallback(externalSessionCallback)
             .build()
             .also { externalMediaSession = it }
+    }
+
+    private val externalSessionCallback = object : MediaSession.Callback {
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            intent: Intent
+        ): Boolean {
+            return handleMediaButtonEvent(intent)
+        }
+    }
+
+    private fun isCurrentOnlineItem(): Boolean {
+        if (externalPlaybackActive) return true
+        if (!::player.isInitialized) return false
+        val id = player.currentMediaItem?.mediaId ?: return false
+        return id.startsWith("online:") || id.startsWith("yt:")
+    }
+
+    private fun dispatchEarbudAction(action: EarbudTapAction) {
+        val isOnline = isCurrentOnlineItem()
+        when (action) {
+            EarbudTapAction.NONE -> Unit
+            EarbudTapAction.PLAY_PAUSE -> {
+                if (externalPlaybackActive) {
+                    val nextPlaying = !extIsPlaying
+                    extIsPlaying = nextPlaying
+                    updateExternalLocks(active = nextPlaying)
+                    refreshExternalNotification()
+                    app.emitExternalPlaybackAction(if (nextPlaying) ACTION_EXT_PLAY else ACTION_EXT_PAUSE)
+                } else if (::player.isInitialized) {
+                    if (player.isPlaying) player.pause() else player.play()
+                }
+            }
+            EarbudTapAction.PAUSE_STOP -> {
+                if (externalPlaybackActive) {
+                    extIsPlaying = false
+                    updateExternalLocks(active = false)
+                    refreshExternalNotification()
+                    app.emitExternalPlaybackAction(ACTION_EXT_PAUSE)
+                } else if (::player.isInitialized) {
+                    player.pause()
+                }
+            }
+            EarbudTapAction.NEXT -> {
+                if (isOnline) {
+                    app.emitExternalPlaybackAction(ACTION_EXT_NEXT)
+                } else if (::player.isInitialized) {
+                    player.seekToNextMediaItem()
+                }
+            }
+            EarbudTapAction.PREVIOUS -> {
+                if (isOnline) {
+                    if (!externalPlaybackActive && ::player.isInitialized && player.currentPosition > 3_000L) {
+                        player.seekTo(0L)
+                    } else {
+                        app.emitExternalPlaybackAction(ACTION_EXT_PREV)
+                    }
+                } else if (::player.isInitialized) {
+                    if (player.currentPosition > 3_000L) player.seekTo(0L)
+                    else player.seekToPreviousMediaItem()
+                }
+            }
+            EarbudTapAction.SEEK_FORWARD_10S -> {
+                if (externalPlaybackActive) {
+                    app.emitExternalPlaybackAction(ACTION_EXT_SEEK_FORWARD_10S)
+                } else if (::player.isInitialized) {
+                    val dur = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                    player.seekTo((player.currentPosition + 10_000L).coerceAtMost(dur))
+                }
+            }
+            EarbudTapAction.SEEK_BACK_10S -> {
+                if (externalPlaybackActive) {
+                    app.emitExternalPlaybackAction(ACTION_EXT_SEEK_BACK_10S)
+                } else if (::player.isInitialized) {
+                    player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                }
+            }
+        }
+    }
+
+    private fun handleMediaButtonEvent(intent: Intent): Boolean {
+        val keyEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+        } ?: return false
+
+        // Ignore ACTION_UP / repeats so every physical tap triggers exactly once
+        if (keyEvent.action != KeyEvent.ACTION_DOWN || keyEvent.repeatCount > 0) {
+            return keyEvent.keyCode in setOf(
+                KeyEvent.KEYCODE_HEADSETHOOK,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_PLAY,
+                KeyEvent.KEYCODE_MEDIA_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_STOP,
+                KeyEvent.KEYCODE_MEDIA_NEXT,
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                KeyEvent.KEYCODE_MEDIA_REWIND
+            )
+        }
+
+        return when (keyEvent.keyCode) {
+            KeyEvent.KEYCODE_HEADSETHOOK -> {
+                val count = earbudTapTracker.recordTap(SystemClock.elapsedRealtime())
+                earbudTapHandler.removeCallbacks(earbudTapFlushRunnable)
+                if (count >= 3) {
+                    earbudTapTracker.consumeCount()
+                    dispatchEarbudAction(earbudConfig.actionForTapCount(3))
+                } else {
+                    earbudTapHandler.postDelayed(earbudTapFlushRunnable, earbudConfig.multiTapWindowMs)
+                }
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                // Some Bluetooth earbuds emit repeated PLAY_PAUSE for double/triple tap
+                val count = earbudTapTracker.recordTap(SystemClock.elapsedRealtime())
+                earbudTapHandler.removeCallbacks(earbudTapFlushRunnable)
+                if (count >= 3) {
+                    earbudTapTracker.consumeCount()
+                    dispatchEarbudAction(earbudConfig.actionForTapCount(3))
+                } else {
+                    earbudTapHandler.postDelayed(earbudTapFlushRunnable, earbudConfig.multiTapWindowMs)
+                }
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                earbudTapHandler.removeCallbacks(earbudTapFlushRunnable)
+                earbudTapTracker.reset()
+                if (externalPlaybackActive) {
+                    extIsPlaying = true
+                    updateExternalLocks(active = true)
+                    refreshExternalNotification()
+                    app.emitExternalPlaybackAction(ACTION_EXT_PLAY)
+                } else if (::player.isInitialized) {
+                    if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
+                    player.play()
+                }
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_STOP -> {
+                earbudTapHandler.removeCallbacks(earbudTapFlushRunnable)
+                earbudTapTracker.reset()
+                dispatchEarbudAction(EarbudTapAction.PAUSE_STOP)
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                earbudTapHandler.removeCallbacks(earbudTapFlushRunnable)
+                earbudTapTracker.reset()
+                dispatchEarbudAction(EarbudTapAction.NEXT)
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                earbudTapHandler.removeCallbacks(earbudTapFlushRunnable)
+                earbudTapTracker.reset()
+                dispatchEarbudAction(EarbudTapAction.PREVIOUS)
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                earbudTapHandler.removeCallbacks(earbudTapFlushRunnable)
+                earbudTapTracker.reset()
+                dispatchEarbudAction(EarbudTapAction.SEEK_FORWARD_10S)
+                true
+            }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                earbudTapHandler.removeCallbacks(earbudTapFlushRunnable)
+                earbudTapTracker.reset()
+                dispatchEarbudAction(EarbudTapAction.SEEK_BACK_10S)
+                true
+            }
+            else -> false
+        }
     }
 
     private fun releaseExternalMediaSession() {
@@ -317,6 +510,7 @@ class GalaPlaybackService : MediaLibraryService() {
                         "audio/mpeg",
                         "audio/flac",
                         "audio/ogg",
+                        "audio/webm",
                         "audio/wav",
                         "audio/x-wav"
                     ) -> sepAudioMime
@@ -368,16 +562,27 @@ class GalaPlaybackService : MediaLibraryService() {
                 }
             }
 
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val mediaId = player.currentMediaItem?.mediaId
+                val isOnline = mediaId != null && (mediaId.startsWith("online:") || mediaId.startsWith("yt:"))
+                if (playbackState == Player.STATE_ENDED && isOnline) {
+                    // Hold CPU/Wi-Fi lock briefly across the async gap while GalaApp resolves the next song
+                    updateExternalLocks(active = true)
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 val scheme = player.currentMediaItem?.localConfiguration?.uri?.scheme?.lowercase()
                 val isHttp = scheme == "http" || scheme == "https"
+                val mediaId = player.currentMediaItem?.mediaId
+                val isOnline = mediaId != null && (mediaId.startsWith("online:") || mediaId.startsWith("yt:"))
                 if (isPlaying) {
                     if (isHttp) updateExternalLocks(active = true)
                     if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
                         app.effectsController.attachToSession(player.audioSessionId)
                     }
                 } else {
-                    if (!externalPlaybackActive && !isHttp) {
+                    if (!externalPlaybackActive && !isHttp && !(isOnline && player.playbackState == Player.STATE_ENDED)) {
                         updateExternalLocks(active = false)
                     }
                     app.visualizerProcessor.decayToSilence()
@@ -401,6 +606,15 @@ class GalaPlaybackService : MediaLibraryService() {
                 app.effectsController.applyPreset(active, prefs.eqEnabled)
             }
         }
+        serviceScope.launch {
+            app.preferences.preferences.collect { prefs ->
+                earbudConfig = EarbudControlsConfig(
+                    singleTap = prefs.earbudSingleTapAction,
+                    doubleTap = prefs.earbudDoubleTapAction,
+                    tripleTap = prefs.earbudTripleTapAction
+                )
+            }
+        }
 
         val sessionActivityIntent = PendingIntent.getActivity(
             this,
@@ -420,7 +634,77 @@ class GalaPlaybackService : MediaLibraryService() {
                 .build()
         )
 
-        mediaLibrarySession = MediaLibrarySession.Builder(this, player, libraryCallback)
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            private fun isCurrentOnline(): Boolean {
+                val id = currentMediaItem?.mediaId ?: return false
+                return id.startsWith("online:") || id.startsWith("yt:")
+            }
+
+            override fun getAvailableCommands(): Player.Commands {
+                val base = super.getAvailableCommands()
+                return if (isCurrentOnline() || externalPlaybackActive) {
+                    base.buildUpon()
+                        .add(Player.COMMAND_PLAY_PAUSE)
+                        .add(Player.COMMAND_SEEK_TO_NEXT)
+                        .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                        .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                        .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                        .build()
+                } else {
+                    base
+                }
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean {
+                if ((isCurrentOnline() || externalPlaybackActive) && command in setOf(
+                        Player.COMMAND_PLAY_PAUSE,
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
+                    )
+                ) {
+                    return true
+                }
+                return super.isCommandAvailable(command)
+            }
+
+            override fun seekToNext() {
+                if (isCurrentOnline()) {
+                    app.emitExternalPlaybackAction(ACTION_EXT_NEXT)
+                } else {
+                    super.seekToNext()
+                }
+            }
+
+            override fun seekToNextMediaItem() {
+                if (isCurrentOnline()) {
+                    app.emitExternalPlaybackAction(ACTION_EXT_NEXT)
+                } else {
+                    super.seekToNextMediaItem()
+                }
+            }
+
+            override fun seekToPrevious() {
+                if (isCurrentOnline()) {
+                    if (currentPosition > 3_000L) super.seekTo(0L)
+                    else app.emitExternalPlaybackAction(ACTION_EXT_PREV)
+                } else {
+                    super.seekToPrevious()
+                }
+            }
+
+            override fun seekToPreviousMediaItem() {
+                if (isCurrentOnline()) {
+                    if (currentPosition > 3_000L) super.seekTo(0L)
+                    else app.emitExternalPlaybackAction(ACTION_EXT_PREV)
+                } else {
+                    super.seekToPreviousMediaItem()
+                }
+            }
+        }
+
+        mediaLibrarySession = MediaLibrarySession.Builder(this, sessionPlayer, libraryCallback)
             .setSessionActivity(sessionActivityIntent)
             .setCustomLayout(customButtons)
             .build()
@@ -447,7 +731,25 @@ class GalaPlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
             if (!isTrustedMediaController(session, controller)) {
-                return MediaSession.ConnectionResult.reject()
+                // Allow standard playback transport controls for launchers/widgets (e.g., Niagara Launcher)
+                // while withholding library browsing and custom commands from untrusted callers.
+                val transportCommands = Player.Commands.Builder()
+                    .add(Player.COMMAND_PLAY_PAUSE)
+                    .add(Player.COMMAND_PREPARE)
+                    .add(Player.COMMAND_STOP)
+                    .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                    .add(Player.COMMAND_GET_METADATA)
+                    .add(Player.COMMAND_GET_TIMELINE)
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailablePlayerCommands(transportCommands)
+                    .setAvailableSessionCommands(androidx.media3.session.SessionCommands.EMPTY)
+                    .build()
             }
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                 .buildUpon()
@@ -457,6 +759,14 @@ class GalaPlaybackService : MediaLibraryService() {
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
                 .build()
+        }
+
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            intent: Intent
+        ): Boolean {
+            return handleMediaButtonEvent(intent)
         }
 
         override fun onCustomCommand(
@@ -618,7 +928,10 @@ class GalaPlaybackService : MediaLibraryService() {
             ACTION_SYNC_EXTERNAL -> {
                 val title = intent.getStringExtra(EXTRA_EXT_TITLE).orEmpty().ifBlank { "Playing online" }
                 val artist = intent.getStringExtra(EXTRA_EXT_ARTIST).orEmpty().ifBlank { "YT Music" }
-                val artworkUrl = intent.getStringExtra(EXTRA_EXT_ARTWORK_URL).orEmpty().trim()
+                val artworkUrl = com.example.online.OnlineArtworkUtils.upgradeArtworkUrl(
+                    intent.getStringExtra(EXTRA_EXT_ARTWORK_URL).orEmpty().trim(),
+                    targetSizePx = 512
+                )
                 val isPlaying = intent.getBooleanExtra(EXTRA_EXT_PLAYING, true)
                 externalPlaybackActive = true
                 extTitle = title
@@ -685,15 +998,22 @@ class GalaPlaybackService : MediaLibraryService() {
                 return START_NOT_STICKY
             }
             ACTION_EXT_TOGGLE_PLAY -> {
-                val nextPlaying = !extIsPlaying
-                extIsPlaying = nextPlaying
-                updateExternalLocks(active = nextPlaying)
-                refreshExternalNotification()
-                app.emitExternalPlaybackAction(if (nextPlaying) ACTION_EXT_PLAY else ACTION_EXT_PAUSE)
+                if (externalPlaybackActive) {
+                    val nextPlaying = !extIsPlaying
+                    extIsPlaying = nextPlaying
+                    updateExternalLocks(active = nextPlaying)
+                    refreshExternalNotification()
+                    app.emitExternalPlaybackAction(if (nextPlaying) ACTION_EXT_PLAY else ACTION_EXT_PAUSE)
+                } else if (::player.isInitialized) {
+                    if (player.isPlaying) player.pause() else player.play()
+                }
                 return START_STICKY
             }
             ACTION_EXT_PAUSE -> {
                 extIsPlaying = false
+                if (!externalPlaybackActive && ::player.isInitialized) {
+                    player.pause()
+                }
                 updateExternalLocks(active = false)
                 refreshExternalNotification()
                 app.emitExternalPlaybackAction(ACTION_EXT_PAUSE)
@@ -701,6 +1021,10 @@ class GalaPlaybackService : MediaLibraryService() {
             }
             ACTION_EXT_PLAY -> {
                 extIsPlaying = true
+                if (!externalPlaybackActive && ::player.isInitialized) {
+                    if (player.playbackState == Player.STATE_IDLE && player.mediaItemCount > 0) player.prepare()
+                    player.play()
+                }
                 updateExternalLocks(active = true)
                 refreshExternalNotification()
                 app.emitExternalPlaybackAction(ACTION_EXT_PLAY)
@@ -806,10 +1130,25 @@ class GalaPlaybackService : MediaLibraryService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        val p = mediaLibrarySession?.player
-        if (!externalPlaybackActive && (p == null || !p.playWhenReady || p.mediaItemCount == 0)) {
-            stopSelf()
+        // Stop playback completely when the user closes Gala Player from Recents.
+        externalPlaybackActive = false
+        extIsPlaying = false
+        app.emitExternalPlaybackAction(ACTION_EXT_PAUSE)
+        if (::player.isInitialized) {
+            runCatching {
+                player.playWhenReady = false
+                player.stop()
+                player.clearMediaItems()
+            }
         }
+        releaseExternalMediaSession()
+        updateExternalLocks(active = false)
+        runCatching {
+            getSystemService(NotificationManager::class.java)?.cancel(EXTERNAL_NOTIF_ID)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -823,6 +1162,8 @@ class GalaPlaybackService : MediaLibraryService() {
             release()
             mediaLibrarySession = null
         }
+        earbudTapHandler.removeCallbacks(earbudTapFlushRunnable)
+        earbudTapTracker.reset()
         serviceScope.cancel()
         super.onDestroy()
     }

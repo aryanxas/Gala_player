@@ -95,6 +95,10 @@ class PlaybackControllerClient(private val context: Context) {
         onOnlineTrackEnded?.invoke()
     }
 
+    fun resetAutoAdvanceGuard() {
+        autoAdvancedForStreamKey = ""
+    }
+
     private fun isOnlineMediaId(mediaId: String?): Boolean =
         mediaId != null && (mediaId.startsWith("online:") || mediaId.startsWith("yt:"))
 
@@ -131,8 +135,15 @@ class PlaybackControllerClient(private val context: Context) {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (_activeOnlineStream.value != null && _activeOnlineStream.value?.isYouTubeIframe != true) {
                     if (!playWhenReady) {
-                        userPausedOnline = true
-                    } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
+                            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
+                        ) {
+                            userPausedOnline = true
+                        }
+                    } else if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
+                    ) {
                         userPausedOnline = false
                     }
                 }
@@ -365,7 +376,7 @@ class PlaybackControllerClient(private val context: Context) {
                             val durMs = c.duration.coerceAtLeast(online.durationSeconds * 1000L)
                             val posMs = c.currentPosition.coerceAtLeast(_snapshot.value.positionMs)
                             if (c.playbackState == Player.STATE_ENDED ||
-                                (durMs > 5_000L && posMs >= durMs - 450L)
+                                (durMs > 5_000L && posMs >= durMs - 600L)
                             ) {
                                 triggerOnlineTrackEndedOnce()
                             }
@@ -414,7 +425,7 @@ class PlaybackControllerClient(private val context: Context) {
                     if (!userPausedOnline && !_isBuffering.value) {
                         val snap = _snapshot.value
                         val durMs = snap.durationMs.coerceAtLeast(online.durationSeconds * 1000L)
-                        if (!snap.isPlaying && durMs > 5_000L && snap.positionMs >= durMs - 450L) {
+                        if (!snap.isPlaying && durMs > 5_000L && snap.positionMs >= durMs - 600L) {
                             triggerOnlineTrackEndedOnce()
                         }
                     }

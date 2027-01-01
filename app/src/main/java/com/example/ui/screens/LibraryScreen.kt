@@ -202,13 +202,8 @@ fun LibraryScreen(
         if (atm.mode == com.example.model.AtmosphereMode.OLED_NEON) 0.10f else 0.14f
     ).copy(alpha = glassTokens.bottomNavFill.alpha)
 
-    val localPlayedHistory = remember(allTracks) {
-        allTracks
-            .filter { it.lastPlayedMs > 0L || it.playCount > 0 }
-            .sortedWith(compareByDescending<TrackEntity> { it.lastPlayedMs }.thenByDescending { it.playCount })
-    }
-    val showOnlineLibrarySections = !isOfflineMode && (onlineHistoryTracks.isNotEmpty() || onlineGenreRelatedTracks.isNotEmpty())
-    val showLocalEmptyOnly = allTracks.isEmpty() && searchQuery.isBlank() && !showOnlineLibrarySections && localPlayedHistory.isEmpty()
+    val showOnlineLibrarySections = !isOfflineMode && (onlineGenreRelatedTracks.isNotEmpty() || isLoadingRelated)
+    val showLocalEmptyOnly = allTracks.isEmpty() && searchQuery.isBlank() && !showOnlineLibrarySections
 
     Box(modifier = modifier.fillMaxSize()) {
         // Z2 scrolling content (avoid double nested full-screen GraphicsLayer capture inside GalaApp)
@@ -242,7 +237,7 @@ fun LibraryScreen(
             return@Column
         }
 
-        if (allTracks.isEmpty() && searchQuery.isBlank() && (showOnlineLibrarySections || localPlayedHistory.isNotEmpty())) {
+        if (allTracks.isEmpty() && searchQuery.isBlank() && showOnlineLibrarySections) {
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(
@@ -251,95 +246,78 @@ fun LibraryScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (onlineHistoryTracks.isNotEmpty()) {
-                    item(key = "lib_only_history_hdr") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.History, contentDescription = null, tint = atm.primary, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "History",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = atm.textPrimary,
-                                modifier = Modifier.weight(1f)
+                item(key = "lib_only_familiar_chip") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = true,
+                            onClick = { onRefreshRelated() },
+                            label = { Text("Familiar", style = MaterialTheme.typography.labelLarge) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = glassTokens.pillActiveFill,
+                                selectedLabelColor = glassTokens.accentCyan,
+                                containerColor = glassTokens.pillUnselectedFill,
+                                labelColor = glassTokens.textSecondary
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = true,
+                                borderColor = glassTokens.rimTopColor.copy(alpha = 0.45f),
+                                selectedBorderColor = glassTokens.activeRimTopColor
+                            ),
+                            modifier = Modifier.testTag("library_option_familiar")
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        if (isLoadingRelated) {
+                            CircularProgressIndicator(
+                                color = atm.primary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.padding(end = 10.dp).size(18.dp)
                             )
-                            Text(
-                                text = "${onlineHistoryTracks.size} songs",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = atm.textTertiary
-                            )
-                        }
-                    }
-                    items(onlineHistoryTracks, key = { "lib_hist_only_${it.pageUrl}" }) { track ->
-                        val isCurrent = isActiveOnlineTrack(track, activeOnlineStreamPageUrl, activeOnlineStreamTitle)
-                        Box(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            OnlineTrendingCleanRow(
-                                track = track,
-                                isResolving = resolvingOnlinePageUrl == track.pageUrl,
-                                isCurrent = isCurrent,
-                                isPlaying = isOnlineStreamPlaying,
-                                isLiked = track.pageUrl in onlineLikedUrls,
-                                showWaveform = true,
-                                waveformWidthDp = 48.dp,
-                                onToggleLike = { onToggleOnlineLike(track) },
-                                onAddToQueue = { onAddOnlineToUpNext(track) },
-                                onClick = {
-                                    if (isCurrent) onOpenNowPlaying()
-                                    else onPlayOnlineTrack(onlineHistoryTracks, track)
-                                }
-                            )
+                        } else {
+                            IconButton(
+                                onClick = onRefreshRelated,
+                                modifier = Modifier.testTag("library_shuffle_related_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shuffle,
+                                    contentDescription = "Refresh Familiar picks",
+                                    tint = atm.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 }
-
                 if (onlineGenreRelatedTracks.isNotEmpty() || isLoadingRelated) {
                     item(key = "lib_only_related_hdr") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 2.dp),
+                                .padding(horizontal = 20.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "More from your genre",
+                                    text = "Familiar",
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = atm.textPrimary
                                 )
                                 Text(
                                     text = if (onlineRelatedGenreLabel.isNotBlank()) {
-                                        "Random picks · $onlineRelatedGenreLabel"
+                                        "Fresh picks · $onlineRelatedGenreLabel"
                                     } else {
-                                        "Random picks based on your history"
+                                        "Fresh picks refreshed for you"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = atm.textSecondary
                                 )
-                            }
-                            if (isLoadingRelated) {
-                                CircularProgressIndicator(
-                                    color = atm.primary,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.padding(end = 12.dp).size(18.dp)
-                                )
-                            } else {
-                                IconButton(
-                                    onClick = onRefreshRelated,
-                                    modifier = Modifier.testTag("library_shuffle_related_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Shuffle,
-                                        contentDescription = "Shuffle genre picks",
-                                        tint = atm.primary,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
                             }
                         }
                     }
@@ -500,104 +478,59 @@ fun LibraryScreen(
                 ) {
                     when (tab) {
                         LibraryTab.SONGS -> {
-                            val showHistoryBlock = searchQuery.isBlank() && (
-                                (!isOfflineMode && onlineHistoryTracks.isNotEmpty()) || localPlayedHistory.isNotEmpty()
-                            )
-                            if (showHistoryBlock) {
-                                item(key = "lib_history_hdr") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 20.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Rounded.History, contentDescription = null, tint = atm.primary, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "History",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = atm.textPrimary,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            text = "${(if (!isOfflineMode) onlineHistoryTracks.size else 0) + localPlayedHistory.size} played",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = atm.textTertiary
-                                        )
-                                    }
-                                }
-                                if (!isOfflineMode && onlineHistoryTracks.isNotEmpty()) {
-                                    items(onlineHistoryTracks, key = { "lib_hist_sc_${it.pageUrl}" }) { track ->
-                                        val isCurrent = isActiveOnlineTrack(track, activeOnlineStreamPageUrl, activeOnlineStreamTitle)
-                                        Box(modifier = Modifier.padding(horizontal = 12.dp)) {
-                                            OnlineTrendingCleanRow(
-                                                track = track,
-                                                isResolving = resolvingOnlinePageUrl == track.pageUrl,
-                                                isCurrent = isCurrent,
-                                                isPlaying = isOnlineStreamPlaying,
-                                                isLiked = track.pageUrl in onlineLikedUrls,
-                                                showWaveform = true,
-                                                waveformWidthDp = 48.dp,
-                                                onToggleLike = { onToggleOnlineLike(track) },
-                                                onAddToQueue = { onAddOnlineToUpNext(track) },
-                                                onClick = {
-                                                    if (isCurrent) onOpenNowPlaying()
-                                                    else onPlayOnlineTrack(onlineHistoryTracks, track)
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                                if (localPlayedHistory.isNotEmpty()) {
-                                    items(localPlayedHistory, key = { "lib_hist_loc_${it.fingerprint}" }) { track ->
-                                        TrackRowItem(
-                                            track = track,
-                                            isCurrent = currentTrack?.fingerprint == track.fingerprint,
-                                            isPlaying = isPlaying,
-                                            onClick = { onPlayTrack(track, localPlayedHistory) },
-                                            onMoreClick = { onTrackMore(track) },
-                                            modifier = Modifier.padding(horizontal = 8.dp)
-                                        )
-                                    }
-                                }
-                            }
-
                             if (searchQuery.isBlank() && !isOfflineMode && (onlineGenreRelatedTracks.isNotEmpty() || isLoadingRelated)) {
                                 item(key = "lib_related_hdr") {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "More from your genre",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = atm.textPrimary
-                                            )
-                                            Text(
-                                                text = if (onlineRelatedGenreLabel.isNotBlank()) {
-                                                    "Random picks · $onlineRelatedGenreLabel"
-                                                } else {
-                                                    "Random picks based on your history"
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = atm.textSecondary
-                                            )
-                                        }
-                                        IconButton(
+                                        FilterChip(
+                                            selected = true,
                                             onClick = onRefreshRelated,
-                                            modifier = Modifier.testTag("library_shuffle_related_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Shuffle,
-                                                contentDescription = "Shuffle genre picks",
-                                                tint = atm.primary,
-                                                modifier = Modifier.size(20.dp)
+                                            label = { Text("Familiar", style = MaterialTheme.typography.labelLarge) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = glassTokens.pillActiveFill,
+                                                selectedLabelColor = glassTokens.accentCyan,
+                                                containerColor = glassTokens.pillUnselectedFill,
+                                                labelColor = glassTokens.textSecondary
+                                            ),
+                                            border = FilterChipDefaults.filterChipBorder(
+                                                enabled = true,
+                                                selected = true,
+                                                borderColor = glassTokens.rimTopColor.copy(alpha = 0.45f),
+                                                selectedBorderColor = glassTokens.activeRimTopColor
+                                            ),
+                                            modifier = Modifier.testTag("library_option_familiar")
+                                        )
+                                        Text(
+                                            text = if (onlineRelatedGenreLabel.isNotBlank()) onlineRelatedGenreLabel else "Fresh picks",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = atm.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isLoadingRelated) {
+                                            CircularProgressIndicator(
+                                                color = atm.primary,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.padding(end = 12.dp).size(18.dp)
                                             )
+                                        } else {
+                                            IconButton(
+                                                onClick = onRefreshRelated,
+                                                modifier = Modifier.testTag("library_shuffle_related_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Shuffle,
+                                                    contentDescription = "Refresh Familiar picks",
+                                                    tint = atm.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,13 +26,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.EnhancedEncryption
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -78,6 +82,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.NoMediaLoopVideo
+import com.example.video.VaultAutoLockMode
+import com.example.video.VaultCooldownPolicy
 import com.example.video.VaultVideoEntry
 import com.example.video.VideoFormatUtils
 
@@ -99,17 +105,19 @@ fun PrivateVaultLockScreen(
     onSetupConfirm: (password: String) -> Unit,
     onUnlockAttempt: (password: String) -> Unit,
     onCancel: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cooldownRemainingMs: Long = 0L
 ) {
     var password by remember(isSetupMode) { mutableStateOf("") }
     var confirmPassword by remember(isSetupMode) { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var localError by remember(isSetupMode, errorMessage) { mutableStateOf<String?>(null) }
 
+    val isCoolingDown = !isSetupMode && cooldownRemainingMs > 0L
     val displayedError = localError ?: errorMessage
 
     fun submit() {
-        if (isBusy) return
+        if (isBusy || isCoolingDown) return
         if (isSetupMode) {
             when {
                 password.length < 4 -> localError = "Enter at least 4 characters or digits."
@@ -255,7 +263,36 @@ fun PrivateVaultLockScreen(
                     )
                 }
 
-                if (!displayedError.isNullOrBlank()) {
+                if (isCoolingDown) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vault_cooldown_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Timer,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Too many attempts · Retry in ${VaultCooldownPolicy.formatCooldownSeconds(cooldownRemainingMs)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color(0xFFF59E0B),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else if (!displayedError.isNullOrBlank()) {
                     Text(
                         text = displayedError,
                         style = MaterialTheme.typography.labelMedium,
@@ -269,11 +306,13 @@ fun PrivateVaultLockScreen(
 
                 Button(
                     onClick = { submit() },
-                    enabled = !isBusy,
+                    enabled = !isBusy && !isCoolingDown,
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = VaultCyan,
-                        contentColor = Color(0xFF041016)
+                        contentColor = Color(0xFF041016),
+                        disabledContainerColor = VaultCyan.copy(alpha = 0.35f),
+                        disabledContentColor = Color.White.copy(alpha = 0.6f)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -288,7 +327,11 @@ fun PrivateVaultLockScreen(
                         )
                     } else {
                         Text(
-                            text = if (isSetupMode) "Create & Unlock" else "Unlock Vault",
+                            text = when {
+                                isSetupMode -> "Create & Unlock"
+                                isCoolingDown -> "Locked (${VaultCooldownPolicy.formatCooldownSeconds(cooldownRemainingMs)})"
+                                else -> "Unlock Vault"
+                            },
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -318,9 +361,12 @@ fun PrivateVaultContent(
     onRestoreEntry: (VaultVideoEntry) -> Unit,
     onDeleteEntry: (VaultVideoEntry) -> Unit,
     onLockNow: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    autoLockMode: VaultAutoLockMode = VaultAutoLockMode.IMMEDIATE,
+    onChangeAutoLockMode: (VaultAutoLockMode) -> Unit = {}
 ) {
     val context = LocalContext.current
+    var showAutoLockMenu by remember { mutableStateOf(false) }
     DisposableEffect(context) {
         val win = context.findVaultActivity()?.window
         val hadSecure = win != null && (win.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
@@ -335,7 +381,7 @@ fun PrivateVaultContent(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Security banner showing active AES-256 protection + quick Lock button
+        // Security banner showing active AES-256 protection, auto-lock timeout picker & quick Lock button
         Surface(
             color = Color(0xFF0E1D28),
             border = BorderStroke(0.8.dp, VaultCyan.copy(alpha = 0.28f)),
@@ -347,9 +393,9 @@ fun PrivateVaultContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.EnhancedEncryption,
@@ -357,18 +403,63 @@ fun PrivateVaultContent(
                     tint = VaultCyan,
                     modifier = Modifier.size(18.dp)
                 )
-                Text(
-                    text = "AES-256 Encrypted · Auto-locks on exit",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color(0xFFE2E8F0),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Box(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showAutoLockMenu = true }
+                            .padding(horizontal = 6.dp)
+                            .testTag("vault_autolock_selector"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Auto-lock: ${autoLockMode.label}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color(0xFFE2E8F0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Change auto-lock timeout",
+                            tint = VaultMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showAutoLockMenu,
+                        onDismissRequest = { showAutoLockMenu = false },
+                        containerColor = Color(0xFF151C28)
+                    ) {
+                        VaultAutoLockMode.entries.forEach { mode ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = mode.label,
+                                        color = if (mode == autoLockMode) VaultCyan else Color.White,
+                                        fontWeight = if (mode == autoLockMode) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = {
+                                    if (mode == autoLockMode) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = VaultCyan)
+                                    }
+                                },
+                                onClick = {
+                                    onChangeAutoLockMode(mode)
+                                    showAutoLockMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
                 TextButton(
                     onClick = onLockNow,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("vault_lock_now_button")
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_lock_now_button")
                 ) {
                     Icon(Icons.Rounded.Lock, contentDescription = null, tint = VaultCyan, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))

@@ -244,20 +244,29 @@ fun LandscapeFullscreenVisualizerOverlay(
             .then(swipeModifier)
             .testTag("np_fullscreen_visualizer_root")
     ) {
-        // 1. Song thumbnail glowing softly behind every fullscreen visualizer
+        val isFullSimple = visualizerStyle == VisualizerStyle.FULL_SIMPLE
+        // 1. Song thumbnail (crisp & unblurred for Full Simple, softly blurred behind visualizers otherwise)
         val fsThumb = onlineThumbnailUrl?.takeIf { it.isNotBlank() }
         if (fsThumb != null) {
             coil.compose.AsyncImage(
-                model = fsThumb,
-                contentDescription = null,
+                model = if (isFullSimple) {
+                    com.example.online.OnlineArtworkUtils.upgradeArtworkUrl(fsThumb, targetSizePx = 1080)
+                } else {
+                    fsThumb
+                },
+                contentDescription = if (isFullSimple) "Artwork for ${track.title}" else null,
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = 1.06f
-                        scaleY = 1.06f
-                    }
-                    .blur(radius = 8.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+                modifier = if (isFullSimple) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.06f
+                            scaleY = 1.06f
+                        }
+                        .blur(radius = 8.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+                }
             )
         } else {
             TrackArtwork(
@@ -265,46 +274,49 @@ fun LandscapeFullscreenVisualizerOverlay(
                 title = track.title,
                 cornerRadius = 0.dp,
                 fingerprint = track.fingerprint,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = 1.06f
-                        scaleY = 1.06f
-                    }
-                    .blur(radius = 8.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+                modifier = if (isFullSimple) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.06f
+                            scaleY = 1.06f
+                        }
+                        .blur(radius = 8.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+                }
             )
         }
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = if (atm.mode == AtmosphereMode.OLED_NEON) 0.56f else 0.42f))
-        )
-        if (atm.mode != AtmosphereMode.OLED_NEON) {
+        if (!isFullSimple) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                atm.glowPrimary.copy(
-                                    alpha = ((0.20f + visualizerFrame.beatPulse * 0.22f) * visualizerSettings.glow)
-                                        .coerceIn(0.06f, 0.46f)
-                                ),
-                                atm.glowSecondary.copy(alpha = 0.08f),
-                                Color.Transparent
-                            ),
-                            radius = 1200f
-                        )
-                    )
+                    .background(Color.Black.copy(alpha = if (atm.mode == AtmosphereMode.OLED_NEON) 0.56f else 0.42f))
             )
+            if (atm.mode != AtmosphereMode.OLED_NEON) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    atm.glowPrimary.copy(
+                                        alpha = ((0.20f + visualizerFrame.beatPulse * 0.22f) * visualizerSettings.glow)
+                                            .coerceIn(0.06f, 0.46f)
+                                    ),
+                                    atm.glowSecondary.copy(alpha = 0.08f),
+                                    Color.Transparent
+                                ),
+                                radius = 1200f
+                            )
+                        )
+                )
+            }
         }
 
         // 2. Full-screen Beat Visualizer canvas filling the horizontal viewport
-        val activeAccent = studioAccent ?: atm.primary
-        val activeSecondary = studioSecondaryAccent ?: atm.secondary
         val isEye = visualizerStyle.isEyePreset()
-        val isStudioPreset = isEye ||
-            visualizerStyle == VisualizerStyle.NEON_MATRIX
+        val isStudioPreset = isEye || isFullSimple
 
         when {
             isEye -> UchihaEyeVisualizer(
@@ -321,14 +333,7 @@ fun LandscapeFullscreenVisualizerOverlay(
                 },
                 modifier = Modifier.fillMaxSize()
             )
-            visualizerStyle == VisualizerStyle.NEON_MATRIX -> NeonMatrixLiquidFloorVisualizer(
-                track = track,
-                frame = visualizerFrame,
-                isPlaying = isPlaying,
-                progressFraction = progressFraction,
-                accent = activeAccent,
-                secondaryAccent = activeSecondary,
-                settings = visualizerSettings,
+            isFullSimple -> Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clickable(

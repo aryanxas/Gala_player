@@ -12,10 +12,9 @@ enum class AtmosphereMode(val displayName: String, val subtitle: String) {
 enum class VisualizerStyle(val displayName: String) {
     MADARA("Madara Morph"),
     HALO("Radial Halo"),
-    NEON_MATRIX("Neon Matrix"),
+    FULL_SIMPLE("Full Simple"),
     BARS("Spectrum Bars"),
-    WAVE("Mirror Wave"),
-    HORIZON("Beat Horizon")
+    RIBBON("Ribbon Wave")
 }
 
 fun VisualizerStyle.isEyePreset(): Boolean =

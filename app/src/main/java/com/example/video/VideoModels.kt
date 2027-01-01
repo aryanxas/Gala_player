@@ -82,6 +82,70 @@ enum class VideoFilterScope(val label: String) {
     HIDDEN("Hidden folders")
 }
 
+enum class SubtitleSize(val label: String, val fontSp: Float, val lineHeightSp: Float) {
+    SMALL("Small", 13f, 18f),
+    MEDIUM("Medium", 15f, 21f),
+    LARGE("Large", 18f, 25f),
+    EXTRA_LARGE("XL", 22f, 30f);
+
+    companion object {
+        fun fromName(raw: String?): SubtitleSize =
+            entries.firstOrNull { it.name == raw } ?: MEDIUM
+    }
+}
+
+enum class SubtitleColorPreset(val label: String, val argb: Long) {
+    WHITE("White", 0xFFFFFFFFL),
+    YELLOW("Yellow", 0xFFFFE066L),
+    CYAN("Cyan", 0xFF67E8F9L),
+    GREEN("Green", 0xFF86EFACL);
+
+    companion object {
+        fun fromName(raw: String?): SubtitleColorPreset =
+            entries.firstOrNull { it.name == raw } ?: WHITE
+    }
+}
+
+enum class SubtitleBgMode(val label: String, val alpha: Float) {
+    NONE("None", 0f),
+    SOFT("Soft", 0.56f),
+    DARK("Dark", 0.84f);
+
+    companion object {
+        fun fromName(raw: String?): SubtitleBgMode =
+            entries.firstOrNull { it.name == raw } ?: SOFT
+    }
+}
+
+enum class SubtitlePosition(val label: String) {
+    BOTTOM("Bottom"),
+    MID_LOWER("Lower-Mid"),
+    TOP("Top");
+
+    companion object {
+        fun fromName(raw: String?): SubtitlePosition =
+            entries.firstOrNull { it.name == raw } ?: BOTTOM
+    }
+}
+
+data class VideoSubtitleStyle(
+    val size: SubtitleSize = SubtitleSize.MEDIUM,
+    val color: SubtitleColorPreset = SubtitleColorPreset.WHITE,
+    val background: SubtitleBgMode = SubtitleBgMode.SOFT,
+    val position: SubtitlePosition = SubtitlePosition.BOTTOM
+)
+
+data class VideoTrackMemory(
+    val audioTrackId: String? = null,
+    val audioLanguage: String? = null,
+    val subtitleTrackId: String? = null,
+    val subtitleLanguage: String? = null,
+    val subtitlesEnabled: Boolean? = null,
+    val externalSubtitleUri: String? = null,
+    val externalSubtitleName: String? = null,
+    val subtitleOffsetMs: Long = 0L
+)
+
 data class VideoPlayerSettings(
     val showNomediaFiles: Boolean = false,
     val showHiddenFiles: Boolean = false,
@@ -108,7 +172,9 @@ data class VideoPlayerSettings(
     val showFloatingPlayButton: Boolean = true,
     val isGridLayout: Boolean = false,
     val sortField: VideoSortField = VideoSortField.NAME,
-    val sortAscending: Boolean = true
+    val sortAscending: Boolean = true,
+    val subtitleStyle: VideoSubtitleStyle = VideoSubtitleStyle(),
+    val vaultAutoLockMode: VaultAutoLockMode = VaultAutoLockMode.IMMEDIATE
 )
 
 object VideoFormatUtils {

@@ -24,6 +24,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class BrowserTabState(
     val id: String = UUID.randomUUID().toString(),
@@ -88,6 +90,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _showDimmerOverlay = MutableStateFlow(false)
     val showDimmerOverlay: StateFlow<Boolean> = _showDimmerOverlay.asStateFlow()
+
+    private val blockedCounters = ConcurrentHashMap<String, AtomicInteger>()
+    private val totalBlockedCounter = AtomicInteger(0)
+
+    private val _blockedCountByTab = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val blockedCountByTab: StateFlow<Map<String, Int>> = _blockedCountByTab.asStateFlow()
+
+    private val _totalBlockedCount = MutableStateFlow(0)
+    val totalBlockedCount: StateFlow<Int> = _totalBlockedCount.asStateFlow()
 
     val activeTab: BrowserTabState
         get() = _tabs.value.firstOrNull { it.id == _activeTabId.value } ?: _tabs.value.first()
@@ -167,6 +178,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun closeTab(tabId: String) {
         val closing = _tabs.value.firstOrNull { it.id == tabId }
         val current = _tabs.value
+        blockedCounters.remove(tabId)
+        _blockedCountByTab.update { it - tabId }
         if (current.size <= 1) {
             if (closing?.isSecret == true) {
                 val fresh = BrowserTabState(isSecret = false)
@@ -447,6 +460,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun setBrightness(level: Float) {
         viewModelScope.launch { prefsRepo.setBrowserBrightness(level.coerceIn(0.20f, 1.0f)) }
+    }
+
+    fun setShieldsEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setBrowserShieldsEnabled(enabled) }
+    }
+
+    fun setShieldsEnabledForHost(host: String, enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setBrowserShieldsHostEnabled(host, enabled) }
+    }
+
+    fun recordBlockedRequest(tabId: String) {
+        val nextTabCount = blockedCounters.computeIfAbsent(tabId) { AtomicInteger(0) }.incrementAndGet()
+        val nextTotal = totalBlockedCounter.incrementAndGet()
+        _blockedCountByTab.update { it + (tabId to nextTabCount) }
+        _totalBlockedCount.value = nextTotal
+    }
+
+    fun resetBlockedCount(tabId: String) {
+        blockedCounters[tabId]?.set(0)
+        _blockedCountByTab.update { if (it[tabId] == 0) it else it + (tabId to 0) }
     }
 
     fun setSearchEngine(template: String) {

@@ -60,6 +60,8 @@ data class GalaPreferences(
     val browserBrightness: Float = 1.0f,
     val browserSearchEngine: String = "https://www.google.com/search?q=",
     val browserDownloadThreads: Int = 8,
+    val browserShieldsEnabled: Boolean = true,
+    val browserShieldsDisabledHosts: Set<String> = emptySet(),
     val updateRepoSlug: String = AppPreferencesRepository.DEFAULT_UPDATE_REPO_SLUG,
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheckMs: Long = 0L,
@@ -88,7 +90,14 @@ data class GalaPreferences(
     val videoQualityPreference: com.example.playback.VideoQualityPreference = com.example.playback.VideoQualityPreference.DEFAULT,
     val audioQualityPreference: com.example.playback.AudioQualityPreference = com.example.playback.AudioQualityPreference.DEFAULT,
     val offlineMediaCacheMaxMb: Int = 500,
-    val portraitQuickActionsCsv: String = AppPreferencesRepository.DEFAULT_PORTRAIT_QUICK_ACTIONS
+    val portraitQuickActionsCsv: String = AppPreferencesRepository.DEFAULT_PORTRAIT_QUICK_ACTIONS,
+    val earbudSingleTapAction: com.example.playback.EarbudTapAction = com.example.playback.EarbudTapAction.PLAY_PAUSE,
+    val earbudDoubleTapAction: com.example.playback.EarbudTapAction = com.example.playback.EarbudTapAction.PAUSE_STOP,
+    val earbudTripleTapAction: com.example.playback.EarbudTapAction = com.example.playback.EarbudTapAction.NEXT,
+    val homeSeedTitle: String = "",
+    val homeSeedArtist: String = "",
+    val homeSeedQuery: String = "",
+    val homeSeedVideoId: String = ""
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -136,6 +145,8 @@ class AppPreferencesRepository(private val context: Context) {
         val BROWSER_BRIGHTNESS = floatPreferencesKey("browser_brightness")
         val BROWSER_SEARCH_ENGINE = stringPreferencesKey("browser_search_engine")
         val BROWSER_DOWNLOAD_THREADS = intPreferencesKey("browser_download_threads")
+        val BROWSER_SHIELDS_ENABLED = booleanPreferencesKey("browser_shields_enabled")
+        val BROWSER_SHIELDS_DISABLED_HOSTS = stringSetPreferencesKey("browser_shields_disabled_hosts")
         val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK = longPreferencesKey("last_update_check_ms")
@@ -178,6 +189,13 @@ class AppPreferencesRepository(private val context: Context) {
         val AUDIO_QUALITY_PREFERENCE = stringPreferencesKey("audio_quality_preference")
         val OFFLINE_MEDIA_CACHE_MAX_MB = intPreferencesKey("offline_media_cache_max_mb")
         val PORTRAIT_QUICK_ACTIONS = stringPreferencesKey("portrait_quick_actions_csv")
+        val EARBUD_SINGLE_TAP = stringPreferencesKey("earbud_single_tap_action")
+        val EARBUD_DOUBLE_TAP = stringPreferencesKey("earbud_double_tap_action")
+        val EARBUD_TRIPLE_TAP = stringPreferencesKey("earbud_triple_tap_action")
+        val HOME_SEED_TITLE = stringPreferencesKey("home_seed_title")
+        val HOME_SEED_ARTIST = stringPreferencesKey("home_seed_artist")
+        val HOME_SEED_QUERY = stringPreferencesKey("home_seed_query")
+        val HOME_SEED_VIDEO_ID = stringPreferencesKey("home_seed_video_id")
     }
 
     val preferences: Flow<GalaPreferences> = context.galaDataStore.data.map { prefs ->
@@ -208,7 +226,11 @@ class AppPreferencesRepository(private val context: Context) {
             dynamicArtEnabled = prefs[Keys.DYNAMIC_ART] ?: true,
             offlineMode = prefs[Keys.OFFLINE_MODE] ?: false,
             visualizerStyle = prefs[Keys.VISUALIZER_STYLE]?.let { name ->
-                VisualizerStyle.entries.firstOrNull { it.name == name }
+                when (name) {
+                    "NEON_MATRIX" -> VisualizerStyle.FULL_SIMPLE
+                    "WAVE", "HORIZON" -> VisualizerStyle.RIBBON
+                    else -> VisualizerStyle.entries.firstOrNull { it.name == name }
+                }
             } ?: VisualizerStyle.HALO,
             eyeLayoutMode = prefs[Keys.EYE_LAYOUT_MODE] ?: "AUTO",
             eyeSpinIntensity = prefs[Keys.EYE_SPIN_INTENSITY] ?: "SYNC",
@@ -242,6 +264,8 @@ class AppPreferencesRepository(private val context: Context) {
                 }
             },
             browserDownloadThreads = (prefs[Keys.BROWSER_DOWNLOAD_THREADS] ?: 8).coerceIn(1, 16),
+            browserShieldsEnabled = prefs[Keys.BROWSER_SHIELDS_ENABLED] ?: true,
+            browserShieldsDisabledHosts = prefs[Keys.BROWSER_SHIELDS_DISABLED_HOSTS] ?: emptySet(),
             updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.takeIf { it.isNotBlank() } ?: DEFAULT_UPDATE_REPO_SLUG,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK] ?: 0L,
@@ -285,7 +309,23 @@ class AppPreferencesRepository(private val context: Context) {
             videoQualityPreference = com.example.playback.VideoQualityPreference.fromStorage(prefs[Keys.VIDEO_QUALITY_PREFERENCE]),
             audioQualityPreference = com.example.playback.AudioQualityPreference.fromStorage(prefs[Keys.AUDIO_QUALITY_PREFERENCE]),
             offlineMediaCacheMaxMb = (prefs[Keys.OFFLINE_MEDIA_CACHE_MAX_MB] ?: 500).coerceIn(100, 4096),
-            portraitQuickActionsCsv = prefs[Keys.PORTRAIT_QUICK_ACTIONS] ?: DEFAULT_PORTRAIT_QUICK_ACTIONS
+            portraitQuickActionsCsv = prefs[Keys.PORTRAIT_QUICK_ACTIONS] ?: DEFAULT_PORTRAIT_QUICK_ACTIONS,
+            earbudSingleTapAction = com.example.playback.EarbudTapAction.fromStorage(
+                prefs[Keys.EARBUD_SINGLE_TAP],
+                com.example.playback.EarbudTapAction.PLAY_PAUSE
+            ),
+            earbudDoubleTapAction = com.example.playback.EarbudTapAction.fromStorage(
+                prefs[Keys.EARBUD_DOUBLE_TAP],
+                com.example.playback.EarbudTapAction.PAUSE_STOP
+            ),
+            earbudTripleTapAction = com.example.playback.EarbudTapAction.fromStorage(
+                prefs[Keys.EARBUD_TRIPLE_TAP],
+                com.example.playback.EarbudTapAction.NEXT
+            ),
+            homeSeedTitle = prefs[Keys.HOME_SEED_TITLE] ?: "",
+            homeSeedArtist = prefs[Keys.HOME_SEED_ARTIST] ?: "",
+            homeSeedQuery = prefs[Keys.HOME_SEED_QUERY] ?: "",
+            homeSeedVideoId = prefs[Keys.HOME_SEED_VIDEO_ID] ?: ""
         )
     }.distinctUntilChanged()
 
@@ -529,6 +569,24 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setBrowserDownloadThreads(threads: Int) {
         context.galaDataStore.edit { it[Keys.BROWSER_DOWNLOAD_THREADS] = threads.coerceIn(1, 16) }
+    }
+
+    suspend fun setBrowserShieldsEnabled(enabled: Boolean) {
+        context.galaDataStore.edit { it[Keys.BROWSER_SHIELDS_ENABLED] = enabled }
+    }
+
+    suspend fun setBrowserShieldsHostEnabled(host: String, enabled: Boolean) {
+        val clean = com.example.browser.BrowserShieldsEngine.normalizeHost(host)
+        if (clean.isEmpty()) return
+        context.galaDataStore.edit { prefs ->
+            val current = (prefs[Keys.BROWSER_SHIELDS_DISABLED_HOSTS] ?: emptySet()).toMutableSet()
+            if (enabled) {
+                current.remove(clean)
+            } else {
+                current.add(clean)
+            }
+            prefs[Keys.BROWSER_SHIELDS_DISABLED_HOSTS] = current
+        }
     }
 
     suspend fun setUpdateRepoSlug(slug: String) {
@@ -800,5 +858,35 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setPortraitQuickActionsCsv(csv: String) {
         context.galaDataStore.edit { it[Keys.PORTRAIT_QUICK_ACTIONS] = csv }
+    }
+
+    suspend fun setEarbudSingleTapAction(action: com.example.playback.EarbudTapAction) {
+        context.galaDataStore.edit { it[Keys.EARBUD_SINGLE_TAP] = action.name }
+    }
+
+    suspend fun setEarbudDoubleTapAction(action: com.example.playback.EarbudTapAction) {
+        context.galaDataStore.edit { it[Keys.EARBUD_DOUBLE_TAP] = action.name }
+    }
+
+    suspend fun setEarbudTripleTapAction(action: com.example.playback.EarbudTapAction) {
+        context.galaDataStore.edit { it[Keys.EARBUD_TRIPLE_TAP] = action.name }
+    }
+
+    suspend fun setHomeSeed(title: String, artist: String, query: String, videoId: String = "") {
+        context.galaDataStore.edit {
+            it[Keys.HOME_SEED_TITLE] = title.trim()
+            it[Keys.HOME_SEED_ARTIST] = artist.trim()
+            it[Keys.HOME_SEED_QUERY] = query.trim()
+            it[Keys.HOME_SEED_VIDEO_ID] = videoId.trim()
+        }
+    }
+
+    suspend fun clearHomeSeed() {
+        context.galaDataStore.edit {
+            it.remove(Keys.HOME_SEED_TITLE)
+            it.remove(Keys.HOME_SEED_ARTIST)
+            it.remove(Keys.HOME_SEED_QUERY)
+            it.remove(Keys.HOME_SEED_VIDEO_ID)
+        }
     }
 }

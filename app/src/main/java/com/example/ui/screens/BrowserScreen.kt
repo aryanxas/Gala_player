@@ -81,6 +81,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -141,6 +142,7 @@ import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.browser.BrowserShieldsEngine
 import com.example.browser.LiveDownloadState
 import com.example.data.local.BrowserDownloadEntity
 import com.example.data.local.BrowserShortcutEntity
@@ -209,6 +211,8 @@ fun BrowserScreen(
     val isFullscreen by browserViewModel.isFullscreen.collectAsStateWithLifecycle()
     val toolbarCollapsed by browserViewModel.toolbarCollapsed.collectAsStateWithLifecycle()
     val showDimmerOverlay by browserViewModel.showDimmerOverlay.collectAsStateWithLifecycle()
+    val blockedCountByTab by browserViewModel.blockedCountByTab.collectAsStateWithLifecycle()
+    val totalBlockedCount by browserViewModel.totalBlockedCount.collectAsStateWithLifecycle()
 
     val activeTab = remember(tabs, activeTabId) {
         tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
@@ -245,11 +249,26 @@ fun BrowserScreen(
     var shortcutToDelete by remember { mutableStateOf<BrowserShortcutEntity?>(null) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showOnlineBubbleControls by remember { mutableStateOf(false) }
+    var showShieldsSheet by remember { mutableStateOf(false) }
 
     val anyOverlayOpen = showOverflowMenu || showTabSwitcher || showSettingsSheet ||
         showHistorySheet || showStarredSheet || showDownloadsPage ||
         showAddBookmarkDialog || shortcutToDelete != null || showClearDataDialog ||
-        showDimmerOverlay || jsDialogRequest != null || customVideoView != null
+        showDimmerOverlay || jsDialogRequest != null || customVideoView != null ||
+        showShieldsSheet
+
+    val activeSiteHost = remember(activeTab.url) {
+        if (activeTab.url.startsWith("http://") || activeTab.url.startsWith("https://")) {
+            BrowserShieldsEngine.normalizeHost(activeTab.url)
+        } else {
+            ""
+        }
+    }
+    val shieldsSiteEnabled = remember(activeSiteHost, prefs.browserShieldsDisabledHosts) {
+        activeSiteHost.isEmpty() || activeSiteHost !in prefs.browserShieldsDisabledHosts
+    }
+    val shieldsActiveForPage = prefs.browserShieldsEnabled && shieldsSiteEnabled
+    val activeTabBlockedCount = blockedCountByTab[activeTab.id] ?: 0
 
     val isBookmarked = remember(shortcuts, activeTab.url) {
         val norm = activeTab.url.trimEnd('/')
@@ -452,6 +471,7 @@ fun BrowserScreen(
         when {
             customVideoView != null -> exitCustomVideoView()
             showOverflowMenu -> showOverflowMenu = false
+            showShieldsSheet -> showShieldsSheet = false
             showSettingsSheet -> showSettingsSheet = false
             showHistorySheet -> showHistorySheet = false
             showStarredSheet -> showStarredSheet = false
@@ -676,6 +696,53 @@ fun BrowserScreen(
                                             contentDescription = if (activeTab.isLoading) "Stop loading" else "Clear address",
                                             tint = GalaBrowserTextMuted,
                                             modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Shields / Ad Blocker button with live blocked counter badge
+                        IconButton(
+                            onClick = {
+                                feedback?.buttonTap()
+                                showShieldsSheet = true
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("browser_shields_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shield,
+                                    contentDescription = if (shieldsActiveForPage) {
+                                        "Shields on, $activeTabBlockedCount blocked"
+                                    } else {
+                                        "Shields off"
+                                    },
+                                    tint = if (shieldsActiveForPage) chromeAccent else GalaBrowserTextMuted,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                                if (shieldsActiveForPage && activeTabBlockedCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(start = 10.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFF06131A))
+                                            .border(0.7.dp, chromeAccent, RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 3.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (activeTabBlockedCount > 99) "99+" else activeTabBlockedCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                lineHeight = 10.sp
+                                            ),
+                                            color = chromeAccent,
+                                            maxLines = 1
                                         )
                                     }
                                 }
@@ -969,10 +1036,14 @@ fun BrowserScreen(
                             pendingUrl = pendingUrl,
                             desktopSite = prefs.browserDesktopSiteDefault,
                             darkMode = prefs.browserDarkModeEnabled,
+                            shieldsEnabled = prefs.browserShieldsEnabled,
+                            shieldsDisabledHosts = prefs.browserShieldsDisabledHosts,
                             isSecret = activeTab.isSecret,
                             webViewGeneration = webViewGeneration,
                             webViewPool = webViewPool,
                             isLifecycleResumed = isLifecycleResumed,
+                            onBlockedRequest = browserViewModel::recordBlockedRequest,
+                            onResetBlockedCount = browserViewModel::resetBlockedCount,
                             onConsumePendingUrl = { browserViewModel.clearPendingUrl() },
                             onWebViewReady = { webViewRef = it },
                             onStateChange = { tabId, title, url, progress, loading, back, fwd, allowBlankTitle ->
@@ -1269,10 +1340,23 @@ fun BrowserScreen(
             isFullscreen = isFullscreen,
             keepAwake = prefs.browserKeepAwake,
             rotationLocked = prefs.browserRotationLocked,
+            shieldsActive = shieldsActiveForPage,
+            shieldsBlockedCount = activeTabBlockedCount,
+            onOpenShields = { showShieldsSheet = true },
             onNewTab = { browserViewModel.newTab(isSecret = false) },
             onNewSecretTab = { browserViewModel.newTab(isSecret = true) },
             onDownloads = { showDownloadsPage = true },
-            onReload = { webViewRef?.reload() },
+            onReload = {
+                val entry = webViewPool[activeTab.id]
+                val wv = entry?.webView ?: webViewRef
+                if (wv != null) {
+                    if (!activeTab.isSecret) {
+                        entry?.manualReloadPending = true
+                        wv.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    }
+                    wv.reload()
+                }
+            },
             onToggleAutoScroll = {
                 if (activeTab.url.isBlank()) {
                     onShowMessage("Open a page to use auto scroll")
@@ -1401,6 +1485,57 @@ fun BrowserScreen(
         }
     }
 
+    // Browser Shields Sheet (Brave-style controls & counter)
+    if (showShieldsSheet) {
+        BrowserShieldsSheet(
+            siteHost = activeSiteHost,
+            globalEnabled = prefs.browserShieldsEnabled,
+            siteEnabled = shieldsSiteEnabled,
+            pageBlockedCount = activeTabBlockedCount,
+            totalBlockedCount = totalBlockedCount,
+            onToggleSite = { enabled ->
+                if (activeSiteHost.isNotBlank()) {
+                    browserViewModel.setShieldsEnabledForHost(activeSiteHost, enabled)
+                    webViewPool[activeTab.id]?.let { entry ->
+                        val active = prefs.browserShieldsEnabled && enabled
+                        entry.shieldsActive = active
+                        runCatching {
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(
+                                entry.webView,
+                                !entry.isSecret && !active
+                            )
+                        }
+                        if (activeTab.url.isNotBlank()) {
+                            browserViewModel.resetBlockedCount(activeTab.id)
+                            entry.webView.reload()
+                        }
+                    }
+                    onShowMessage(if (enabled) "Shields ON for $activeSiteHost" else "Shields OFF for $activeSiteHost")
+                }
+            },
+            onToggleGlobal = { enabled ->
+                browserViewModel.setShieldsEnabled(enabled)
+                webViewPool.values.forEach { entry ->
+                    val entryHost = BrowserShieldsEngine.normalizeHost(entry.currentPageHost)
+                    val active = enabled && (entryHost.isEmpty() || entryHost !in prefs.browserShieldsDisabledHosts)
+                    entry.shieldsActive = active
+                    runCatching {
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(
+                            entry.webView,
+                            !entry.isSecret && !active
+                        )
+                    }
+                }
+                if (activeTab.url.isNotBlank()) {
+                    browserViewModel.resetBlockedCount(activeTab.id)
+                    webViewRef?.reload()
+                }
+                onShowMessage(if (enabled) "Shields enabled globally" else "Shields paused globally")
+            },
+            onDismiss = { showShieldsSheet = false }
+        )
+    }
+
     // Browser Settings Bottom Sheet (Screenshot 5)
     if (showSettingsSheet) {
         BrowserSettingsSheet(
@@ -1411,6 +1546,24 @@ fun BrowserScreen(
                 // User-Agent update and reload are coordinated inside BrowserWebViewPane
                 // once the updated preference reaches composition.
                 browserViewModel.setDesktopSite(enabled)
+            },
+            onToggleShields = { enabled ->
+                browserViewModel.setShieldsEnabled(enabled)
+                webViewPool.values.forEach { entry ->
+                    val entryHost = BrowserShieldsEngine.normalizeHost(entry.currentPageHost)
+                    val active = enabled && (entryHost.isEmpty() || entryHost !in prefs.browserShieldsDisabledHosts)
+                    entry.shieldsActive = active
+                    runCatching {
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(
+                            entry.webView,
+                            !entry.isSecret && !active
+                        )
+                    }
+                }
+                if (activeTab.url.isNotBlank()) {
+                    browserViewModel.resetBlockedCount(activeTab.id)
+                    webViewRef?.reload()
+                }
             },
             onSelectDownloadThreads = browserViewModel::setDownloadThreads,
             onDismiss = { showSettingsSheet = false }
@@ -1627,7 +1780,10 @@ private class PooledWebViewEntry(
     var lastReportedProgress: Int = -1,
     var lastReportedLoading: Boolean? = null,
     var lastReportedUrl: String? = null,
-    var isRendererDead: Boolean = false
+    var isRendererDead: Boolean = false,
+    @Volatile var shieldsActive: Boolean = true,
+    @Volatile var currentPageHost: String = "",
+    @Volatile var manualReloadPending: Boolean = false
 )
 
 private val NOOP_WEB_VIEW_CLIENT = WebViewClient()
@@ -1855,10 +2011,14 @@ private fun BrowserWebViewPane(
     pendingUrl: Pair<String, Long>?,
     desktopSite: Boolean,
     darkMode: Boolean,
+    shieldsEnabled: Boolean,
+    shieldsDisabledHosts: Set<String>,
     isSecret: Boolean,
     webViewGeneration: Int,
     webViewPool: LinkedHashMap<String, PooledWebViewEntry>,
     isLifecycleResumed: Boolean,
+    onBlockedRequest: (tabId: String) -> Unit,
+    onResetBlockedCount: (tabId: String) -> Unit,
     onConsumePendingUrl: () -> Unit,
     onWebViewReady: (WebView?) -> Unit,
     onStateChange: (
@@ -1906,6 +2066,10 @@ private fun BrowserWebViewPane(
     val currentOnHideCustomView by rememberUpdatedState(onHideCustomView)
     val currentOnStartDownload by rememberUpdatedState(onStartDownload)
     val currentOnRenderProcessCrash by rememberUpdatedState(onRenderProcessCrash)
+    val currentOnBlockedRequest by rememberUpdatedState(onBlockedRequest)
+    val currentOnResetBlockedCount by rememberUpdatedState(onResetBlockedCount)
+    val currentShieldsEnabled by rememberUpdatedState(shieldsEnabled)
+    val currentShieldsDisabledHosts by rememberUpdatedState(shieldsDisabledHosts)
 
     LaunchedEffect(pendingUrl, tabId, webViewGeneration) {
         val (url, _) = pendingUrl ?: return@LaunchedEffect
@@ -1938,7 +2102,7 @@ private fun BrowserWebViewPane(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = !entryIsSecret
-                databaseEnabled = false
+                databaseEnabled = !entryIsSecret
                 allowFileAccess = false
                 allowContentAccess = false
                 @Suppress("DEPRECATION")
@@ -1956,7 +2120,7 @@ private fun BrowserWebViewPane(
                 useWideViewPort = true
                 textZoom = 100
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                cacheMode = if (entryIsSecret) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+                cacheMode = if (entryIsSecret) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_CACHE_ELSE_NETWORK
                 userAgentString = if (desktopSite) DESKTOP_USER_AGENT else null
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     offscreenPreRaster = true
@@ -1968,8 +2132,17 @@ private fun BrowserWebViewPane(
                     isAlgorithmicDarkeningAllowed = darkMode
                 }
             }
+            val initialShieldsActive = BrowserShieldsEngine.isShieldsActiveForPage(
+                loadTarget,
+                currentShieldsEnabled,
+                currentShieldsDisabledHosts
+            )
             runCatching {
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, !entryIsSecret)
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                // Disable third-party tracking cookies when Shields are ON or in secret tabs;
+                // keep first-party cookies active so logins and site preferences work properly.
+                cm.setAcceptThirdPartyCookies(this, !entryIsSecret && !initialShieldsActive)
             }
             setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
                 currentOnStartDownload(
@@ -2007,6 +2180,9 @@ private fun BrowserWebViewPane(
                         view?.canGoForward() == true,
                         false
                     )
+                    if (newProgress >= 35 && currentEntry?.shieldsActive == true) {
+                        view?.evaluateJavascript(BrowserShieldsEngine.COSMETIC_FILTER_JS, null)
+                    }
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -2044,7 +2220,15 @@ private fun BrowserWebViewPane(
                             val safeUrl = targetUrl.orEmpty()
                             val scheme = runCatching { Uri.parse(safeUrl).scheme?.lowercase() }.getOrNull()
                             if (scheme == "http" || scheme == "https") {
-                                currentOnOpenNewTab(safeUrl, entryIsSecret)
+                                val targetHost = BrowserShieldsEngine.normalizeHost(safeUrl)
+                                if (entry?.shieldsActive == true &&
+                                    (BrowserShieldsEngine.isPopupOrRedirectDomain(targetHost) ||
+                                        BrowserShieldsEngine.isBlockedDomain(targetHost))
+                                ) {
+                                    currentOnBlockedRequest(entryTabId)
+                                } else {
+                                    currentOnOpenNewTab(safeUrl, entryIsSecret)
+                                }
                             }
                             tempWebView.post {
                                 runCatching {
@@ -2151,11 +2335,70 @@ private fun BrowserWebViewPane(
                 }
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): android.webkit.WebResourceResponse? {
+                    val activeEntry = entry
+                    if (request != null && activeEntry?.shieldsActive == true) {
+                        val reqUri = request.url
+                        val reqUrl = reqUri?.toString().orEmpty()
+                        if (BrowserShieldsEngine.shouldBlockRequest(
+                                requestUrl = reqUrl,
+                                requestHost = reqUri?.host,
+                                pageHost = activeEntry.currentPageHost,
+                                isMainFrame = request.isForMainFrame
+                            )
+                        ) {
+                            currentOnBlockedRequest(entryTabId)
+                            return BrowserShieldsEngine.createEmptyBlockedResponse(reqUrl)
+                        }
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    return handleExternalNavigation(context, view, request)
+                    if (handleExternalNavigation(context, view, request)) {
+                        return true
+                    }
+                    val activeEntry = entry
+                    val uri = request?.url
+                    if (activeEntry?.shieldsActive == true && uri != null) {
+                        val scheme = uri.scheme?.lowercase().orEmpty()
+                        if ((scheme == "http" || scheme == "https") &&
+                            BrowserShieldsEngine.shouldBlockRedirect(
+                                targetUri = uri,
+                                currentPageUrl = activeEntry.lastReportedUrl,
+                                hasGesture = request.hasGesture(),
+                                isRedirect = request.isRedirect
+                            )
+                        ) {
+                            currentOnBlockedRequest(entryTabId)
+                            return true
+                        }
+                    }
+                    return false
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    val safeUrl = url.orEmpty()
+                    val host = BrowserShieldsEngine.normalizeHost(safeUrl)
+                    val shieldsActive = BrowserShieldsEngine.isShieldsActiveForPage(
+                        safeUrl,
+                        currentShieldsEnabled,
+                        currentShieldsDisabledHosts
+                    )
+                    entry?.currentPageHost = host
+                    entry?.shieldsActive = shieldsActive
+                    runCatching {
+                        if (view != null) {
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(
+                                view,
+                                !entryIsSecret && !shieldsActive
+                            )
+                        }
+                    }
+                    currentOnResetBlockedCount(entryTabId)
                     currentOnPageStartedClearError(entryTabId)
                     entry?.lastReportedProgress = 12
                     entry?.lastReportedLoading = true
@@ -2178,6 +2421,15 @@ private fun BrowserWebViewPane(
                     entry?.lastReportedProgress = 100
                     entry?.lastReportedLoading = false
                     entry?.lastReportedUrl = safeUrl
+                    if (entry?.manualReloadPending == true && !entryIsSecret) {
+                        entry?.manualReloadPending = false
+                        view?.settings?.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                    }
+                    if (entry?.shieldsActive == true &&
+                        (safeUrl.startsWith("http://") || safeUrl.startsWith("https://"))
+                    ) {
+                        view?.evaluateJavascript(BrowserShieldsEngine.COSMETIC_FILTER_JS, null)
+                    }
                     currentOnStateChange(
                         entryTabId,
                         safeTitle,
@@ -2254,7 +2506,13 @@ private fun BrowserWebViewPane(
             isSecret = entryIsSecret,
             webView = webView,
             lastAppliedDesktopSite = desktopSite,
-            lastAppliedDarkMode = darkMode
+            lastAppliedDarkMode = darkMode,
+            shieldsActive = BrowserShieldsEngine.isShieldsActiveForPage(
+                loadTarget,
+                currentShieldsEnabled,
+                currentShieldsDisabledHosts
+            ),
+            currentPageHost = BrowserShieldsEngine.normalizeHost(loadTarget)
         )
         entry = created
         if (loadTarget.isNotBlank()) {
@@ -2304,6 +2562,20 @@ private fun BrowserWebViewPane(
                 entry.lastAppliedDarkMode = darkMode
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     entry.webView.settings.isAlgorithmicDarkeningAllowed = darkMode
+                }
+            }
+            val latestShieldsActive = BrowserShieldsEngine.isShieldsActiveForPage(
+                entry.currentPageHost.ifBlank { initialUrl },
+                shieldsEnabled,
+                shieldsDisabledHosts
+            )
+            if (entry.shieldsActive != latestShieldsActive) {
+                entry.shieldsActive = latestShieldsActive
+                runCatching {
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(
+                        entry.webView,
+                        !entry.isSecret && !latestShieldsActive
+                    )
                 }
             }
 

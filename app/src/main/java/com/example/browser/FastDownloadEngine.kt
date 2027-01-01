@@ -454,7 +454,7 @@ class FastDownloadEngine(
                     localUri = ""
                 )
 
-                // 2. Start throttled UI + DB progress reporter (~200 ms UI / ~500 ms DB + sidecar)
+                // 2. Start throttled UI + DB + notification progress reporter (1 tick per second)
                 progressJob = launch {
                     var lastBytes = totalDownloaded.get()
                     var lastTimeMs = System.currentTimeMillis()
@@ -1143,8 +1143,8 @@ class FastDownloadEngine(
         private const val MIN_PARALLEL_BYTES = 256L * 1024L
         private const val MIN_CHUNK_BYTES = 128L * 1024L
         private const val IO_BUFFER_BYTES = 256 * 1024
-        private const val UI_THROTTLE_MS = 200L
-        private const val DB_THROTTLE_MS = 500L
+        private const val UI_THROTTLE_MS = 1_000L
+        private const val DB_THROTTLE_MS = 1_000L
         private const val MAX_RETRIES = 3
         private val RETRY_BACKOFF_MS = longArrayOf(400L, 1_000L, 2_200L)
 

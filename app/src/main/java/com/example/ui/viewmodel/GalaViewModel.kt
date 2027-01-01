@@ -839,6 +839,10 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
         playerClient.onOnlineTrackEnded = callback
     }
 
+    fun resetAutoAdvanceGuard() {
+        playerClient.resetAutoAdvanceGuard()
+    }
+
     fun setOnOnlineStreamAuthExpired(callback: ((ResolvedAudioStream, Long) -> Unit)?) {
         playerClient.onOnlineStreamAuthExpired = callback
     }
@@ -1422,6 +1426,18 @@ class GalaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPortraitQuickActionsCsv(csv: String) {
         viewModelScope.launch { prefsRepo.setPortraitQuickActionsCsv(csv) }
+    }
+
+    fun setEarbudSingleTapAction(action: com.example.playback.EarbudTapAction) {
+        viewModelScope.launch { prefsRepo.setEarbudSingleTapAction(action) }
+    }
+
+    fun setEarbudDoubleTapAction(action: com.example.playback.EarbudTapAction) {
+        viewModelScope.launch { prefsRepo.setEarbudDoubleTapAction(action) }
+    }
+
+    fun setEarbudTripleTapAction(action: com.example.playback.EarbudTapAction) {
+        viewModelScope.launch { prefsRepo.setEarbudTripleTapAction(action) }
     }
 
     // --- Customizable Font Selector controls ---

@@ -423,8 +423,10 @@ fun GalaApp(
     val ytNotifArtist = activeOnlineStream?.artist.orEmpty()
     val ytNotifArtworkUrl = activeOnlineStream?.thumbnailUrl.orEmpty()
     val isYtIframePlayingOrBuffering = isYtIframeStream && (playbackSnapshot.isPlaying || isPlaybackBuffering)
+    var wasYtIframeActive by remember { mutableStateOf(false) }
     LaunchedEffect(ytBgContext, isYtIframeStream, ytNotifTitle, ytNotifArtist, ytNotifArtworkUrl, isYtIframePlayingOrBuffering) {
         if (isYtIframeStream) {
+            wasYtIframeActive = true
             val intent = android.content.Intent(ytBgContext, com.example.playback.GalaPlaybackService::class.java).apply {
                 action = com.example.playback.GalaPlaybackService.ACTION_SYNC_EXTERNAL
                 putExtra(com.example.playback.GalaPlaybackService.EXTRA_EXT_TITLE, ytNotifTitle)
@@ -439,7 +441,8 @@ fun GalaApp(
                     ytBgContext.startService(intent)
                 }
             }
-        } else {
+        } else if (wasYtIframeActive) {
+            wasYtIframeActive = false
             val stopIntent = android.content.Intent(ytBgContext, com.example.playback.GalaPlaybackService::class.java).apply {
                 action = com.example.playback.GalaPlaybackService.ACTION_STOP_EXTERNAL
             }
@@ -494,6 +497,7 @@ fun GalaApp(
                     false
                 }
                 if (!started) {
+                    viewModel.resetAutoAdvanceGuard()
                     runCatching {
                         if (transitionLock?.isHeld == true) transitionLock.release()
                     }
@@ -533,6 +537,15 @@ fun GalaApp(
                             }
                         }
                     }
+                }
+                com.example.playback.GalaPlaybackService.ACTION_EXT_SEEK_FORWARD_10S -> {
+                    val snap = viewModel.playbackSnapshot.value
+                    val dur = snap.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                    viewModel.seekTo((snap.positionMs + 10_000L).coerceAtMost(dur))
+                }
+                com.example.playback.GalaPlaybackService.ACTION_EXT_SEEK_BACK_10S -> {
+                    val snap = viewModel.playbackSnapshot.value
+                    viewModel.seekTo((snap.positionMs - 10_000L).coerceAtLeast(0L))
                 }
             }
         }
@@ -1040,6 +1053,11 @@ fun GalaApp(
                                             contentDescription = dest.label,
                                             modifier = Modifier.size(21.dp)
                                         )
+                                        GalaDestination.VIDEOS -> Icon(
+                                            painter = painterResource(R.drawable.gala_video_logo_v),
+                                            contentDescription = dest.label,
+                                            modifier = Modifier.size(21.dp)
+                                        )
                                         else -> Icon(
                                             if (selected) dest.selectedIcon else dest.unselectedIcon,
                                             contentDescription = dest.label
@@ -1162,9 +1180,9 @@ fun GalaApp(
 
                             GalaDestination.LIBRARY -> {
                                 val onlineLibState by onlineViewModel.uiState.collectAsStateWithLifecycle()
-                                LaunchedEffect(preferences.offlineMode, onlineLibState.recentTracks.firstOrNull()?.pageUrl) {
+                                LaunchedEffect(preferences.offlineMode) {
                                     if (!preferences.offlineMode) {
-                                        onlineViewModel.loadLibraryGenreRelated(forceRefresh = false)
+                                        onlineViewModel.loadLibraryGenreRelated(forceRefresh = true)
                                     }
                                 }
                                 LibraryScreen(
@@ -1792,6 +1810,17 @@ fun GalaApp(
                                                                 scaleY = iconScale
                                                             }
                                                     )
+                                                    GalaDestination.VIDEOS -> Icon(
+                                                        painter = painterResource(R.drawable.gala_video_logo_v),
+                                                        contentDescription = dest.label,
+                                                        tint = tint,
+                                                        modifier = Modifier
+                                                            .size(21.dp)
+                                                            .graphicsLayer {
+                                                                scaleX = iconScale
+                                                                scaleY = iconScale
+                                                            }
+                                                    )
                                                     else -> Icon(
                                                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                                         contentDescription = dest.label,
@@ -1937,6 +1966,9 @@ fun GalaApp(
                                 }
                             }
                         },
+                        onSelectEarbudSingleTap = viewModel::setEarbudSingleTapAction,
+                        onSelectEarbudDoubleTap = viewModel::setEarbudDoubleTapAction,
+                        onSelectEarbudTripleTap = viewModel::setEarbudTripleTapAction,
                         onClearCaches = {
                             coroutineScope.launch {
                                 galaAppInstance?.clearAllAppCaches()
@@ -2207,6 +2239,7 @@ fun GalaApp(
                             },
                             swipeToChangeEnabled = preferences.swipeToChangeEnabled,
                             activeOnlineStream = activeOnlineStream,
+                            isSwitchingVideoMode = onlineUiState.isSwitchingVideoMode,
                             activeQualityInfo = activeQualityInfo,
                             videoSize = videoSize,
                             hasRenderedFirstFrame = hasRenderedFirstFrame,
@@ -2245,7 +2278,8 @@ fun GalaApp(
                                     onlineViewModel.fallbackToSoundCloudAudio(
                                         stream = ytStream,
                                         positionMs = positionMs,
-                                        reasonLabel = "Audio mode · YT Music"
+                                        reasonLabel = "Audio mode · YT Music",
+                                        positionProvider = { viewModel.playbackSnapshot.value.positionMs }
                                     ) { audioStream, resumePos ->
                                         viewModel.playOnlineStream(
                                             stream = audioStream,
@@ -2259,7 +2293,8 @@ fun GalaApp(
                                 if (!preferences.offlineMode) {
                                     onlineViewModel.switchToVideoMode(
                                         stream = audioStream,
-                                        positionMs = positionMs
+                                        positionMs = positionMs,
+                                        positionProvider = { viewModel.playbackSnapshot.value.positionMs }
                                     ) { videoStream, resumePos ->
                                         viewModel.playOnlineStream(
                                             stream = videoStream,
@@ -2667,28 +2702,9 @@ fun GalaApp(
                 }
             }
 
-            // Gala Player Entry Animation
+            // Gala Player Entry Animation (no onboarding preferences or tutorial overlay on fresh start)
             if (showSplash) {
                 GalaEntrySplash(onFinished = { showSplash = false })
-            } else if (galaPreferState.isLoaded && galaPreferState.isNewUser) {
-                com.example.ui.screens.OnboardingScreen(
-                    onComplete = { selectedGenres, selectedSongs ->
-                        viewModel.completeOnboarding(selectedGenres, selectedSongs)
-                        onlineViewModel.seedFromStarterGenres(selectedGenres, selectedSongs)
-                    },
-                    onSkip = {
-                        viewModel.skipOnboarding()
-                        onlineViewModel.seedFromStarterGenres(emptyList(), emptyList())
-                    }
-                )
-            } else if (galaPreferState.isLoaded && !galaPreferState.isNewUser && !galaPreferState.hasCompletedTutorial) {
-                com.example.ui.screens.GalaTutorialOverlay(
-                    onSwitchPreviewDestination = { dest -> destination = dest },
-                    onFinish = {
-                        destination = GalaDestination.HOME
-                        viewModel.completeTutorial()
-                    }
-                )
             }
         }
 

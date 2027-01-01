@@ -23,11 +23,14 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -54,6 +57,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -179,7 +183,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.material.icons.rounded.Palette
 import com.example.playback.rememberStudioVisualizerFrame
-import com.example.ui.components.NeonMatrixLiquidFloorVisualizer
 import androidx.compose.runtime.CompositionLocalProvider
 import com.example.online.AsQueueState
 import com.example.online.OnlineTrack
@@ -262,6 +265,7 @@ fun NowPlayingOverlay(
     dynamicArtEnabled: Boolean = true,
     onToggleDynamicArt: (Boolean) -> Unit = {},
     activeOnlineStream: ResolvedAudioStream? = null,
+    isSwitchingVideoMode: Boolean = false,
     activeQualityInfo: com.example.playback.ActivePlaybackQualityInfo = com.example.playback.ActivePlaybackQualityInfo(),
     isOfflineMode: Boolean = false,
     upNextState: UpNextQueueState = UpNextQueueState(),
@@ -505,12 +509,16 @@ fun NowPlayingOverlay(
 
         val npGlassTokens = LocalGlassTokens.current
         val npBackdropState = rememberGlassBackdropState()
+        val isFullSimpleMode = visualizerStyle == VisualizerStyle.FULL_SIMPLE &&
+            !isOnlineVideoMode &&
+            activeTab == NowPlayingTab.PLAYER
 
-        // Full-bleed blurred & darkened album artwork captured into npBackdropState
+        // Full-bleed album artwork captured into npBackdropState
         // (strictly separate from any WebView/TextureView stage -> zero crash/recursion)
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color(0xFF09090B))
                 .glassBackdropSource(
                     state = npBackdropState,
                     enabled = npGlassTokens.effectiveBlurEnabled
@@ -525,88 +533,138 @@ fun NowPlayingOverlay(
                         track.fingerprint
                     )
                 }
-                Crossfade(
-                    targetState = backdropTarget,
-                    animationSpec = tween(durationMillis = 420, easing = GalaMotion.StandardCubic),
-                    label = "npBlurredBackdrop",
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.04f
-                            scaleY = 1.04f
-                        }
-                        .blur(radius = 3.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                ) { target ->
-                    val onlineThumb = target[0]
-                    val albumId = target[1].toLongOrNull() ?: -1L
-                    val title = target[2]
-                    val fingerprint = target[3]
-                    if (onlineThumb.isNotEmpty()) {
-                        AsyncImage(
-                            model = onlineThumb,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        TrackArtwork(
-                            albumId = albumId,
-                            title = title,
-                            cornerRadius = 0.dp,
-                            fingerprint = fingerprint,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-
-                // Smooth adaptive vertical artwork-to-background scrim
-                val smoothFadeTint by animateColorAsState(
-                    targetValue = atm.primary,
-                    animationSpec = tween(durationMillis = 480),
-                    label = "npAdaptiveFadeTint"
-                )
-                val isOledMode = atm.mode == AtmosphereMode.OLED_NEON
-                val dimBoost = npGlassTokens.config.wallpaperDimAlpha.coerceIn(0f, 0.45f) * 0.42f
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to if (isOledMode) Color.Black.copy(alpha = (0.42f + dimBoost).coerceAtMost(0.75f)) else smoothFadeTint.copy(alpha = 0.16f),
-                                0.36f to Color(
-                                    red = if (isOledMode) 0f else smoothFadeTint.red * 0.22f,
-                                    green = if (isOledMode) 0f else smoothFadeTint.green * 0.22f,
-                                    blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.22f,
-                                    alpha = ((if (isOledMode) 0.62f else 0.42f) + dimBoost).coerceAtMost(0.84f)
-                                ),
-                                0.68f to Color(
-                                    red = if (isOledMode) 0f else smoothFadeTint.red * 0.11f,
-                                    green = if (isOledMode) 0f else smoothFadeTint.green * 0.11f,
-                                    blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.11f,
-                                    alpha = ((if (isOledMode) 0.78f else 0.62f) + dimBoost).coerceAtMost(0.90f)
-                                ),
-                                1.0f to Color.Black.copy(alpha = ((if (isOledMode) 0.90f else 0.84f) + dimBoost * 0.5f).coerceAtMost(0.95f))
+                if (isFullSimpleMode) {
+                    // Clean, crisp, full-bleed unblurred thumbnail with zero visual effects
+                    Crossfade(
+                        targetState = backdropTarget,
+                        animationSpec = tween(durationMillis = 360, easing = GalaMotion.StandardCubic),
+                        label = "npFullSimpleBackdrop",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(if (isLandscape) 1f else 0.68f)
+                            .align(Alignment.TopCenter)
+                    ) { target ->
+                        val onlineThumb = target[0]
+                        val albumId = target[1].toLongOrNull() ?: -1L
+                        val title = target[2]
+                        val fingerprint = target[3]
+                        if (onlineThumb.isNotEmpty()) {
+                            AsyncImage(
+                                model = com.example.online.OnlineArtworkUtils.upgradeArtworkUrl(onlineThumb, targetSizePx = 1080),
+                                contentDescription = "Artwork for $title",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
                             )
-                        )
-                )
-                if (!isOledMode) {
+                        } else {
+                            TrackArtwork(
+                                albumId = albumId,
+                                title = title,
+                                cornerRadius = 0.dp,
+                                fingerprint = fingerprint,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+
+                    // Gentle top legibility scrim & smooth bottom fade into deep dark controls area
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        atm.glowPrimary.copy(
-                                            alpha = ((0.14f + visualizerFrame.beatPulse * 0.12f) * visualizerSettings.glow)
-                                                .coerceIn(0.03f, 0.30f)
-                                        ),
-                                        atm.glowSecondary.copy(alpha = 0.03f),
-                                        Color.Transparent
-                                    ),
-                                    radius = 900f
+                                Brush.verticalGradient(
+                                    0.0f to Color.Black.copy(alpha = 0.36f),
+                                    0.14f to Color.Transparent,
+                                    0.44f to Color.Transparent,
+                                    0.58f to Color(0xFF09090B).copy(alpha = 0.72f),
+                                    0.67f to Color(0xFF09090B),
+                                    1.0f to Color(0xFF09090B)
                                 )
                             )
                     )
+                } else {
+                    Crossfade(
+                        targetState = backdropTarget,
+                        animationSpec = tween(durationMillis = 420, easing = GalaMotion.StandardCubic),
+                        label = "npBlurredBackdrop",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = 1.04f
+                                scaleY = 1.04f
+                            }
+                            .blur(radius = 3.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                    ) { target ->
+                        val onlineThumb = target[0]
+                        val albumId = target[1].toLongOrNull() ?: -1L
+                        val title = target[2]
+                        val fingerprint = target[3]
+                        if (onlineThumb.isNotEmpty()) {
+                            AsyncImage(
+                                model = com.example.online.OnlineArtworkUtils.upgradeArtworkUrl(onlineThumb, targetSizePx = 480),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            TrackArtwork(
+                                albumId = albumId,
+                                title = title,
+                                cornerRadius = 0.dp,
+                                fingerprint = fingerprint,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+
+                    // Smooth adaptive vertical artwork-to-background scrim
+                    val smoothFadeTint by animateColorAsState(
+                        targetValue = atm.primary,
+                        animationSpec = tween(durationMillis = 480),
+                        label = "npAdaptiveFadeTint"
+                    )
+                    val isOledMode = atm.mode == AtmosphereMode.OLED_NEON
+                    val dimBoost = npGlassTokens.config.wallpaperDimAlpha.coerceIn(0f, 0.45f) * 0.42f
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Black.copy(alpha = (if (isOledMode) 0.72f else 0.62f + dimBoost * 0.5f).coerceAtMost(0.86f)),
+                                    0.36f to Color(
+                                        red = if (isOledMode) 0f else smoothFadeTint.red * 0.14f,
+                                        green = if (isOledMode) 0f else smoothFadeTint.green * 0.14f,
+                                        blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.14f,
+                                        alpha = ((if (isOledMode) 0.68f else 0.50f) + dimBoost).coerceAtMost(0.86f)
+                                    ),
+                                    0.68f to Color(
+                                        red = if (isOledMode) 0f else smoothFadeTint.red * 0.08f,
+                                        green = if (isOledMode) 0f else smoothFadeTint.green * 0.08f,
+                                        blue = if (isOledMode) 0f else smoothFadeTint.blue * 0.08f,
+                                        alpha = ((if (isOledMode) 0.84f else 0.74f) + dimBoost).coerceAtMost(0.92f)
+                                    ),
+                                    1.0f to Color.Black.copy(alpha = ((if (isOledMode) 0.96f else 0.92f) + dimBoost * 0.5f).coerceAtMost(0.98f))
+                                )
+                            )
+                    )
+                    if (!isOledMode) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            atm.glowPrimary.copy(
+                                                alpha = ((0.14f + visualizerFrame.beatPulse * 0.12f) * visualizerSettings.glow)
+                                                    .coerceIn(0.03f, 0.30f)
+                                            ),
+                                            atm.glowSecondary.copy(alpha = 0.03f),
+                                            Color.Transparent
+                                        ),
+                                        radius = 900f
+                                    )
+                                )
+                        )
+                    }
                 }
             }
         }
@@ -645,7 +703,7 @@ fun NowPlayingOverlay(
                     Icon(
                         Icons.Rounded.KeyboardArrowDown,
                         contentDescription = "Minimize player",
-                        tint = atm.textPrimary,
+                        tint = Color(0xFFF5F8FC),
                         modifier = Modifier.size(30.dp)
                     )
                 }
@@ -731,7 +789,7 @@ fun NowPlayingOverlay(
                     Icon(
                         Icons.Rounded.NightlightRound,
                         contentDescription = "Sleep timer",
-                        tint = if (snapshot.sleepTimerEndMs != null) atm.primary else atm.textSecondary,
+                        tint = if (snapshot.sleepTimerEndMs != null) atm.primary else Color(0xFFE2E8F0),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -743,7 +801,7 @@ fun NowPlayingOverlay(
                     Icon(
                         Icons.Rounded.Info,
                         contentDescription = "Track audio info",
-                        tint = atm.textSecondary,
+                        tint = Color(0xFFE2E8F0),
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -851,16 +909,19 @@ fun NowPlayingOverlay(
                                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                         if (activeOnlineStream != null && activeOnlineStream.thumbnailUrl.isNotBlank()) {
                                             SubcomposeAsyncImage(
-                                                model = activeOnlineStream.thumbnailUrl,
+                                                model = com.example.online.OnlineArtworkUtils.upgradeArtworkUrl(
+                                                    activeOnlineStream.thumbnailUrl,
+                                                    targetSizePx = 800
+                                                ),
                                                 contentDescription = "Artwork for ${track.title}",
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
                                                     .fillMaxSize()
                                                     .clip(CircleShape)
                                                     .border(
-                                                        1.8.dp,
+                                                        1.dp,
                                                         atm.primary.copy(
-                                                            alpha = (0.45f + visualizerFrame.beatPulse * 0.45f).coerceAtMost(0.95f)
+                                                            alpha = (0.28f + visualizerFrame.beatPulse * 0.25f).coerceAtMost(0.58f)
                                                         ),
                                                         CircleShape
                                                     )
@@ -979,8 +1040,7 @@ fun NowPlayingOverlay(
                             }
                         }
 
-                        val isStudioPreset = visualizerStyle.isEyePreset() ||
-                            visualizerStyle == VisualizerStyle.NEON_MATRIX
+                        val isStudioPreset = visualizerStyle.isEyePreset()
 
                         val stageSwipeModifier = Modifier.pointerInput(visualizerStyle) {
                             var dragTotal = 0f
@@ -1099,12 +1159,20 @@ fun NowPlayingOverlay(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Videocam,
-                                                        contentDescription = "Video mode",
-                                                        tint = if (isOnlineVideoMode) selectedFg else idleFg,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
+                                                    if (isSwitchingVideoMode) {
+                                                        CircularProgressIndicator(
+                                                            color = if (isOnlineVideoMode) selectedFg else idleFg,
+                                                            strokeWidth = 2.dp,
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Videocam,
+                                                            contentDescription = "Video mode",
+                                                            tint = if (isOnlineVideoMode) selectedFg else idleFg,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
                                                     Text(
                                                         text = "Video",
                                                         style = MaterialTheme.typography.labelLarge.copy(
@@ -1164,6 +1232,7 @@ fun NowPlayingOverlay(
                                     )
                                 } else {
                                     var textureRef by remember { mutableStateOf<android.view.TextureView?>(null) }
+                                    var textureHasFrame by remember(stream?.streamUrl) { mutableStateOf(false) }
                                     val latestVideoSize by androidx.compose.runtime.rememberUpdatedState(videoSize)
                                     LaunchedEffect(stream?.streamUrl, textureRef) {
                                         textureRef?.let { tv ->
@@ -1212,13 +1281,18 @@ fun NowPlayingOverlay(
                                                         override fun onSurfaceTextureDestroyed(
                                                             surface: android.graphics.SurfaceTexture
                                                         ): Boolean {
+                                                            textureHasFrame = false
                                                             onClearVideoTextureView(tv)
                                                             return true
                                                         }
 
                                                         override fun onSurfaceTextureUpdated(
                                                             surface: android.graphics.SurfaceTexture
-                                                        ) = Unit
+                                                        ) {
+                                                            if (!textureHasFrame) {
+                                                                textureHasFrame = true
+                                                            }
+                                                        }
                                                     }
                                                     tv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                                                         applyTextureViewCenterCrop(
@@ -1238,18 +1312,19 @@ fun NowPlayingOverlay(
                                             },
                                             modifier = Modifier.fillMaxSize()
                                         )
+                                        val frameReady = hasRenderedFirstFrame || textureHasFrame
+                                        val sizeMissing = (videoSize.width <= 0 || videoSize.height <= 0) && !textureHasFrame
                                         val showMp4BufferingOverlay = isBuffering ||
-                                            videoSize.width <= 0 ||
-                                            videoSize.height <= 0 ||
-                                            !hasRenderedFirstFrame
+                                            sizeMissing ||
+                                            !frameReady
                                         if (showMp4BufferingOverlay) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxSize()
-                                                    .background(Color.Black.copy(alpha = if (!hasRenderedFirstFrame || videoSize.width <= 0) 0.88f else 0.42f)),
+                                                    .background(Color.Black.copy(alpha = if (!frameReady || sizeMissing) 0.88f else 0.42f)),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                if ((!hasRenderedFirstFrame || videoSize.width <= 0) && !stream?.thumbnailUrl.isNullOrBlank()) {
+                                                if ((!frameReady || sizeMissing) && !stream?.thumbnailUrl.isNullOrBlank()) {
                                                     AsyncImage(
                                                         model = stream.thumbnailUrl,
                                                         contentDescription = null,
@@ -1373,7 +1448,7 @@ fun NowPlayingOverlay(
                                         val onlineThumbBg = activeOnlineStream?.thumbnailUrl?.takeIf { it.isNotBlank() }
                                         if (onlineThumbBg != null) {
                                             AsyncImage(
-                                                model = onlineThumbBg,
+                                                model = com.example.online.OnlineArtworkUtils.upgradeArtworkUrl(onlineThumbBg, targetSizePx = 480),
                                                 contentDescription = null,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
@@ -1413,19 +1488,28 @@ fun NowPlayingOverlay(
                                                 settings = visualizerSettings,
                                                 modifier = Modifier.fillMaxSize()
                                             )
-                                            VisualizerStyle.NEON_MATRIX -> NeonMatrixLiquidFloorVisualizer(
-                                                track = track,
-                                                frame = studioFrame,
-                                                isPlaying = snapshot.isPlaying,
-                                                progressFraction = seekFraction,
-                                                accent = studioAccent,
-                                                secondaryAccent = studioSecondary,
-                                                settings = visualizerSettings
-                                            )
                                             else -> Unit
                                         }
                                     }
                                 }
+                            }
+                        } else if (visualizerStyle == VisualizerStyle.FULL_SIMPLE) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 24.dp, vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                videoAudioTogglePill()
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                        .then(stageSwipeModifier)
+                                        .testTag("np_full_simple_stage")
+                                )
+                                metaBlock()
+                                Spacer(modifier = Modifier.height(6.dp))
                             }
                         } else if (isLandscape) {
                             Column(modifier = Modifier.fillMaxSize()) {
@@ -1790,158 +1874,214 @@ fun NowPlayingOverlay(
                                 }
                             }
 
-                            // Customizable portrait quick-action strip
+                            // Compact scrollable frosted-glass quick-actions capsule with tap-and-hold name popup
                             val enabledQuickActions = remember(portraitQuickActionsCsv) {
                                 portraitQuickActionsCsv.split(',')
                                     .map { it.trim().uppercase(java.util.Locale.ROOT) }
                                     .filter { it.isNotEmpty() }
                                     .distinct()
                             }
-                            if (enabledQuickActions.isNotEmpty() || true) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                androidx.compose.foundation.lazy.LazyRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    items(enabledQuickActions.size, key = { enabledQuickActions[it] }) { idx ->
-                                        when (enabledQuickActions[idx]) {
-                                            "FAVORITE" -> Surface(
-                                                onClick = onToggleFavorite,
-                                                shape = CircleShape,
-                                                color = if (track.isFavorite) atm.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
-                                                modifier = Modifier.size(48.dp).testTag("np_qa_favorite")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                                        contentDescription = "Favorite",
-                                                        tint = if (track.isFavorite) atm.primary else Color.White,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-                                            "LYRICS" -> Surface(
-                                                onClick = { activeTab = if (activeTab == NowPlayingTab.LYRICS) NowPlayingTab.PLAYER else NowPlayingTab.LYRICS },
-                                                shape = CircleShape,
-                                                color = if (activeTab == NowPlayingTab.LYRICS) atm.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
-                                                modifier = Modifier.size(48.dp).testTag("np_qa_lyrics")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Lyrics,
-                                                        contentDescription = "Lyrics",
-                                                        tint = if (activeTab == NowPlayingTab.LYRICS) atm.primary else Color.White,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-                                            "DISLIKE" -> if (activeOnlineStream != null) {
-                                                Surface(
-                                                    onClick = onDislikeTrack,
-                                                    shape = CircleShape,
-                                                    color = Color.White.copy(alpha = 0.08f),
-                                                    modifier = Modifier.size(48.dp).testTag("np_qa_dislike")
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.ThumbDown,
-                                                            contentDescription = "Not interested",
-                                                            tint = Color.White,
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            "EQUALIZER" -> Surface(
-                                                onClick = onOpenEqualizer,
-                                                shape = CircleShape,
-                                                color = Color.White.copy(alpha = 0.08f),
-                                                modifier = Modifier.size(48.dp).testTag("np_qa_eq")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Equalizer,
-                                                        contentDescription = "Equalizer",
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-                                            "SLEEP" -> Surface(
-                                                onClick = { showSleepTimerDialog = true },
-                                                shape = CircleShape,
-                                                color = if (snapshot.sleepTimerEndMs != null) atm.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
-                                                modifier = Modifier.size(48.dp).testTag("np_qa_sleep")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Bedtime,
-                                                        contentDescription = "Sleep timer",
-                                                        tint = if (snapshot.sleepTimerEndMs != null) atm.primary else Color.White,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
-                                            "VIDEO" -> if (canSwitchToVideo && activeOnlineStream != null) {
-                                                Surface(
-                                                    onClick = {
-                                                        if (isOnlineVideoMode) {
-                                                            isVideoModeEnabled = false
-                                                            onSwitchToAudioFallback(activeOnlineStream, snapshot.positionMs)
-                                                        } else {
-                                                            isVideoModeEnabled = true
-                                                            onSwitchToVideoMode(activeOnlineStream, snapshot.positionMs)
-                                                        }
-                                                    },
-                                                    shape = CircleShape,
-                                                    color = if (isOnlineVideoMode) atm.primary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
-                                                    modifier = Modifier.size(48.dp).testTag("np_qa_video")
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Videocam,
-                                                            contentDescription = "Toggle video mode",
-                                                            tint = if (isOnlineVideoMode) atm.primary else Color.White,
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            "INFO" -> Surface(
-                                                onClick = { showAudioInfoDialog = true },
-                                                shape = CircleShape,
-                                                color = Color.White.copy(alpha = 0.08f),
-                                                modifier = Modifier.size(48.dp).testTag("np_qa_info")
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Info,
-                                                        contentDescription = "Stream info",
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            }
+                            val haptics = LocalHapticFeedback.current
+                            val density = LocalDensity.current
+                            var qaTooltipLabel by remember { mutableStateOf<String?>(null) }
+                            var qaTooltipTick by remember { mutableIntStateOf(0) }
+                            var qaTooltipCenterX by remember { mutableFloatStateOf(0f) }
+                            var qaCapsuleOriginX by remember { mutableFloatStateOf(0f) }
+                            var qaCapsuleWidthPx by remember { mutableFloatStateOf(0f) }
+                            LaunchedEffect(qaTooltipTick) {
+                                if (qaTooltipTick > 0) {
+                                    kotlinx.coroutines.delay(1800L)
+                                    qaTooltipLabel = null
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned { coords ->
+                                        qaCapsuleOriginX = coords.positionInRoot().x
+                                        qaCapsuleWidthPx = coords.size.width.toFloat()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                // Floating tap-and-hold name popup right above the held icon
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = qaTooltipLabel != null,
+                                    enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.88f),
+                                    exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.9f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .offset {
+                                            val approxHalfW = with(density) { 48.dp.roundToPx() }
+                                            val maxX = (qaCapsuleWidthPx.toInt() - approxHalfW * 2).coerceAtLeast(0)
+                                            val clampedX = (qaTooltipCenterX.toInt() - approxHalfW).coerceIn(0, maxX)
+                                            IntOffset(x = clampedX, y = with(density) { (-34).dp.roundToPx() })
                                         }
+                                        .zIndex(30f)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFF141820).copy(alpha = 0.95f),
+                                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.22f)),
+                                        shadowElevation = 8.dp,
+                                        modifier = Modifier.testTag("np_qa_tooltip")
+                                    ) {
+                                        Text(
+                                            text = qaTooltipLabel.orEmpty(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.sp
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
                                     }
-                                    item(key = "qa_customize") {
-                                        Surface(
-                                            onClick = { showQuickActionsDialog = true },
-                                            shape = CircleShape,
-                                            color = Color.White.copy(alpha = 0.06f),
-                                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
-                                            modifier = Modifier.size(48.dp).testTag("np_qa_customize")
+                                }
+
+                                // Sleek, relatively small frosted-glass capsule matching sibling player pills
+                                Box(
+                                    modifier = Modifier
+                                        .padding(vertical = 3.dp)
+                                        .height(38.dp)
+                                        .widthIn(max = 320.dp)
+                                        .clip(CircleShape)
+                                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                        .testTag("np_qa_capsule"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    FrostedGlassBackdropLayer(
+                                        tokens = npGlassTokens,
+                                        shape = CircleShape,
+                                        tintFill = Color(0xFF0A0E14).copy(alpha = if (npGlassTokens.effectiveBlurEnabled) 0.22f else 0.56f),
+                                        useSheen = true,
+                                        blurMultiplier = 1.0f,
+                                        modifier = Modifier.matchParentSize()
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        @Composable
+                                        fun CapsuleActionIcon(
+                                            label: String,
+                                            icon: androidx.compose.ui.graphics.vector.ImageVector,
+                                            active: Boolean = false,
+                                            tag: String,
+                                            iconSize: androidx.compose.ui.unit.Dp = 18.dp,
+                                            onClick: () -> Unit
                                         ) {
-                                            Box(contentAlignment = Alignment.Center) {
+                                            var centerXInRoot by remember { mutableFloatStateOf(0f) }
+                                            Box(
+                                                modifier = Modifier
+                                                    .onGloballyPositioned { coords ->
+                                                        centerXInRoot = coords.positionInRoot().x + coords.size.width / 2f
+                                                    }
+                                                    .minimumInteractiveComponentSize()
+                                                    .width(42.dp)
+                                                    .height(32.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (active) atm.primary.copy(alpha = 0.24f) else Color.Transparent
+                                                    )
+                                                    .combinedClickable(
+                                                        onClick = onClick,
+                                                        onLongClick = {
+                                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            qaTooltipCenterX = (centerXInRoot - qaCapsuleOriginX).coerceAtLeast(0f)
+                                                            qaTooltipLabel = label
+                                                            qaTooltipTick++
+                                                        }
+                                                    )
+                                                    .testTag(tag),
+                                                contentAlignment = Alignment.Center
+                                            ) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Tune,
-                                                    contentDescription = "Customize quick actions",
-                                                    tint = Color.White.copy(alpha = 0.8f),
-                                                    modifier = Modifier.size(18.dp)
+                                                    imageVector = icon,
+                                                    contentDescription = label,
+                                                    tint = if (active) atm.primary else Color.White.copy(alpha = 0.92f),
+                                                    modifier = Modifier.size(iconSize)
                                                 )
                                             }
                                         }
+
+                                        enabledQuickActions.forEach { actionKey ->
+                                            when (actionKey) {
+                                                "FAVORITE" -> CapsuleActionIcon(
+                                                    label = if (track.isFavorite) "Liked" else "Like",
+                                                    icon = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                                    active = track.isFavorite,
+                                                    tag = "np_qa_favorite",
+                                                    onClick = onToggleFavorite
+                                                )
+                                                "LYRICS" -> CapsuleActionIcon(
+                                                    label = "Lyrics",
+                                                    icon = Icons.Rounded.Lyrics,
+                                                    active = activeTab == NowPlayingTab.LYRICS,
+                                                    tag = "np_qa_lyrics",
+                                                    onClick = { activeTab = if (activeTab == NowPlayingTab.LYRICS) NowPlayingTab.PLAYER else NowPlayingTab.LYRICS }
+                                                )
+                                                "DISLIKE" -> if (activeOnlineStream != null) {
+                                                    CapsuleActionIcon(
+                                                        label = "Dislike",
+                                                        icon = Icons.Rounded.ThumbDown,
+                                                        active = false,
+                                                        tag = "np_qa_dislike",
+                                                        onClick = onDislikeTrack
+                                                    )
+                                                }
+                                                "EQUALIZER" -> CapsuleActionIcon(
+                                                    label = "Equalizer",
+                                                    icon = Icons.Rounded.Equalizer,
+                                                    active = false,
+                                                    tag = "np_qa_eq",
+                                                    onClick = onOpenEqualizer
+                                                )
+                                                "SLEEP" -> CapsuleActionIcon(
+                                                    label = "Sleep timer",
+                                                    icon = Icons.Rounded.Bedtime,
+                                                    active = snapshot.sleepTimerEndMs != null,
+                                                    tag = "np_qa_sleep",
+                                                    onClick = { showSleepTimerDialog = true }
+                                                )
+                                                "VIDEO" -> if (canSwitchToVideo && activeOnlineStream != null) {
+                                                    CapsuleActionIcon(
+                                                        label = if (isOnlineVideoMode) "Audio mode" else "Video mode",
+                                                        icon = Icons.Rounded.Videocam,
+                                                        active = isOnlineVideoMode,
+                                                        tag = "np_qa_video",
+                                                        onClick = {
+                                                            if (isOnlineVideoMode) {
+                                                                isVideoModeEnabled = false
+                                                                onSwitchToAudioFallback(activeOnlineStream, snapshot.positionMs)
+                                                            } else {
+                                                                isVideoModeEnabled = true
+                                                                onSwitchToVideoMode(activeOnlineStream, snapshot.positionMs)
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                                "INFO" -> CapsuleActionIcon(
+                                                    label = "Track info",
+                                                    icon = Icons.Rounded.Info,
+                                                    active = false,
+                                                    tag = "np_qa_info",
+                                                    onClick = { showAudioInfoDialog = true }
+                                                )
+                                            }
+                                        }
+                                        CapsuleActionIcon(
+                                            label = "Customize",
+                                            icon = Icons.Rounded.Tune,
+                                            active = false,
+                                            tag = "np_qa_customize",
+                                            iconSize = 17.dp,
+                                            onClick = { showQuickActionsDialog = true }
+                                        )
                                     }
                                 }
                             }

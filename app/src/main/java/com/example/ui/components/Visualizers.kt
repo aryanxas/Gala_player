@@ -1,18 +1,29 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.example.model.AtmosphereMode
 import com.example.model.VisualizerFrame
@@ -20,6 +31,7 @@ import com.example.model.VisualizerStyle
 import com.example.ui.theme.LocalGalaAtmosphere
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 
 @Composable
@@ -52,7 +64,37 @@ fun BeatVisualizer(
         Brush.radialGradient(listOf(atm.glowPrimary, Color.Transparent))
     }
 
-    Canvas(modifier = modifier) {
+    val ribbonEdgeMask = remember {
+        Brush.horizontalGradient(
+            0.0f to Color.Transparent,
+            0.05f to Color.White,
+            0.95f to Color.White,
+            1.0f to Color.Transparent
+        )
+    }
+
+    val ribbonPhase = if (style == VisualizerStyle.RIBBON && isPlaying) {
+        val transition = rememberInfiniteTransition(label = "ribbonWavePhase")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = (PI * 2.0).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "ribbonPhaseValue"
+        )
+        animated
+    } else {
+        0f
+    }
+
+    Canvas(
+        modifier = modifier.graphicsLayer {
+            // Offscreen buffer enables clean 5% left/right DstIn alpha fade mask
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
+    ) {
         val bands = frame.bands
         when (style) {
             VisualizerStyle.BARS -> drawSpectrumBars(
@@ -65,30 +107,19 @@ fun BeatVisualizer(
                 bounceMul = bounceMul,
                 isPlaying = isPlaying
             )
-            VisualizerStyle.WAVE -> drawMirrorWave(
-                bands = bands,
-                primary = atm.primary,
-                lineBrush = lineBrush,
+            VisualizerStyle.RIBBON -> drawSymmetricRibbonWave(
+                bands = if (frame.bands64.isNotEmpty()) frame.bands64 else bands,
                 topPath = pathA,
                 bottomPath = pathB,
                 fillPath = pathC,
+                edgeMaskBrush = ribbonEdgeMask,
                 beatPulse = frame.beatPulse,
-                glow = atm.glowPrimary,
+                bassEnergy = frame.bassEnergy,
+                rms = frame.rmsEnergy,
                 glowBoost = glowBoost,
                 bounceMul = bounceMul,
-                rms = frame.rmsEnergy
-            )
-            VisualizerStyle.HORIZON -> drawBeatHorizon(
-                bands = bands,
-                primary = atm.primary,
-                lineBrush = lineBrush,
-                horizonLineBrush = horizonLineBrush,
-                crestPath = pathA,
-                fillPath = pathB,
-                beatPulse = frame.beatPulse,
-                glow = atm.glowPrimary,
-                glowBoost = glowBoost,
-                bounceMul = bounceMul
+                isPlaying = isPlaying,
+                phase = ribbonPhase
             )
             VisualizerStyle.HALO -> drawRadialHalo(
                 bands = bands,
@@ -100,18 +131,7 @@ fun BeatVisualizer(
                 glowBoost = glowBoost,
                 bounceMul = bounceMul
             )
-            VisualizerStyle.NEON_MATRIX -> drawBeatHorizon(
-                bands = frame.bands64,
-                primary = atm.primary,
-                lineBrush = lineBrush,
-                horizonLineBrush = horizonLineBrush,
-                crestPath = pathA,
-                fillPath = pathB,
-                beatPulse = frame.beatPulse,
-                glow = atm.glowPrimary,
-                glowBoost = glowBoost,
-                bounceMul = bounceMul
-            )
+            VisualizerStyle.FULL_SIMPLE -> Unit
             VisualizerStyle.MADARA -> drawRadialHalo(
                 bands = frame.bands64,
                 primary = Color(0xFFFF1A1A),
@@ -176,126 +196,254 @@ private fun DrawScope.drawSpectrumBars(
     }
 }
 
-private fun DrawScope.drawMirrorWave(
+private fun DrawScope.drawSymmetricRibbonWave(
     bands: FloatArray,
-    primary: Color,
-    lineBrush: Brush,
     topPath: Path,
     bottomPath: Path,
     fillPath: Path,
+    edgeMaskBrush: Brush,
     beatPulse: Float,
-    glow: Color,
+    bassEnergy: Float,
+    rms: Float,
     glowBoost: Float,
     bounceMul: Float,
-    rms: Float
+    isPlaying: Boolean,
+    phase: Float
 ) {
-    if (bands.isEmpty()) return
-    val midY = size.height / 2f
-    val amp = size.height * 0.44f * (0.9f + beatPulse * 0.22f * bounceMul)
-    topPath.reset()
-    bottomPath.reset()
-    fillPath.reset()
-    val stepX = size.width / (bands.size - 1).coerceAtLeast(1)
+    val w = size.width
+    val h = size.height
+    if (w <= 1f || h <= 1f) return
 
-    for (i in bands.indices) {
-        val x = i * stepX
-        val value = (bands[i] * amp).coerceAtLeast(2f)
-        if (i == 0) {
-            topPath.moveTo(x, midY - value)
-            bottomPath.moveTo(x, midY + value)
-            fillPath.moveTo(x, midY - value)
+    val midY = h * 0.5f
+    val centerX = w * 0.5f
+    val halfSamples = 20
+    val totalSamples = halfSamples * 2 + 1
+    val stepX = w / (totalSamples - 1)
+    val maxAmp = h * 0.44f
+
+    val energyScale = if (isPlaying) {
+        (0.18f + rms * 0.88f + beatPulse * 0.34f * bounceMul).coerceIn(0.04f, 1.35f)
+    } else {
+        0.0f
+    }
+
+    // Build exact right-half profile (index 0 = exact center bass peak -> index halfSamples = flat edge)
+    val rightAmpPrimary = FloatArray(halfSamples + 1)
+    val rightAmpEcho = FloatArray(halfSamples + 1)
+    val srcLen = bands.size.coerceAtLeast(1)
+
+    for (k in 0..halfSamples) {
+        val t = k.toFloat() / halfSamples.toFloat() // 0 at center, 1 at edge
+        // Smooth bell envelope tapering energy down to 0 at edges
+        val envelope = cos(t * (PI.toFloat() * 0.5f)).pow(1.65f)
+
+        val freqIdx = (t * (srcLen - 1)).toInt().coerceIn(0, srcLen - 1)
+        val prevIdx = (freqIdx - 1).coerceIn(0, srcLen - 1)
+        val nextIdx = (freqIdx + 1).coerceIn(0, srcLen - 1)
+        val smoothedBand = (bands[prevIdx] * 0.25f + bands[freqIdx] * 0.5f + bands[nextIdx] * 0.25f)
+
+        // Anchor bass & primary beat strongly at the exact horizontal center
+        val centerBassBoost = (1f - t).pow(2.4f) * (bassEnergy * 0.65f + beatPulse * 0.55f)
+        val ripple = sin(t * 7.2f - phase * 1.4f) * 0.08f * envelope * rms
+        val primaryRaw = (smoothedBand * 0.82f + centerBassBoost + ripple).coerceAtLeast(0f)
+
+        rightAmpPrimary[k] = if (isPlaying) {
+            (primaryRaw * envelope * maxAmp * energyScale).coerceIn(0f, maxAmp)
         } else {
-            val prevX = (i - 1) * stepX
-            val ctrlX = (prevX + x) / 2f
-            val prevVal = (bands[i - 1] * amp).coerceAtLeast(2f)
-            topPath.cubicTo(ctrlX, midY - prevVal, ctrlX, midY - value, x, midY - value)
-            bottomPath.cubicTo(ctrlX, midY + prevVal, ctrlX, midY + value, x, midY + value)
-            fillPath.cubicTo(ctrlX, midY - prevVal, ctrlX, midY - value, x, midY - value)
+            0f
+        }
+
+        // Secondary slightly wider, gentler phase echo wave behind primary
+        val echoEnvelope = cos(t * (PI.toFloat() * 0.5f)).pow(1.18f)
+        val echoIdx = ((t * 0.82f) * (srcLen - 1)).toInt().coerceIn(0, srcLen - 1)
+        val echoRipple = sin(t * 5.2f - phase * 0.95f + 1.1f) * 0.10f * echoEnvelope * rms
+        val echoRaw = (bands[echoIdx] * 0.68f + centerBassBoost * 0.72f + echoRipple).coerceAtLeast(0f)
+        rightAmpEcho[k] = if (isPlaying) {
+            (echoRaw * echoEnvelope * maxAmp * energyScale * 0.92f).coerceIn(0f, maxAmp * 0.98f)
+        } else {
+            0f
         }
     }
-    for (i in bands.indices.reversed()) {
-        val x = i * stepX
-        val value = (bands[i] * amp).coerceAtLeast(2f)
-        fillPath.lineTo(x, midY + value)
+
+    // Mirror horizontally: left half (0..halfSamples-1) is exact reflection of right half
+    val fullPrimary = FloatArray(totalSamples)
+    val fullEcho = FloatArray(totalSamples)
+    for (i in 0 until totalSamples) {
+        val distFromCenter = kotlin.math.abs(i - halfSamples)
+        fullPrimary[i] = rightAmpPrimary[distFromCenter]
+        fullEcho[i] = rightAmpEcho[distFromCenter]
     }
-    fillPath.close()
+    // Slight 3-tap final smoothing pass for liquid organic spline transitions
+    val smoothPrimary = FloatArray(totalSamples)
+    val smoothEcho = FloatArray(totalSamples)
+    for (i in 0 until totalSamples) {
+        val pL = fullPrimary[(i - 1).coerceAtLeast(0)]
+        val pC = fullPrimary[i]
+        val pR = fullPrimary[(i + 1).coerceAtMost(totalSamples - 1)]
+        smoothPrimary[i] = pL * 0.22f + pC * 0.56f + pR * 0.22f
 
-    drawPath(
-        path = fillPath,
-        color = glow.copy(alpha = ((0.14f + rms * 0.14f) * glowBoost).coerceAtMost(0.38f))
-    )
-    drawLine(
-        color = primary.copy(alpha = 0.28f + rms * 0.25f),
-        start = Offset(0f, midY),
-        end = Offset(size.width, midY),
-        strokeWidth = 1.dp.toPx()
-    )
-    drawPath(topPath, brush = lineBrush, style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round))
-    drawPath(bottomPath, brush = lineBrush, alpha = 0.65f, style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round))
-}
+        val eL = fullEcho[(i - 1).coerceAtLeast(0)]
+        val eC = fullEcho[i]
+        val eR = fullEcho[(i + 1).coerceAtMost(totalSamples - 1)]
+        smoothEcho[i] = eL * 0.24f + eC * 0.52f + eR * 0.24f
+    }
+    // Exact symmetry guarantee and flat edge anchor
+    smoothPrimary[0] = 0f
+    smoothPrimary[totalSamples - 1] = 0f
+    smoothEcho[0] = 0f
+    smoothEcho[totalSamples - 1] = 0f
 
-private fun DrawScope.drawBeatHorizon(
-    bands: FloatArray,
-    primary: Color,
-    lineBrush: Brush,
-    horizonLineBrush: Brush,
-    crestPath: Path,
-    fillPath: Path,
-    beatPulse: Float,
-    glow: Color,
-    glowBoost: Float,
-    bounceMul: Float
-) {
-    if (bands.isEmpty()) return
-    val baseY = size.height * 0.78f
-    val maxLift = size.height * 0.68f
-    crestPath.reset()
-    fillPath.reset()
-    fillPath.moveTo(0f, baseY)
-    val stepX = size.width / (bands.size - 1).coerceAtLeast(1)
+    val peakPrimary = smoothPrimary.maxOrNull() ?: 0f
+    val peakEcho = smoothEcho.maxOrNull() ?: 0f
 
-    for (i in bands.indices) {
-        val x = i * stepX
-        val lift = (bands[i] * maxLift * (0.85f + beatPulse * 0.30f * bounceMul))
-        val y = (baseY - lift).coerceAtLeast(2f)
-        if (i == 0) {
-            crestPath.moveTo(x, y)
-            fillPath.lineTo(x, y)
-        } else {
-            val prevX = (i - 1) * stepX
-            val prevY = (baseY - (bands[i - 1] * maxLift * (0.85f + beatPulse * 0.30f * bounceMul))).coerceAtLeast(2f)
-            val ctrlX = (prevX + x) / 2f
-            crestPath.cubicTo(ctrlX, prevY, ctrlX, y, x, y)
-            fillPath.cubicTo(ctrlX, prevY, ctrlX, y, x, y)
+    fun buildMirroredRibbonPaths(amps: FloatArray) {
+        topPath.reset()
+        bottomPath.reset()
+        fillPath.reset()
+
+        val n = amps.size
+        // High-tension Catmull-Rom -> cubic Bezier spline control points
+        val tension = 0.28f
+        topPath.moveTo(0f, midY - amps[0])
+        bottomPath.moveTo(0f, midY + amps[0])
+        fillPath.moveTo(0f, midY - amps[0])
+
+        for (i in 0 until n - 1) {
+            val x0 = (i - 1).coerceAtLeast(0) * stepX
+            val x1 = i * stepX
+            val x2 = (i + 1) * stepX
+            val x3 = (i + 2).coerceAtMost(n - 1) * stepX
+
+            val a0 = amps[(i - 1).coerceAtLeast(0)]
+            val a1 = amps[i]
+            val a2 = amps[i + 1]
+            val a3 = amps[(i + 2).coerceAtMost(n - 1)]
+
+            val c1x = x1 + (x2 - x0) * tension * 0.5f
+            val c2x = x2 - (x3 - x1) * tension * 0.5f
+            val c1Amp = (a1 + (a2 - a0) * tension * 0.5f).coerceAtLeast(0f)
+            val c2Amp = (a2 - (a3 - a1) * tension * 0.5f).coerceAtLeast(0f)
+
+            topPath.cubicTo(c1x, midY - c1Amp, c2x, midY - c2Amp, x2, midY - a2)
+            bottomPath.cubicTo(c1x, midY + c1Amp, c2x, midY + c2Amp, x2, midY + a2)
+            fillPath.cubicTo(c1x, midY - c1Amp, c2x, midY - c2Amp, x2, midY - a2)
         }
-    }
-    fillPath.lineTo(size.width, size.height)
-    fillPath.lineTo(0f, size.height)
-    fillPath.close()
 
-    drawPath(
-        path = fillPath,
-        brush = Brush.verticalGradient(
-            colors = listOf(
-                primary.copy(alpha = ((0.38f + beatPulse * 0.24f) * glowBoost).coerceAtMost(0.75f)),
-                glow.copy(alpha = (0.14f * glowBoost).coerceAtMost(0.35f)),
-                Color.Transparent
-            ),
-            startY = 0f,
-            endY = size.height
+        // Return along mirrored lower contour to form closed organic ribbon
+        for (i in n - 1 downTo 1) {
+            val x0 = (i + 1).coerceAtMost(n - 1) * stepX
+            val x1 = i * stepX
+            val x2 = (i - 1) * stepX
+            val x3 = (i - 2).coerceAtLeast(0) * stepX
+
+            val a0 = amps[(i + 1).coerceAtMost(n - 1)]
+            val a1 = amps[i]
+            val a2 = amps[i - 1]
+            val a3 = amps[(i - 2).coerceAtLeast(0)]
+
+            val c1x = x1 + (x2 - x0) * tension * 0.5f
+            val c2x = x2 - (x3 - x1) * tension * 0.5f
+            val c1Amp = (a1 + (a2 - a0) * tension * 0.5f).coerceAtLeast(0f)
+            val c2Amp = (a2 - (a3 - a1) * tension * 0.5f).coerceAtLeast(0f)
+
+            fillPath.cubicTo(c1x, midY + c1Amp, c2x, midY + c2Amp, x2, midY + a2)
+        }
+        fillPath.close()
+    }
+
+    // 1. Secondary wider echo ribbon behind primary wave (opacity ~0.35)
+    if (peakEcho > 1.0f) {
+        buildMirroredRibbonPaths(smoothEcho)
+        val echoFill = Brush.verticalGradient(
+            0.0f to Color.White.copy(alpha = 0.08f),
+            0.5f to Color.White.copy(alpha = 0.02f),
+            1.0f to Color.White.copy(alpha = 0.08f),
+            startY = (midY - peakEcho).coerceAtLeast(0f),
+            endY = (midY + peakEcho).coerceAtMost(h)
         )
-    )
-    drawPath(
-        path = crestPath,
-        brush = lineBrush,
-        style = Stroke(width = (2.4.dp.toPx() + beatPulse * 1.4.dp.toPx()), cap = StrokeCap.Round)
+        drawPath(path = fillPath, brush = echoFill)
+        drawPath(
+            path = topPath,
+            color = Color.White.copy(alpha = 0.35f),
+            style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = bottomPath,
+            color = Color.White.copy(alpha = 0.35f),
+            style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+
+    // 2. Primary four-way symmetrical ribbon wave
+    buildMirroredRibbonPaths(smoothPrimary)
+    if (peakPrimary > 0.75f) {
+        val fillTop = (midY - peakPrimary).coerceAtLeast(0f)
+        val fillBottom = (midY + peakPrimary).coerceAtMost(h)
+        val glassFill = Brush.verticalGradient(
+            0.0f to Color.White.copy(alpha = 0.22f),
+            0.5f to Color.White.copy(alpha = 0.04f),
+            1.0f to Color.White.copy(alpha = 0.22f),
+            startY = fillTop,
+            endY = fillBottom
+        )
+        drawPath(path = fillPath, brush = glassFill)
+
+        // Subtle outer soft glow under luminous white stroke
+        val glowAlpha = (0.20f * glowBoost).coerceIn(0.08f, 0.36f)
+        drawPath(
+            path = topPath,
+            color = Color.White.copy(alpha = glowAlpha),
+            style = Stroke(width = 5.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = bottomPath,
+            color = Color.White.copy(alpha = glowAlpha),
+            style = Stroke(width = 5.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+
+        // Crisp luminous white top & bottom contour strokes (~1.75dp / 0.85 alpha)
+        drawPath(
+            path = topPath,
+            color = Color.White.copy(alpha = 0.85f),
+            style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = bottomPath,
+            color = Color.White.copy(alpha = 0.85f),
+            style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+
+    // 3. Sleek luminous horizontal center baseline (stays glowing even when silent/idle)
+    val baseGlowAlpha = if (isPlaying) 0.16f + beatPulse * 0.12f else 0.18f
+    drawLine(
+        color = Color.White.copy(alpha = baseGlowAlpha.coerceAtMost(0.32f)),
+        start = Offset(0f, midY),
+        end = Offset(w, midY),
+        strokeWidth = 4.dp.toPx(),
+        cap = StrokeCap.Round
     )
     drawLine(
-        brush = horizonLineBrush,
-        start = Offset(0f, baseY),
-        end = Offset(size.width, baseY),
-        strokeWidth = (1.5.dp.toPx() + beatPulse * 1.5.dp.toPx()),
+        color = Color.White.copy(alpha = if (isPlaying) 0.50f else 0.65f),
+        start = Offset(0f, midY),
+        end = Offset(w, midY),
+        strokeWidth = 1.2.dp.toPx(),
         cap = StrokeCap.Round
+    )
+    // Subtle center energy node
+    if (isPlaying && beatPulse > 0.08f) {
+        drawCircle(
+            color = Color.White.copy(alpha = (0.16f * beatPulse * glowBoost).coerceAtMost(0.35f)),
+            radius = (4.dp.toPx() + beatPulse * 6.dp.toPx()),
+            center = Offset(centerX, midY)
+        )
+    }
+
+    // 4. Tapered 5% horizontal fade-in/fade-out edge mask so baseline dissolves seamlessly
+    drawRect(
+        brush = edgeMaskBrush,
+        size = size,
+        blendMode = BlendMode.DstIn
     )
 }
 

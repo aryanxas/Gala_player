@@ -146,6 +146,7 @@ class GalaApplication : Application(), ImageLoaderFactory {
         feedCacheManager = FeedCacheManager(this)
         appScope.launch(Dispatchers.IO) {
             runCatching { NewPipeService.ensureInitialized() }
+            runCatching { com.example.browser.BrowserShieldsEngine.warmUpAsync(this@GalaApplication) }
         }
         visualizerProcessor = PcmVisualizerProcessor()
         effectsController = AudioEffectsController()
