@@ -76,6 +76,7 @@ internal fun LazyListScope.ytMusicStyleHomeSections(
     primaryTracks: List<OnlineTrack>,
     secondaryTracks: List<OnlineTrack>,
     historyTracks: List<OnlineTrack>,
+    historyRemixTracks: List<OnlineTrack> = emptyList(),
     playlists: List<OnlinePlaylist>,
     seedLabel: String,
     activeStreamPageUrl: String?,
@@ -139,17 +140,28 @@ internal fun LazyListScope.ytMusicStyleHomeSections(
     val songMixes = sameGenreCore.take(16)
     val usedKeys = songMixes.take(4).map { it.pageUrl }.toHashSet()
 
-    val coversPool = diversifyByArtist(
-        combined.filter { t ->
-            val low = t.title.lowercase()
-            low.contains("slowed") || low.contains("reverb") || low.contains("remix") ||
-                low.contains("cover") || low.contains("re-imagined") || low.contains("edit") ||
-                low.contains("mashup") || low.contains("lofi") || low.contains("acoustic")
-        }.filterNot { it.pageUrl in usedKeys }
-            .ifEmpty { sameGenreCore.filterNot { it.pageUrl in usedKeys } }
-            .ifEmpty { sameGenreCore },
-        maxPerArtist = 2
-    ).take(16)
+    val coversPool = run {
+        val multiGenreRemixes = historyRemixTracks
+            .filterNot { !activeStreamPageUrl.isNullOrBlank() && it.pageUrl == activeStreamPageUrl }
+            .distinctBy { it.pageUrl.ifBlank { "${it.title}|${it.artist}" } }
+        if (multiGenreRemixes.size >= 4) {
+            diversifyByArtist(multiGenreRemixes, maxPerArtist = 2).take(24)
+        } else {
+            val fallbackSource = (historyRemixTracks + historyTracks + combined)
+                .distinctBy { it.pageUrl.ifBlank { "${it.title}|${it.artist}" } }
+            diversifyByArtist(
+                fallbackSource.filter { t ->
+                    val low = t.title.lowercase()
+                    low.contains("slowed") || low.contains("reverb") || low.contains("remix") ||
+                        low.contains("cover") || low.contains("re-imagined") || low.contains("edit") ||
+                        low.contains("mashup") || low.contains("lofi") || low.contains("acoustic")
+                }.filterNot { it.pageUrl in usedKeys }
+                    .ifEmpty { sameGenreCore.filterNot { it.pageUrl in usedKeys } }
+                    .ifEmpty { sameGenreCore },
+                maxPerArtist = 2
+            ).take(24)
+        }
+    }
 
     val speedDialPool = diversifyByArtist(
         (sameGenreCore + historyTracks).distinctBy { it.pageUrl.ifBlank { "${it.title}|${it.artist}" } },

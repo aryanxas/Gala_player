@@ -45,6 +45,7 @@ import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
@@ -1182,7 +1183,7 @@ class FastDownloadEngine(
         private const val MAX_THREADS = 16
         private const val MIN_PARALLEL_BYTES = 256L * 1024L
         private const val MIN_CHUNK_BYTES = 128L * 1024L
-        private const val IO_BUFFER_BYTES = 256 * 1024
+        private const val IO_BUFFER_BYTES = 64 * 1024 // 65536 bytes
         private const val UI_THROTTLE_MS = 1_000L
         private const val DB_THROTTLE_MS = 1_000L
         private const val MAX_RETRIES = 3
@@ -1218,7 +1219,8 @@ class FastDownloadEngine(
             }
             OkHttpClient.Builder()
                 .dispatcher(dispatcher)
-                .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
+                .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+                .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(60, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)

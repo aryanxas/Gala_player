@@ -846,7 +846,7 @@ internal fun BrowserReaderModeOverlay(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         if (state.title.isNotBlank()) {
-                            Text(
+                            com.example.ui.components.FormattedText(
                                 text = state.title,
                                 fontFamily = FontFamily.Serif,
                                 fontWeight = FontWeight.Bold,
@@ -856,14 +856,14 @@ internal fun BrowserReaderModeOverlay(
                             )
                         }
                         if (state.byline.isNotBlank()) {
-                            Text(
+                            com.example.ui.components.FormattedText(
                                 text = state.byline,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = muted
                             )
                         }
                         state.paragraphs.forEach { para ->
-                            Text(
+                            com.example.ui.components.FormattedText(
                                 text = para,
                                 fontFamily = FontFamily.Serif,
                                 fontSize = state.fontSizeSp.sp,
@@ -1306,10 +1306,30 @@ object BrowserJsTools {
             var title = (titleEl ? titleEl.innerText : document.title || '').trim();
             var bylineEl = document.querySelector('[rel="author"], .author, .byline, [itemprop="author"]');
             var byline = (bylineEl ? bylineEl.innerText : '').trim().slice(0, 80);
+            function extractInline(el) {
+              var out = '';
+              el.childNodes.forEach(function(node) {
+                if (node.nodeType === 3) {
+                  out += node.nodeValue || '';
+                } else if (node.nodeType === 1) {
+                  var tag = (node.tagName || '').toLowerCase();
+                  if (tag === 'b' || tag === 'strong') {
+                    out += '<b>' + extractInline(node) + '</b>';
+                  } else if (tag === 'i' || tag === 'em') {
+                    out += '<i>' + extractInline(node) + '</i>';
+                  } else if (tag === 'br') {
+                    out += '\n';
+                  } else if (tag !== 'script' && tag !== 'style') {
+                    out += extractInline(node);
+                  }
+                }
+              });
+              return out;
+            }
             var nodes = root ? root.querySelectorAll('p, h2, h3, blockquote, li') : [];
             var paras = [];
             for (var i = 0; i < nodes.length; i++) {
-              var txt = (nodes[i].innerText || '').replace(/\s+/g, ' ').trim();
+              var txt = extractInline(nodes[i]).replace(/[ \t]+/g, ' ').trim();
               if (txt.length >= 28 && paras.length < 180) {
                 paras.push(txt);
               }

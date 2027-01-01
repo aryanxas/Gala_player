@@ -16,20 +16,35 @@ import com.example.data.local.BrowserDownloadEntity
 import com.example.data.local.GalaDatabase
 import com.example.online.NewPipeService
 import com.example.online.SavedSongIdPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.VideoStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
+import kotlin.math.min
 
 private const val TAG = "ShareMediaRepository"
 private const val DESKTOP_UA =
@@ -39,12 +54,7 @@ private const val MOBILE_UA =
 
 class ShareMediaRepository(private val context: Context) {
     private val appContext = context.applicationContext
-    private val httpClient = OkHttpClient.Builder()
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .build()
+    private val httpClient: OkHttpClient = sharedHttpClient
 
     private val tempDir: File
         get() = File(appContext.cacheDir, "share_downloads").apply { if (!exists()) mkdirs() }
@@ -810,33 +820,60 @@ class ShareMediaRepository(private val context: Context) {
                 val outTemp = File(tempDir, "mux_${System.currentTimeMillis()}.${option.extension}")
                 tempFiles.addAll(listOf(vTemp, aTemp, outTemp))
 
-                onProgress(ShareDownloadProgress.Running("Downloading video…", 0.04f))
-                downloadToFile(option.url, vTemp, media.sourceUrl) { done, total, speed, eta ->
-                    val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
-                    onProgress(
-                        ShareDownloadProgress.Running(
-                            label = "Downloading video…",
-                            progress = 0.04f + frac * 0.56f,
-                            bytesDownloaded = done,
-                            totalBytes = total,
-                            speedBytesPerSec = speed,
-                            etaSeconds = eta
+                onProgress(ShareDownloadProgress.Running("Downloading video + audio (multi-thread)…", 0.04f))
+                val combinedDownloaded = AtomicLong(0L)
+                val videoTotalRef = AtomicLong(0L)
+                val audioTotalRef = AtomicLong(0L)
+                val lastVidBytes = AtomicLong(0L)
+                val lastAudBytes = AtomicLong(0L)
+                val lastEmitMs = AtomicLong(System.currentTimeMillis())
+                val lastEmitBytes = AtomicLong(0L)
+                val emaSpeedRef = AtomicLong(0L)
+
+                fun reportCombined(deltaFromVideo: Long, vTotal: Long, deltaFromAudio: Long, aTotal: Long) {
+                    if (vTotal > 0L) videoTotalRef.set(vTotal)
+                    if (aTotal > 0L) audioTotalRef.set(aTotal)
+                    val totalRead = combinedDownloaded.addAndGet(deltaFromVideo + deltaFromAudio)
+                    val now = System.currentTimeMillis()
+                    val prevMs = lastEmitMs.get()
+                    val dt = now - prevMs
+                    if (dt >= TELEMETRY_INTERVAL_MS && lastEmitMs.compareAndSet(prevMs, now)) {
+                        val prevBytes = lastEmitBytes.getAndSet(totalRead)
+                        val instSpeed = ((totalRead - prevBytes).coerceAtLeast(0L) * 1000L) / dt.coerceAtLeast(1L)
+                        val prevEma = emaSpeedRef.get()
+                        val nextEma = if (prevEma <= 0L) instSpeed else ((prevEma * 6L + instSpeed * 4L) / 10L)
+                        emaSpeedRef.set(nextEma)
+                        val combinedTotal = (videoTotalRef.get() + audioTotalRef.get()).let { if (it > 0L) it else -1L }
+                        val frac = if (combinedTotal > 0L) (totalRead.toFloat() / combinedTotal.toFloat()).coerceIn(0f, 1f) else 0.5f
+                        val eta = DownloadTelemetryPolicy.estimateEtaSeconds(totalRead, combinedTotal, nextEma)
+                        onProgress(
+                            ShareDownloadProgress.Running(
+                                label = "Downloading video + audio…",
+                                progress = 0.04f + frac * 0.80f,
+                                bytesDownloaded = totalRead,
+                                totalBytes = combinedTotal,
+                                speedBytesPerSec = nextEma,
+                                etaSeconds = eta
+                            )
                         )
-                    )
+                    }
                 }
-                onProgress(ShareDownloadProgress.Running("Downloading audio…", 0.62f))
-                downloadToFile(option.separateAudioUrl, aTemp, media.sourceUrl) { done, total, speed, eta ->
-                    val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
-                    onProgress(
-                        ShareDownloadProgress.Running(
-                            label = "Downloading audio…",
-                            progress = 0.62f + frac * 0.22f,
-                            bytesDownloaded = done,
-                            totalBytes = total,
-                            speedBytesPerSec = speed,
-                            etaSeconds = eta
-                        )
-                    )
+
+                // Download highest-quality video and audio streams simultaneously using parallel HTTP Range requests
+                coroutineScope {
+                    val videoJob = async(Dispatchers.IO) {
+                        downloadToFile(option.url, vTemp, media.sourceUrl) { done, total, _, _ ->
+                            val prev = lastVidBytes.getAndSet(done)
+                            reportCombined(done - prev, total, 0L, 0L)
+                        }
+                    }
+                    val audioJob = async(Dispatchers.IO) {
+                        downloadToFile(option.separateAudioUrl, aTemp, media.sourceUrl) { done, total, _, _ ->
+                            val prev = lastAudBytes.getAndSet(done)
+                            reportCombined(0L, 0L, done - prev, total)
+                        }
+                    }
+                    awaitAll(videoJob, audioJob)
                 }
                 onProgress(ShareDownloadProgress.Running("Merging highest quality A+V…", 0.88f))
                 val outputFormat = if (option.extension.equals("webm", true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -973,57 +1010,292 @@ class ShareMediaRepository(private val context: Context) {
         }
     }
 
-    private suspend fun downloadToFile(
-        url: String,
-        targetFile: File,
-        referer: String,
-        onTelemetry: (downloaded: Long, total: Long, speedBps: Long, etaSeconds: Long) -> Unit
+    private data class RangeProbe(
+        val contentLength: Long,
+        val supportsRanges: Boolean
+    )
+
+    data class ByteRange(
+        val index: Int,
+        val start: Long,
+        val end: Long
     ) {
+        val length: Long get() = (end - start + 1L).coerceAtLeast(0L)
+    }
+
+    private class RangeIgnoredFallbackException : Exception()
+    private class RetryableChunkHttpException(code: Int) : IOException("Retryable HTTP $code")
+
+    private fun buildDownloadRequest(url: String, referer: String): Request.Builder {
         val isGoogleCdn = url.contains("googlevideo.com", ignoreCase = true)
-        val req = Request.Builder()
+        return Request.Builder()
             .url(url)
             .header("User-Agent", DESKTOP_UA)
             .header("Accept", "*/*")
             .apply {
                 if (!isGoogleCdn && referer.startsWith("http")) header("Referer", referer)
             }
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                error("Server returned HTTP ${resp.code}")
-            }
-            val body = resp.body ?: error("Empty response body")
-            val total = body.contentLength()
-            var emaSpeed = 0L
-            body.byteStream().use { input ->
-                FileOutputStream(targetFile).use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    var readTotal = 0L
-                    var lastSampleMs = System.currentTimeMillis()
-                    var lastSampleBytes = 0L
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        readTotal += n
-                        val now = System.currentTimeMillis()
-                        val dt = now - lastSampleMs
-                        if (dt >= 220L) {
-                            val instSpeed = ((readTotal - lastSampleBytes) * 1000L) / dt.coerceAtLeast(1L)
-                            emaSpeed = if (emaSpeed <= 0L) instSpeed else ((emaSpeed * 6L + instSpeed * 4L) / 10L)
-                            lastSampleMs = now
-                            lastSampleBytes = readTotal
-                            val eta = DownloadTelemetryPolicy.estimateEtaSeconds(readTotal, total, emaSpeed)
-                            onTelemetry(readTotal, total, emaSpeed, eta)
-                        }
+    }
+
+    /**
+     * Performs an initial HEAD request to read Content-Length and check Accept-Ranges: bytes.
+     * Falls back to a 1-byte Range GET probe when a server rejects HEAD or omits Accept-Ranges.
+     */
+    private fun probeRangeSupport(url: String, referer: String): RangeProbe {
+        runCatching {
+            val headReq = buildDownloadRequest(url, referer).head().build()
+            httpClient.newCall(headReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val len = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+                    val acceptRanges = resp.header("Accept-Ranges").orEmpty()
+                    if (len > 0L && acceptRanges.contains("bytes", ignoreCase = true)) {
+                        return RangeProbe(contentLength = len, supportsRanges = true)
                     }
-                    output.flush()
-                    onTelemetry(readTotal, if (total > 0L) total else readTotal, emaSpeed, 0L)
+                    if (len > 0L && acceptRanges.contains("none", ignoreCase = true)) {
+                        return RangeProbe(contentLength = len, supportsRanges = false)
+                    }
                 }
             }
         }
+
+        // Secondary probe for CDNs that reject HEAD or strip Accept-Ranges
+        return runCatching {
+            val rangeReq = buildDownloadRequest(url, referer)
+                .header("Range", "bytes=0-0")
+                .build()
+            httpClient.newCall(rangeReq).execute().use { resp ->
+                if (resp.code == 206) {
+                    val contentRange = resp.header("Content-Range").orEmpty()
+                    val total = CONTENT_RANGE_TOTAL_REGEX.find(contentRange)
+                        ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: -1L
+                    RangeProbe(contentLength = total, supportsRanges = total > 0L)
+                } else if (resp.isSuccessful) {
+                    val len = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+                    val accepts = resp.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
+                    RangeProbe(contentLength = len, supportsRanges = accepts && len > 0L)
+                } else {
+                    RangeProbe(-1L, false)
+                }
+            }
+        }.getOrDefault(RangeProbe(-1L, false))
+    }
+
+    private suspend fun downloadToFile(
+        url: String,
+        targetFile: File,
+        referer: String,
+        onTelemetry: (downloaded: Long, total: Long, speedBps: Long, etaSeconds: Long) -> Unit
+    ) {
+        val probe = probeRangeSupport(url, referer)
+        val chunkCount = chooseChunkCount(probe.contentLength)
+        val totalDownloaded = AtomicLong(0L)
+
+        if (probe.supportsRanges && probe.contentLength > 0L && chunkCount > 1) {
+            try {
+                downloadParallelRanges(
+                    url = url,
+                    targetFile = targetFile,
+                    referer = referer,
+                    totalBytes = probe.contentLength,
+                    chunkCount = chunkCount,
+                    totalDownloaded = totalDownloaded,
+                    onTelemetry = onTelemetry
+                )
+            } catch (_: RangeIgnoredFallbackException) {
+                totalDownloaded.set(0L)
+                downloadSingleStreamWithRetry(url, targetFile, referer, probe.contentLength, totalDownloaded, onTelemetry)
+            }
+        } else {
+            downloadSingleStreamWithRetry(url, targetFile, referer, probe.contentLength, totalDownloaded, onTelemetry)
+        }
         if (targetFile.length() == 0L) error("Downloaded file was empty")
+    }
+
+    private suspend fun downloadParallelRanges(
+        url: String,
+        targetFile: File,
+        referer: String,
+        totalBytes: Long,
+        chunkCount: Int,
+        totalDownloaded: AtomicLong,
+        onTelemetry: (downloaded: Long, total: Long, speedBps: Long, etaSeconds: Long) -> Unit
+    ) = coroutineScope {
+        val ranges = buildByteRanges(totalBytes, chunkCount)
+
+        // Pre-allocate full file size and write chunks concurrently at disjoint byte offsets via FileChannel
+        RandomAccessFile(targetFile, "rw").use { raf ->
+            raf.setLength(totalBytes)
+            val channel: FileChannel = raf.channel
+
+            val telemetryJob = launch(Dispatchers.IO) {
+                var lastMs = System.currentTimeMillis()
+                var lastBytes = 0L
+                var emaSpeed = 0L
+                while (isActive) {
+                    delay(TELEMETRY_INTERVAL_MS)
+                    val now = System.currentTimeMillis()
+                    val dt = (now - lastMs).coerceAtLeast(1L)
+                    val cur = totalDownloaded.get()
+                    val instSpeed = ((cur - lastBytes).coerceAtLeast(0L) * 1000L) / dt
+                    emaSpeed = if (emaSpeed <= 0L) instSpeed else ((emaSpeed * 6L + instSpeed * 4L) / 10L)
+                    lastMs = now
+                    lastBytes = cur
+                    val eta = DownloadTelemetryPolicy.estimateEtaSeconds(cur, totalBytes, emaSpeed)
+                    onTelemetry(cur, totalBytes, emaSpeed, eta)
+                }
+            }
+
+            try {
+                val jobs = ranges.map { range ->
+                    async(Dispatchers.IO) {
+                        downloadChunkWithRetry(url, referer, range, channel, totalDownloaded)
+                    }
+                }
+                jobs.awaitAll()
+            } finally {
+                telemetryJob.cancel()
+            }
+        }
+        val finalBytes = totalDownloaded.get().coerceAtLeast(targetFile.length())
+        onTelemetry(finalBytes, totalBytes, 0L, 0L)
+    }
+
+    private suspend fun downloadChunkWithRetry(
+        url: String,
+        referer: String,
+        range: ByteRange,
+        channel: FileChannel,
+        totalDownloaded: AtomicLong
+    ) {
+        var chunkWritten = 0L
+        var attempt = 0
+        val expected = range.length
+
+        while (chunkWritten < expected) {
+            coroutineContext.ensureActive()
+            val reqStart = range.start + chunkWritten
+            val reqEnd = range.end
+            try {
+                val req = buildDownloadRequest(url, referer)
+                    .header("Range", "bytes=$reqStart-$reqEnd")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 200) {
+                        // Server promised Range in probe but returned full body — fall back cleanly
+                        throw RangeIgnoredFallbackException()
+                    }
+                    if (resp.code != 206) {
+                        if (isRetryableHttpCode(resp.code) && attempt < MAX_CHUNK_RETRIES) {
+                            throw RetryableChunkHttpException(resp.code)
+                        }
+                        throw IOException("Server returned HTTP ${resp.code} for chunk ${range.index}")
+                    }
+                    val body = resp.body ?: throw IOException("Empty response body for chunk ${range.index}")
+                    val buf = ByteArray(IO_BUFFER_BYTES)
+                    var writePos = reqStart
+                    var remaining = reqEnd - reqStart + 1L
+                    body.byteStream().use { input ->
+                        while (remaining > 0L) {
+                            coroutineContext.ensureActive()
+                            val toRead = min(buf.size.toLong(), remaining).toInt()
+                            val n = input.read(buf, 0, toRead)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            val byteBuf = ByteBuffer.wrap(buf, 0, n)
+                            while (byteBuf.hasRemaining()) {
+                                writePos += channel.write(byteBuf, writePos)
+                            }
+                            remaining -= n
+                            chunkWritten += n
+                            totalDownloaded.addAndGet(n.toLong())
+                        }
+                    }
+                    if (remaining > 0L) {
+                        throw IOException("Connection dropped early on chunk ${range.index} ($remaining bytes left)")
+                    }
+                }
+                return
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (fb: RangeIgnoredFallbackException) {
+                throw fb
+            } catch (err: Exception) {
+                if (attempt >= MAX_CHUNK_RETRIES || (err is IOException && err.message?.startsWith("Server returned HTTP ") == true)) {
+                    throw err
+                }
+                val waitMs = RETRY_BACKOFF_MS[attempt.coerceIn(0, RETRY_BACKOFF_MS.lastIndex)]
+                attempt++
+                delay(waitMs)
+            }
+        }
+    }
+
+    private suspend fun downloadSingleStreamWithRetry(
+        url: String,
+        targetFile: File,
+        referer: String,
+        knownTotalBytes: Long,
+        totalDownloaded: AtomicLong,
+        onTelemetry: (downloaded: Long, total: Long, speedBps: Long, etaSeconds: Long) -> Unit
+    ) {
+        var attempt = 0
+        while (true) {
+            coroutineContext.ensureActive()
+            try {
+                totalDownloaded.set(0L)
+                val req = buildDownloadRequest(url, referer).build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        if (isRetryableHttpCode(resp.code) && attempt < MAX_CHUNK_RETRIES) {
+                            throw RetryableChunkHttpException(resp.code)
+                        }
+                        throw IOException("Server returned HTTP ${resp.code}")
+                    }
+                    val body = resp.body ?: throw IOException("Empty response body")
+                    val total = body.contentLength().takeIf { it > 0L } ?: knownTotalBytes
+                    var emaSpeed = 0L
+                    body.byteStream().use { input ->
+                        FileOutputStream(targetFile, false).use { output ->
+                            val buf = ByteArray(IO_BUFFER_BYTES)
+                            var readTotal = 0L
+                            var lastSampleMs = System.currentTimeMillis()
+                            var lastSampleBytes = 0L
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                if (n == 0) continue
+                                output.write(buf, 0, n)
+                                readTotal += n
+                                totalDownloaded.set(readTotal)
+                                val now = System.currentTimeMillis()
+                                val dt = now - lastSampleMs
+                                if (dt >= TELEMETRY_INTERVAL_MS) {
+                                    val instSpeed = ((readTotal - lastSampleBytes) * 1000L) / dt.coerceAtLeast(1L)
+                                    emaSpeed = if (emaSpeed <= 0L) instSpeed else ((emaSpeed * 6L + instSpeed * 4L) / 10L)
+                                    lastSampleMs = now
+                                    lastSampleBytes = readTotal
+                                    val eta = DownloadTelemetryPolicy.estimateEtaSeconds(readTotal, total, emaSpeed)
+                                    onTelemetry(readTotal, total, emaSpeed, eta)
+                                }
+                            }
+                            output.flush()
+                            onTelemetry(readTotal, if (total > 0L) total else readTotal, emaSpeed, 0L)
+                        }
+                    }
+                }
+                return
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                if (attempt >= MAX_CHUNK_RETRIES || (err is IOException && err.message?.startsWith("Server returned HTTP ") == true)) {
+                    throw err
+                }
+                val waitMs = RETRY_BACKOFF_MS[attempt.coerceIn(0, RETRY_BACKOFF_MS.lastIndex)]
+                attempt++
+                delay(waitMs)
+            }
+        }
     }
 
     private fun muxVideoAndAudio(
@@ -1230,5 +1502,68 @@ class ShareMediaRepository(private val context: Context) {
         mime.contains("webp") -> "webp"
         mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
         else -> fallback
+    }
+
+    companion object {
+        const val IO_BUFFER_BYTES = 64 * 1024 // 65536 bytes
+        const val MIN_PARALLEL_BYTES = 1L * 1024L * 1024L // 1 MB
+        const val LARGE_FILE_BYTES = 15L * 1024L * 1024L // 15 MB
+        const val MAX_CHUNK_RETRIES = 3
+        private const val TELEMETRY_INTERVAL_MS = 200L
+        private val RETRY_BACKOFF_MS = longArrayOf(400L, 1_000L, 2_200L)
+        private val CONTENT_RANGE_TOTAL_REGEX = Regex("""bytes\s+\d+-\d+/(\d+)""", RegexOption.IGNORE_CASE)
+
+        val sharedHttpClient: OkHttpClient by lazy {
+            val dispatcher = Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            }
+            OkHttpClient.Builder()
+                .dispatcher(dispatcher)
+                .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+                .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
+
+        /**
+         * Selects optimal parallel chunk count based on total file size:
+         * - `< 1 MB` -> 1 stream (thumbnails / subtitles / tiny clips)
+         * - `1 MB .. < 15 MB` -> 6 concurrent range threads
+         * - `>= 15 MB` -> 8 concurrent range threads
+         */
+        fun chooseChunkCount(totalBytes: Long): Int = when {
+            totalBytes < MIN_PARALLEL_BYTES -> 1
+            totalBytes < LARGE_FILE_BYTES -> 6
+            else -> 8
+        }
+
+        /**
+         * Splits [totalBytes] into [chunkCount] contiguous, non-overlapping byte ranges
+         * covering `[0, totalBytes - 1]` with zero gaps.
+         */
+        fun buildByteRanges(totalBytes: Long, chunkCount: Int): List<ByteRange> {
+            if (totalBytes <= 0L) return emptyList()
+            val clampedChunks = chunkCount.coerceIn(1, 8)
+            val safeChunks = totalBytes.coerceAtMost(clampedChunks.toLong()).toInt()
+            val baseSize = totalBytes / safeChunks
+            val remainder = totalBytes % safeChunks
+            var cursor = 0L
+            return List(safeChunks) { idx ->
+                val len = baseSize + if (idx < remainder) 1L else 0L
+                val start = cursor
+                val end = start + len - 1L
+                cursor = end + 1L
+                ByteRange(index = idx, start = start, end = end)
+            }
+        }
+
+        private fun isRetryableHttpCode(code: Int): Boolean =
+            code == 408 || code == 429 || code in 500..599
     }
 }

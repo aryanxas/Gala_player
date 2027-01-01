@@ -15,6 +15,7 @@ import com.example.engine.taste.TastePrefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -145,6 +146,7 @@ data class OnlineUiState(
     val homeSeedVideoId: String = "",
     val familiarHomeTracks: List<OnlineTrack> = emptyList(),
     val allHomeTracks: List<OnlineTrack> = emptyList(),
+    val historyGenreRemixTracks: List<OnlineTrack> = emptyList(),
     val isSwitchingVideoMode: Boolean = false
 )
 
@@ -207,6 +209,8 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
     private var chosicGenerateJob: Job? = null
     private var asPreResolveJob: Job? = null
     private var asTapResolveJob: Job? = null
+    private var historyRemixJob: Job? = null
+    private var lastRemixGenreSignature: String = ""
     private var lastQueryUsed: String = ""
     private var activeStyleProfile: StyleProfile? = null
     private var loadMoreVariantIndex = 0
@@ -520,6 +524,13 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 rebuildLibraryRelatedFromCache(pState.recentTracks, genres)
+                if (_uiState.value.onlineEnabled) {
+                    refreshHistoryGenreRemixes(
+                        historyTracks = pState.recentTracks + _uiState.value.recentlyPlayedFromDb,
+                        recordedGenreCounts = pState.genreCounts,
+                        forceRefresh = false
+                    )
+                }
                 if (switchedToHistory && _uiState.value.onlineEnabled) {
                     refreshDiscoveryDrawer(forceRefresh = true)
                 }
@@ -1391,6 +1402,135 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             homeLoadedOnce = true
+            val pSnapshot = personalizationStore.state.value
+            refreshHistoryGenreRemixes(
+                historyTracks = pSnapshot.recentTracks + _uiState.value.recentlyPlayedFromDb,
+                recordedGenreCounts = pSnapshot.genreCounts,
+                seedRemixFallback = coversAndVariants,
+                forceRefresh = false
+            )
+        }
+    }
+
+    /**
+     * Collects EVERY distinct genre/style represented across the user's entire listening history
+     * (all played tracks + recorded genre counts), not just the current playing song or 1 track.
+     */
+    private fun collectAllHistoryGenres(
+        historyTracks: List<OnlineTrack>,
+        recordedGenreCounts: Map<String, Int>,
+        maxGenres: Int = 8
+    ): List<String> {
+        val seenLower = LinkedHashSet<String>()
+        val result = mutableListOf<String>()
+
+        fun addGenre(raw: String) {
+            val clean = raw.trim()
+            if (clean.length < 2) return
+            val low = clean.lowercase()
+            if (low == "all" || low == "all music" || low == "unknown" || low == "music") return
+            if (seenLower.add(low)) {
+                result.add(clean)
+            }
+        }
+
+        // 1. Scan every played song in history via style profile detection + explicit genre tag
+        historyTracks
+            .distinctBy { it.pageUrl.ifBlank { "${it.title}|${it.artist}" } }
+            .forEach { track ->
+                val detected = detectStyleProfile(track.title, track.artist, track.genre)?.label
+                if (!detected.isNullOrBlank()) {
+                    addGenre(detected)
+                } else if (track.genre.isNotBlank()) {
+                    addGenre(track.genre)
+                }
+            }
+
+        // 2. Include all recorded genre counts across lifetime play history (highest play count first)
+        recordedGenreCounts.entries
+            .sortedByDescending { it.value }
+            .forEach { (genre, _) -> addGenre(genre) }
+
+        return result.take(maxGenres)
+    }
+
+    /**
+     * Fetches and round-robin interleaves remixes, covers, and slowed edits across ALL genres
+     * present in the user's played listening history so "Covers and remixes" never stays locked
+     * to just the currently playing song or a single history track.
+     */
+    private fun refreshHistoryGenreRemixes(
+        historyTracks: List<OnlineTrack>,
+        recordedGenreCounts: Map<String, Int>,
+        seedRemixFallback: List<OnlineTrack> = emptyList(),
+        forceRefresh: Boolean = false
+    ) {
+        if (!_uiState.value.onlineEnabled || offlineModeActive.get()) return
+        val allGenres = collectAllHistoryGenres(historyTracks, recordedGenreCounts, maxGenres = 8)
+        if (allGenres.isEmpty()) return
+
+        val signature = allGenres.sortedBy { it.lowercase() }.joinToString("|") { it.lowercase() }
+        if (!forceRefresh && signature == lastRemixGenreSignature &&
+            (historyRemixJob?.isActive == true || _uiState.value.historyGenreRemixTracks.size >= 4)
+        ) {
+            return
+        }
+        lastRemixGenreSignature = signature
+
+        historyRemixJob?.cancel()
+        historyRemixJob = viewModelScope.launch {
+            val perGenreResults = coroutineScope {
+                allGenres.map { genre ->
+                    async {
+                        val query = "$genre remix slowed cover"
+                        val fetched = fetchQueryCached(query, limit = 10, forceRefresh = forceRefresh)
+                        // Prefer authentic remix/cover/slowed/edit tracks, otherwise keep top hits for that genre
+                        val remixPreferred = fetched.filter { t ->
+                            val low = t.title.lowercase()
+                            low.contains("slowed") || low.contains("reverb") || low.contains("remix") ||
+                                low.contains("cover") || low.contains("re-imagined") || low.contains("edit") ||
+                                low.contains("mashup") || low.contains("lofi") || low.contains("acoustic") ||
+                                low.contains("version") || low.contains("sped up") || low.contains("flip")
+                        }
+                        genre to (remixPreferred + fetched).distinctBy { it.pageUrl.ifBlank { "${it.title}|${it.artist}" } }
+                    }
+                }.map { it.await() }
+            }
+
+            // Round-robin interleave across ALL history genres so page 1 immediately spans multiple genres
+            val interleaved = mutableListOf<OnlineTrack>()
+            val seenKeys = HashSet<String>()
+            val maxDepth = perGenreResults.maxOfOrNull { it.second.size } ?: 0
+            for (depth in 0 until maxDepth) {
+                for ((genreLabel, tracks) in perGenreResults) {
+                    val candidate = tracks.getOrNull(depth) ?: continue
+                    val key = candidate.pageUrl.ifBlank { "${candidate.title}|${candidate.artist}" }.lowercase()
+                    if (seenKeys.add(key)) {
+                        interleaved.add(
+                            if (candidate.genre.isBlank()) candidate.copy(genre = genreLabel) else candidate
+                        )
+                    }
+                }
+            }
+
+            // Append any remix/cover tracks already from history or current seed fallback
+            val localRemixFallback = (historyTracks + seedRemixFallback).filter { t ->
+                val low = t.title.lowercase()
+                low.contains("slowed") || low.contains("reverb") || low.contains("remix") ||
+                    low.contains("cover") || low.contains("re-imagined") || low.contains("edit") ||
+                    low.contains("mashup") || low.contains("lofi") || low.contains("acoustic")
+            }
+            for (t in localRemixFallback) {
+                val key = t.pageUrl.ifBlank { "${t.title}|${t.artist}" }.lowercase()
+                if (seenKeys.add(key)) interleaved.add(t)
+            }
+
+            val deduped = RecommendationEngine.deduplicateTracks(interleaved).take(32)
+            if (deduped.isNotEmpty()) {
+                _uiState.update { cur ->
+                    cur.copy(historyGenreRemixTracks = deduped)
+                }
+            }
         }
     }
 
@@ -1664,6 +1804,14 @@ class OnlineViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (forceRefresh || state.familiarHomeTracks.isEmpty()) {
+            if (forceRefresh) {
+                val pSnap = personalizationStore.state.value
+                refreshHistoryGenreRemixes(
+                    historyTracks = pSnap.recentTracks + state.recentlyPlayedFromDb,
+                    recordedGenreCounts = pSnap.genreCounts,
+                    forceRefresh = true
+                )
+            }
             buildHomeFromSeed(
                 title = state.homeSeedTitle.ifBlank { state.homeSeedQuery },
                 artist = state.homeSeedArtist,

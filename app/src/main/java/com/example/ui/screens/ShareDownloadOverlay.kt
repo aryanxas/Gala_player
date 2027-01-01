@@ -81,6 +81,7 @@ import com.example.share.ShareMediaLinkParser
 import com.example.share.ShareMediaRepository
 import com.example.share.SharePlatform
 import com.example.share.ShareSubtitleOption
+import com.example.ui.components.FormattedText
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -593,7 +594,7 @@ private fun ShareMediaPreviewHeader(media: ResolvedShareMedia) {
                     )
                 }
             }
-            Text(
+            FormattedText(
                 text = media.title,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = Color.White,
@@ -748,7 +749,7 @@ private fun NoticeBanner(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(
+        FormattedText(
             text = message,
             style = MaterialTheme.typography.bodySmall,
             color = Color.White.copy(alpha = 0.9f)

@@ -138,7 +138,7 @@ fun StudioAppUpdatesCard(
 
             // Optional non-blocking remote OTA notice from gala_config.json
             if (otaConfig.announcement.isNotBlank()) {
-                Text(
+                FormattedText(
                     text = otaConfig.announcement,
                     style = MaterialTheme.typography.bodySmall,
                     color = atm.textSecondary
@@ -456,7 +456,7 @@ fun AppUpdateDialog(
 
                 when (state) {
                     is AppUpdateUiState.UpdateAvailable -> {
-                        Text(
+                        FormattedText(
                             text = release.title,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -471,7 +471,7 @@ fun AppUpdateDialog(
                                 .verticalScroll(rememberScrollState())
                                 .padding(12.dp)
                         ) {
-                            Text(
+                            FormattedText(
                                 text = release.notes,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = atm.textSecondary

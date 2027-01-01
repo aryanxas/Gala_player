@@ -625,6 +625,7 @@ fun OnlineHomeContent(
                     primaryTracks = primarySeededTracks,
                     secondaryTracks = secondarySeededTracks,
                     historyTracks = uiState.recentTracks,
+                    historyRemixTracks = uiState.historyGenreRemixTracks,
                     playlists = uiState.recommendedPlaylists,
                     seedLabel = activeSeedLabel,
                     activeStreamPageUrl = activeStreamPageUrl,
